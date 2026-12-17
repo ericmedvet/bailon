@@ -56,6 +56,16 @@ export const Config = {
     shoulderWidth: 'M',
     pelvisWidth: 'M'
   },
+  headFeaturePresets: {
+    hair:  ['none', 'short', 'long'],
+    beard: ['none', 'short', 'long'],
+    nose:  ['small', 'medium', 'large']
+  },
+  defaultHeadFeatures: {
+    hair: 'short',
+    beard: 'none',
+    nose: 'medium'
+  },
   // Open-loop dynamic poses. Convention: poses with ball end with lowercase 'b' (Sb, Wb, Rb).
   poses: {
     standing: {
@@ -276,10 +286,12 @@ export const Config = {
   },
   colors: {
     background: 0xe8eaed,
-    fieldSurface: 0xf8fafc,
-    fieldBorder: 0xcbd5e1,
-    fieldLine: 0xe2e8f0,
+    fieldSurface: 0x4ea358,
+    fieldBorder: 0x357a3e,
+    fieldLine: 0xf1f5f9,
     skin: 0xd9a78b,
+    hair: 0x332419,
+    beard: 0x332419,
     joint: 0x334155,
     shoe: 0x0f172a
   }

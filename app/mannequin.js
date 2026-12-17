@@ -75,6 +75,7 @@ export class Mannequin {
     this.parts = {};
 
     this.physique = { ...Config.defaultPhysique };
+    this.headFeatures = { ...Config.defaultHeadFeatures, ...(spawnConfig.headFeatures || {}) };
     this.dimensions = computeBodyDimensions(this.physique);
 
     this.rootPosition = new THREE.Vector3(spawnConfig.x, 0, spawnConfig.z);
@@ -86,9 +87,18 @@ export class Mannequin {
       shirt: new THREE.MeshStandardMaterial({ color: spawnConfig.shirtColor, roughness: 0.6 }),
       short: new THREE.MeshStandardMaterial({ color: spawnConfig.shortColor, roughness: 0.65 }),
       skin: new THREE.MeshStandardMaterial({ color: Config.colors.skin, roughness: 0.55 }),
+      hair: new THREE.MeshStandardMaterial({ color: Config.colors.hair, roughness: 0.78 }),
+      beard: new THREE.MeshStandardMaterial({ color: Config.colors.beard, roughness: 0.80 }),
       joint: new THREE.MeshStandardMaterial({ color: Config.colors.joint, roughness: 0.5 }),
-      shoe: new THREE.MeshStandardMaterial({ color: Config.colors.shoe, roughness: 0.45 })
+      shoe: new THREE.MeshStandardMaterial({ color: Config.colors.shoe, roughness: 0.45 }),
+      bridge: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.58 })
     };
+
+    this.jointBridges = [];
+    this.jointBridgeGeometry = null;
+    this.jointBridgeMesh = null;
+    this._bridgeScratchA = Array.from({ length: 4 }, () => new THREE.Vector3());
+    this._bridgeScratchB = Array.from({ length: 4 }, () => new THREE.Vector3());
 
     this.#buildSegments();
     this.reset();
@@ -110,10 +120,19 @@ export class Mannequin {
     this.update(0);
   }
 
+  setHeadFeature(featureKey, value) {
+    const allowed = Config.headFeaturePresets[featureKey];
+    if (!allowed || !allowed.includes(value)) return;
+    this.headFeatures[featureKey] = value;
+    this.#rebuildHeadFeatures();
+  }
+
   reset() {
     this.rootPosition.set(this.spawnConfig.x, 0, this.spawnConfig.z);
     this.heading = this.spawnConfig.heading || 0;
     this.preferredFoot = this.spawnConfig.preferredFoot || 'right';
+    this.headFeatures = { ...Config.defaultHeadFeatures, ...(this.spawnConfig.headFeatures || {}) };
+    this.#rebuildHeadFeatures();
     this.poseController.reset(this.spawnConfig.pose || 'standing');
     this.update(0);
   }
@@ -132,12 +151,21 @@ export class Mannequin {
   }
 
   #disposeSegments() {
+    this.#disposeHeadFeatures();
     for (const part of Object.values(this.parts)) {
       this.scene.remove(part.mesh);
       part.mesh.geometry.dispose();
       this.physicsWorld.world.removeBody(part.body);
     }
     this.parts = {};
+
+    if (this.jointBridgeMesh) {
+      this.scene.remove(this.jointBridgeMesh);
+      this.jointBridgeGeometry.dispose();
+      this.jointBridgeMesh = null;
+      this.jointBridgeGeometry = null;
+    }
+    this.jointBridges = [];
   }
 
   #buildSegments() {
@@ -165,6 +193,7 @@ export class Mannequin {
       bottomZOffset: d.headRadius * 0.05,
       topZOffset: d.headRadius * 0.14
     }, m.skin);
+    this.#rebuildHeadFeatures();
 
     // 4-7. Left & Right Arms (athletic tapered prisms)
     for (const side of ['left', 'right']) {
@@ -202,11 +231,352 @@ export class Mannequin {
       }, m.skin);
       this.#createBoxPart(`${side}Foot`, [d.footWidth, d.footHeight, d.footLength], m.shoe);
     }
+
+    this.#buildJointBridges();
+  }
+
+  #makeRectRing(x, y, z, halfW, halfD) {
+    return [
+      new THREE.Vector3(x - halfW, y, z + halfD),
+      new THREE.Vector3(x + halfW, y, z + halfD),
+      new THREE.Vector3(x + halfW, y, z - halfD),
+      new THREE.Vector3(x - halfW, y, z - halfD)
+    ];
+  }
+
+  #buildJointBridges() {
+    const d = this.dimensions;
+    const shirtHex = this.spawnConfig.shirtColor;
+    const shortHex = this.spawnConfig.shortColor;
+    const skinHex = Config.colors.skin;
+
+    const bridges = [
+      {
+        partA: 'pelvis',
+        ringA: this.#makeRectRing(0, d.pelvisHeight * 0.5, 0, d.pelvisWidth * 0.5, d.torsoDepth * 0.5),
+        partB: 'chest',
+        ringB: this.#makeRectRing(0, -d.chestHeight * 0.5, 0, d.chestBottomWidth * 0.5, d.torsoDepth * 0.5),
+        color: shirtHex
+      },
+      {
+        partA: 'chest',
+        ringA: this.#makeRectRing(
+          0,
+          d.chestHeight * 0.48,
+          -d.headRadius * 0.06,
+          Math.min(d.chestTopWidth * 0.40, d.headRadius * 0.46),
+          Math.min(d.torsoDepth * 0.40, d.headRadius * 0.44)
+        ),
+        partB: 'head',
+        ringB: this.#makeRectRing(
+          0,
+          -d.headRadius * 0.96,
+          -d.headRadius * 0.08,
+          d.headRadius * 0.36,
+          d.headRadius * 0.38
+        ),
+        color: skinHex
+      }
+    ];
+
+    for (const [side, sign] of [['left', 1], ['right', -1]]) {
+      const chestXTop = sign * d.chestTopWidth * 0.44;
+      const chestXLow = sign * (d.chestBottomWidth * 0.2 + d.chestTopWidth * 0.8) * 0.44;
+      const chestYTop = d.chestHeight * 0.49;
+      const chestYLow = d.chestHeight * 0.28;
+      const chestZ = Math.min(d.torsoDepth * 0.46, d.upperArmRadius * 1.15);
+      const armHalfW = d.upperArmRadius * 1.125;
+      const armHalfD = d.upperArmRadius * 1.175;
+      const armY = d.upperArmLength * 0.5;
+
+      const shoulderRingA = sign > 0
+        ? [
+            new THREE.Vector3(chestXTop, chestYTop, chestZ),
+            new THREE.Vector3(chestXLow, chestYLow, chestZ),
+            new THREE.Vector3(chestXLow, chestYLow, -chestZ),
+            new THREE.Vector3(chestXTop, chestYTop, -chestZ)
+          ]
+        : [
+            new THREE.Vector3(chestXTop, chestYTop, chestZ),
+            new THREE.Vector3(chestXTop, chestYTop, -chestZ),
+            new THREE.Vector3(chestXLow, chestYLow, -chestZ),
+            new THREE.Vector3(chestXLow, chestYLow, chestZ)
+          ];
+
+      const shoulderRingB = sign > 0
+        ? [
+            new THREE.Vector3(-armHalfW, armY, armHalfD),
+            new THREE.Vector3(armHalfW, armY, armHalfD),
+            new THREE.Vector3(armHalfW, armY, -armHalfD),
+            new THREE.Vector3(-armHalfW, armY, -armHalfD)
+          ]
+        : [
+            new THREE.Vector3(armHalfW, armY, armHalfD),
+            new THREE.Vector3(armHalfW, armY, -armHalfD),
+            new THREE.Vector3(-armHalfW, armY, -armHalfD),
+            new THREE.Vector3(-armHalfW, armY, armHalfD)
+          ];
+
+      bridges.push(
+        {
+          partA: 'chest',
+          ringA: shoulderRingA,
+          partB: `${side}UpperArm`,
+          ringB: shoulderRingB,
+          color: shirtHex
+        },
+        {
+          partA: `${side}Forearm`,
+          ringA: this.#makeRectRing(0, d.forearmLength * 0.5, 0, d.forearmRadius * 1.025, d.forearmRadius * 1.075),
+          partB: `${side}UpperArm`,
+          ringB: this.#makeRectRing(0, -d.upperArmLength * 0.5, 0, d.upperArmRadius * 0.725, d.upperArmRadius * 0.775),
+          color: skinHex
+        },
+        {
+          partA: `${side}Thigh`,
+          ringA: this.#makeRectRing(0, d.thighLength * 0.5, 0, d.thighRadius * 1.10, d.thighRadius * 1.175),
+          partB: 'pelvis',
+          ringB: this.#makeRectRing(
+            sign * d.hipOffset,
+            -d.pelvisHeight * 0.5,
+            0,
+            Math.min(d.pelvisWidth * 0.24, d.thighRadius * 1.05),
+            Math.min(d.torsoDepth * 0.48, d.thighRadius * 1.12)
+          ),
+          color: shortHex
+        },
+        {
+          partA: `${side}Shin`,
+          ringA: this.#makeRectRing(0, d.shinLength * 0.5, 0, d.shinRadius * 1.025, d.shinRadius * 1.10),
+          partB: `${side}Thigh`,
+          ringB: this.#makeRectRing(0, -d.thighLength * 0.5, 0, d.thighRadius * 0.74, d.thighRadius * 0.775),
+          color: skinHex
+        },
+        {
+          partA: `${side}Foot`,
+          ringA: this.#makeRectRing(
+            0,
+            d.footHeight * 0.5,
+            -d.footLength * 0.22,
+            Math.min(d.footWidth * 0.48, d.shinRadius * 0.62),
+            d.shinRadius * 0.66
+          ),
+          partB: `${side}Shin`,
+          ringB: this.#makeRectRing(0, -d.shinLength * 0.5, 0, d.shinRadius * 0.61, d.shinRadius * 0.66),
+          color: skinHex
+        }
+      );
+    }
+
+    const vertexCount = bridges.length * 4 * 6; // 12 bridges * 4 faces * 2 tris * 3 verts
+    const positions = new Float32Array(vertexCount * 3);
+    const colors = new Float32Array(vertexCount * 3);
+    const tmpColor = new THREE.Color();
+
+    bridges.forEach((bridge, bIdx) => {
+      tmpColor.setHex(bridge.color);
+      const baseOffset = bIdx * 24 * 3;
+      for (let v = 0; v < 24; v++) {
+        colors[baseOffset + v * 3] = tmpColor.r;
+        colors[baseOffset + v * 3 + 1] = tmpColor.g;
+        colors[baseOffset + v * 3 + 2] = tmpColor.b;
+      }
+    });
+
+    this.jointBridges = bridges;
+    this.jointBridgeGeometry = new THREE.BufferGeometry();
+    this.jointBridgeGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    this.jointBridgeGeometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+    this.jointBridgeMesh = new THREE.Mesh(this.jointBridgeGeometry, this.materials.bridge);
+    this.jointBridgeMesh.castShadow = true;
+    this.jointBridgeMesh.receiveShadow = true;
+    this.jointBridgeMesh.frustumCulled = false;
+    this.scene.add(this.jointBridgeMesh);
   }
 
   #createPrismPart(name, dimensions, material) {
     const { threeGeometry, cannonShape } = createTruncatedPyramidShapes(dimensions);
     this.#createCustomPart(name, threeGeometry, cannonShape, material);
+  }
+
+  #disposeHeadFeatures() {
+    const headMesh = this.parts.head?.mesh;
+    if (!headMesh) return;
+    while (headMesh.children.length > 0) {
+      const child = headMesh.children[headMesh.children.length - 1];
+      headMesh.remove(child);
+      child.geometry.dispose();
+    }
+  }
+
+  #addHeadSubPrism(headMesh, { x = 0, y = 0, z = 0, ...prismParams }, material) {
+    const { threeGeometry } = createTruncatedPyramidShapes(prismParams);
+    const mesh = new THREE.Mesh(threeGeometry, material);
+    mesh.position.set(x, y, z);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    headMesh.add(mesh);
+  }
+
+  #rebuildHeadFeatures() {
+    const headMesh = this.parts.head?.mesh;
+    if (!headMesh) return;
+    this.#disposeHeadFeatures();
+
+    const r = this.dimensions.headRadius;
+    const m = this.materials;
+    const { hair, beard, nose } = this.headFeatures;
+
+    // Eyebrows (fixed size, two small flat-faced prisms above the nose)
+    for (const sign of [1, -1]) {
+      this.#addHeadSubPrism(headMesh, {
+        x: sign * 0.30 * r,
+        y: 0.39 * r,
+        bottomW: 0.36 * r,
+        topW: 0.34 * r,
+        height: 0.10 * r,
+        bottomD: 0.23 * r,
+        topD: 0.22 * r,
+        bottomZOffset: 0.915 * r,
+        topZOffset: 0.925 * r
+      }, m.hair);
+    }
+
+    // Nose (flat-faced nasal prism protruding forward from face)
+    const noseProtrusion = { small: 0.22, medium: 0.44, large: 0.72 }[nose] ?? 0.44;
+    const noseBaseW = { small: 0.22, medium: 0.30, large: 0.38 }[nose] ?? 0.30;
+    const noseTopW = { small: 0.12, medium: 0.16, large: 0.21 }[nose] ?? 0.16;
+    const noseTopD = { small: 0.22, medium: 0.28, large: 0.34 }[nose] ?? 0.28;
+    const botZBack = 0.70 * r;
+    const botZFront = (0.84 + noseProtrusion) * r;
+    const topZBack = 0.74 * r;
+    const topZFront = topZBack + noseTopD * r;
+    this.#addHeadSubPrism(headMesh, {
+      y: 0.09 * r,
+      bottomW: noseBaseW * r,
+      topW: noseTopW * r,
+      height: 0.50 * r,
+      bottomD: botZFront - botZBack,
+      topD: topZFront - topZBack,
+      bottomZOffset: (botZBack + botZFront) * 0.5,
+      topZOffset: (topZBack + topZFront) * 0.5
+    }, m.skin);
+
+    // Beard (none, short boxed trim, long hipster) with rectangular mouth cutout
+    if (beard === 'short' || beard === 'long') {
+      const frontProtrusion = beard === 'long' ? 0.14 * r : 0.10 * r;
+
+      // Chin / lower jaw base below the mouth (y: -1.04r to -0.60r)
+      this.#addHeadSubPrism(headMesh, {
+        y: -0.82 * r,
+        bottomW: (beard === 'long' ? 1.32 : 1.24) * r,
+        topW: 1.44 * r,
+        height: 0.44 * r,
+        bottomD: (beard === 'long' ? 1.18 : 1.34) * r,
+        topD: 1.18 * r,
+        bottomZOffset: (beard === 'long' ? 0.34 : 0.10) * r,
+        topZOffset: (0.24 * r) + frontProtrusion * 0.4
+      }, m.beard);
+
+      // Mustache / upper lip bar above the mouth (y: -0.36r to -0.20r)
+      this.#addHeadSubPrism(headMesh, {
+        y: -0.28 * r,
+        bottomW: 1.46 * r,
+        topW: 1.48 * r,
+        height: 0.16 * r,
+        bottomD: 0.90 * r + frontProtrusion,
+        topD: 0.92 * r + frontProtrusion,
+        bottomZOffset: 0.36 * r + frontProtrusion * 0.5,
+        topZOffset: 0.37 * r + frontProtrusion * 0.5
+      }, m.beard);
+
+      // Left & right cheek/jaw pillars framing the mouth hole (y: -0.62r to -0.22r)
+      for (const sign of [1, -1]) {
+        this.#addHeadSubPrism(headMesh, {
+          x: sign * 0.505 * r,
+          y: -0.42 * r,
+          bottomW: 0.45 * r,
+          topW: 0.47 * r,
+          height: 0.40 * r,
+          bottomD: 0.88 * r + frontProtrusion,
+          topD: 0.90 * r + frontProtrusion,
+          bottomZOffset: 0.34 * r + frontProtrusion * 0.5,
+          topZOffset: 0.36 * r + frontProtrusion * 0.5
+        }, m.beard);
+      }
+
+      if (beard === 'long') {
+        this.#addHeadSubPrism(headMesh, {
+          y: -1.46 * r,
+          bottomW: 0.68 * r,
+          topW: 1.32 * r,
+          height: 0.94 * r,
+          bottomD: 0.44 * r,
+          topD: 0.78 * r,
+          bottomZOffset: 0.62 * r,
+          topZOffset: 0.54 * r
+        }, m.beard);
+      }
+    }
+
+    // Hair (none, short athletic cap, long Carlos Valderrama mane)
+    if (hair === 'short') {
+      this.#addHeadSubPrism(headMesh, {
+        y: 0.85 * r,
+        bottomW: 1.66 * r,
+        topW: 1.54 * r,
+        height: 0.74 * r,
+        bottomD: 1.76 * r,
+        topD: 1.60 * r,
+        bottomZOffset: 0.06 * r,
+        topZOffset: 0.04 * r
+      }, m.hair);
+      this.#addHeadSubPrism(headMesh, {
+        y: 0.155 * r,
+        bottomW: 1.34 * r,
+        topW: 1.62 * r,
+        height: 0.81 * r,
+        bottomD: 0.56 * r,
+        topD: 0.68 * r,
+        bottomZOffset: -0.52 * r,
+        topZOffset: -0.56 * r
+      }, m.hair);
+    } else if (hair === 'long') {
+      this.#addHeadSubPrism(headMesh, {
+        y: 1.21 * r,
+        bottomW: 2.62 * r,
+        topW: 2.44 * r,
+        height: 1.46 * r,
+        bottomD: 2.66 * r,
+        topD: 2.42 * r,
+        bottomZOffset: -0.02 * r,
+        topZOffset: -0.06 * r
+      }, m.hair);
+      for (const sign of [1, -1]) {
+        this.#addHeadSubPrism(headMesh, {
+          x: sign * 1.02 * r,
+          y: 0.15 * r,
+          bottomW: 0.84 * r,
+          topW: 0.66 * r,
+          height: 1.54 * r,
+          bottomD: 1.55 * r,
+          topD: 1.48 * r,
+          bottomZOffset: -0.24 * r,
+          topZOffset: -0.18 * r
+        }, m.hair);
+      }
+      this.#addHeadSubPrism(headMesh, {
+        y: 0.07 * r,
+        bottomW: 2.74 * r,
+        topW: 2.54 * r,
+        height: 1.78 * r,
+        bottomD: 0.92 * r,
+        topD: 0.82 * r,
+        bottomZOffset: -0.88 * r,
+        topZOffset: -0.78 * r
+      }, m.hair);
+    }
   }
 
   #createBoxPart(name, size, material) {
@@ -324,6 +694,48 @@ export class Mannequin {
     // Legs
     this.#updateLeg('left', 1, pelvisPos, pelvisQuat, rootQuat, pose, dt);
     this.#updateLeg('right', -1, pelvisPos, pelvisQuat, rootQuat, pose, dt);
+
+    this.#updateJointBridges();
+  }
+
+  #updateJointBridges() {
+    if (!this.jointBridgeGeometry || this.jointBridges.length === 0) return;
+
+    const posAttr = this.jointBridgeGeometry.getAttribute('position');
+    const arr = posAttr.array;
+    const worldA = this._bridgeScratchA;
+    const worldB = this._bridgeScratchB;
+    let offset = 0;
+
+    for (const bridge of this.jointBridges) {
+      const partA = this.parts[bridge.partA];
+      const partB = this.parts[bridge.partB];
+      if (!partA || !partB) continue;
+
+      for (let i = 0; i < 4; i++) {
+        worldA[i].copy(bridge.ringA[i]).applyQuaternion(partA.mesh.quaternion).add(partA.mesh.position);
+        worldB[i].copy(bridge.ringB[i]).applyQuaternion(partB.mesh.quaternion).add(partB.mesh.position);
+      }
+
+      for (let i = 0; i < 4; i++) {
+        const next = (i + 1) & 3;
+        const a0 = worldA[i];
+        const a1 = worldA[next];
+        const b0 = worldB[i];
+        const b1 = worldB[next];
+
+        arr[offset++] = a0.x; arr[offset++] = a0.y; arr[offset++] = a0.z;
+        arr[offset++] = a1.x; arr[offset++] = a1.y; arr[offset++] = a1.z;
+        arr[offset++] = b1.x; arr[offset++] = b1.y; arr[offset++] = b1.z;
+
+        arr[offset++] = a0.x; arr[offset++] = a0.y; arr[offset++] = a0.z;
+        arr[offset++] = b1.x; arr[offset++] = b1.y; arr[offset++] = b1.z;
+        arr[offset++] = b0.x; arr[offset++] = b0.y; arr[offset++] = b0.z;
+      }
+    }
+
+    posAttr.needsUpdate = true;
+    this.jointBridgeGeometry.computeVertexNormals();
   }
 
   #updateArm(side, sign, chestPos, chestQuat, pose, dt) {

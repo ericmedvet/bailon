@@ -14,6 +14,7 @@ export class SimulationApp {
     this.sceneRenderer = new SceneRenderer(viewport);
     this.poseButtonsByPlayer = new Map();
     this.physiqueButtonsByPlayer = new Map();
+    this.headFeatureButtonsByPlayer = new Map();
     this.footButtonsByPlayer = new Map();
 
     this.mannequins = Config.mannequins.map((spawnCfg) => {
@@ -38,6 +39,7 @@ export class SimulationApp {
     this.mannequins.forEach((m) => {
       this.#updatePoseButtonStyles(m.spawnConfig.id, m.poseController.getStateSummary());
       this.#updatePhysiqueButtonStyles(m.spawnConfig.id, m.physique);
+      this.#updateHeadFeatureButtonStyles(m.spawnConfig.id, m.headFeatures);
       this.#updateFootButtonStyles(m.spawnConfig.id, m.preferredFoot);
     });
   }
@@ -103,6 +105,73 @@ export class SimulationApp {
       physicalSection.appendChild(row);
     });
     this.physiqueButtonsByPlayer.set(cfg.id, dimBtnMap);
+
+    const headFeatureDivider = document.createElement('div');
+    headFeatureDivider.className = 'pt-2 border-t border-slate-200/70 space-y-2';
+
+    const headFeaturesConfig = [
+      {
+        key: 'hair',
+        label: 'Hair',
+        options: [
+          { value: 'none',  label: 'None' },
+          { value: 'short', label: 'Short' },
+          { value: 'long',  label: 'Long' }
+        ]
+      },
+      {
+        key: 'beard',
+        label: 'Beard',
+        options: [
+          { value: 'none',  label: 'None' },
+          { value: 'short', label: 'Short' },
+          { value: 'long',  label: 'Long' }
+        ]
+      },
+      {
+        key: 'nose',
+        label: 'Nose',
+        options: [
+          { value: 'small',  label: 'S' },
+          { value: 'medium', label: 'M' },
+          { value: 'large',  label: 'L' }
+        ]
+      }
+    ];
+
+    const headBtnMap = {};
+    headFeaturesConfig.forEach((feature) => {
+      const row = document.createElement('div');
+      row.className = 'flex items-center justify-between gap-2';
+
+      const fLabel = document.createElement('span');
+      fLabel.className = 'text-xs text-slate-600';
+      fLabel.textContent = feature.label;
+
+      const optGroup = document.createElement('div');
+      optGroup.className = 'flex gap-1';
+
+      headBtnMap[feature.key] = {};
+      feature.options.forEach((opt) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = opt.label;
+        btn.title = `${feature.label}: ${opt.label}`;
+        btn.addEventListener('click', () => {
+          mannequin.setHeadFeature(feature.key, opt.value);
+          this.#updateHeadFeatureButtonStyles(cfg.id, mannequin.headFeatures);
+        });
+        optGroup.appendChild(btn);
+        headBtnMap[feature.key][opt.value] = btn;
+      });
+
+      row.appendChild(fLabel);
+      row.appendChild(optGroup);
+      headFeatureDivider.appendChild(row);
+    });
+    this.headFeatureButtonsByPlayer.set(cfg.id, headBtnMap);
+    physicalSection.appendChild(headFeatureDivider);
+
     container.appendChild(physicalSection);
 
     // 2. Sport characteristics
@@ -192,6 +261,19 @@ export class SimulationApp {
     }
   }
 
+  #updateHeadFeatureButtonStyles(playerId, headFeaturesState) {
+    const headBtnMap = this.headFeatureButtonsByPlayer.get(playerId);
+    if (!headBtnMap) return;
+
+    for (const [featureKey, optionButtons] of Object.entries(headBtnMap)) {
+      const selectedValue = headFeaturesState[featureKey];
+      const sizeClass = featureKey === 'nose' ? 'w-6 py-0.5' : 'px-1.5 py-0.5';
+      for (const [val, btn] of Object.entries(optionButtons)) {
+        this.#styleToggleButton(btn, val === selectedValue, sizeClass);
+      }
+    }
+  }
+
   #updatePoseButtonStyles(playerId, stateSummary) {
     const btnMap = this.poseButtonsByPlayer.get(playerId);
     if (!btnMap) return;
@@ -270,6 +352,7 @@ export class SimulationApp {
       this.mannequins.forEach((m) => {
         m.reset();
         this.#updateFootButtonStyles(m.spawnConfig.id, m.preferredFoot);
+        this.#updateHeadFeatureButtonStyles(m.spawnConfig.id, m.headFeatures);
       });
       this.ball.reset();
       if (!this.sceneRenderer.followTarget) {
