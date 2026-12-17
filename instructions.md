@@ -1,42 +1,34 @@
-# Piano di Lavoro e Protocollo di Collaborazione
+# Working Plan and Collaboration Protocol
 
-Per evitare regressioni (come il ricalcolo involontario di pose già validate) e mantenere il controllo totale man mano che introduciamo palla, comandi e IA, adottiamo queste 4 regole pratiche:
-
----
-
-## 1. Versioning Git, Modifiche Minime e Confine Operativo
-La directory corrente è già sotto controllo di versione Git e lavoriamo direttamente in locale:
-* **Confine del filesystem:** nessuna modifica viene mai effettuata in directory superiori a quella corrente del progetto.
-* **Modifiche minime e trasparenti:** quando esploriamo cambiamenti al progetto, procediamo con interventi minimi e incrementali, rendendo sempre evidente cosa viene modificato.
-* **Flusso Commit & Push con conferma:** quando siamo soddisfatti di un avanzamento e chiedi di fare un commit:
-  1. Prima ti mostro una **preview del messaggio di commit** (insieme ai file coinvolti).
-  2. Solo dopo tua conferma esplicita procedo con il `git commit` e il successivo `git push`.
-* **Tracciamento versioni e snapshot:** le versioni storiche sono conservate in `snapshots/` (es. `snapshots/v0.5.4.html`) e ogni versione stabile mantiene il commento identificativo nella prima riga del file HTML (es. `<!-- VERSION: v0.5.4 -->`).
+To prevent regressions (such as unintentionally recalculating already-validated poses) and keep full control as we introduce ball physics, controls, and AI, we follow these project management and collaboration guidelines:
 
 ---
 
-## 2. Architettura Modulare (a "Compartimenti Stagni")
-Pur restando in una single-page application, manteniamo il codice diviso in blocchi indipendenti con interfacce chiare:
-1. **`Config`**: tutti i parametri numerici, pose, transizioni e fisica in un unico punto.
-2. **`PhysicsWorld`**: gestione del mondo `cannon-es`, materiali di contatto (rimbalzo/attrito palla-erba) e collisioni.
-3. **`DynamicPoseController` & `Mannequin`**: **bloccati/congelati** salvo modifiche esplicite alle animazioni; espongono solo posizioni/velocità dei corpi rigidi e ricevono comandi di movimento.
-4. **`Ball`**: entità pallone (mesh + `CANNON.Body` sferico con attrito volvente e rimbalzo).
-5. **`BallControlSystem` (prossimo passo)**: logica di possesso, conduzione (*dribbling*), tiro e passaggi.
-6. **`InputController` & `CPUAgent`**: traducono i tasti umani o le decisioni dell'IA in intenzioni (direzione, velocità, tiro).
+## 1. Git Versioning, Minimal Changes, and Operational Boundaries
+The current directory is under Git version control and we work directly on the local repository:
+* **Language of versioned artifacts:** all versioned documents, code, and code comments (kept minimal) must be written in English.
+* **Filesystem boundary:** no modifications are ever made outside the current project directory (never in parent directories).
+* **Minimal, transparent changes:** when exploring changes to the project, proceed with minimal, incremental edits and always make clear what is being modified.
+* **Commit & Push workflow with confirmation:** when we are satisfied with progress and you ask to commit:
+  1. First, show a **preview of the commit message** following the **Conventional Commits** convention (`feat:`, `fix:`, `docs:`, `refactor:`, `chore:`, etc.), along with the affected files.
+  2. Only after your explicit confirmation, run `git commit` and `git push`.
+* **Version and snapshot tracking:** historical/frozen releases are stored in `snapshots/` (e.g., `snapshots/v0.5.4.html`), and every stable HTML build keeps an identifying version comment on its first line (e.g., `<!-- VERSION: v0.5.4 -->`).
 
 ---
 
-## 3. Regola "Design Prima del Codice"
-Per le meccaniche complesse (come il controllo di palla e l'intelligenza della CPU):
-1. **Condivisione delle specifiche:** Tu mi descrivi le regole e i comandi che hai in mente.
-2. **Allineamento rapido:** Io ti riassumo in pochi punti l'architettura/macchina a stati proposta (senza scrivere ancora codice).
-3. **Implementazione:** Solo dopo il tuo ok generiamo il codice completo e aggiornato, senza mai usare segnaposto o tagli.
+## 2. Modular Architecture ("Watertight Compartments")
+While remaining a single-page application, keep the code organized into independent blocks with clear interfaces:
+1. **`Config`**: all numerical parameters, poses, transitions, and physics settings in a single place.
+2. **`PhysicsWorld`**: `cannon-es` world management, contact materials (ball-turf bounce/friction), and collisions.
+3. **`DynamicPoseController` & `Mannequin`**: **locked/frozen** unless animations are explicitly being modified; they only expose rigid-body positions/velocities and receive movement commands.
+4. **`Ball`**: ball entity (mesh + spherical `CANNON.Body` with rolling friction and bounce).
+5. **`BallControlSystem`**: ball possession, dribbling, shooting, and passing logic.
+6. **`InputController` & `CPUAgent`**: translate human inputs or AI decisions into intents (direction, speed, kick).
 
 ---
 
-## 4. Roadmap Incrementale (Prossimi Passi)
-* **Step 1 — Fisica della Palla e Collisioni (`v0.6`):** Aggiunta del pallone sul campo `10m × 6m`, rimbalzi con il terreno/bordi e urti reali con i 13 corpi rigidi del manichino (usando il playground per lanciare la palla contro il giocatore nelle varie pose).
-* **Step 2 — Controllo Umano del Giocatore (`v0.7`):** Movimento direzionale fluido (tastiera) che seleziona automaticamente `S`, `W`, `R` in base alla velocità e orienta il manichino.
-* **Step 3 — Controllo di Palla (`v0.8`):** Aggancio/conduzione della palla sui piedi, passaggio/tiro direzionale e contrasti/cadute (`FB`).
-* **Step 4 — Regole di Partita 1v1 (`v0.9`):** Porte, rimessa/gol, secondo giocatore (Umano 2 o CPU).
-* **Step 5 — Intelligenza CPU (`v1.0`):** Implementazione della tua logica decisionale per l'avversario.
+## 3. "Design Before Code" Rule
+For complex mechanics (such as ball control and CPU intelligence):
+1. **Spec sharing:** you describe the rules and controls you have in mind.
+2. **Quick alignment:** I summarize the proposed architecture / state machine in a few bullet points (without writing code yet).
+3. **Implementation:** only after your approval do we implement the changes incrementally and cleanly.

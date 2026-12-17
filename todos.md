@@ -1,36 +1,36 @@
-# TODO List — Sviluppo Gioco di Calcio 3D
+# TODO List — 3D Soccer Game Development
 
-Stato attuale: **`v0.5.4`** (Manichino parametrico a 13 corpi rigidi, campo `20m × 12m`, pose `S`, `W`, `R`, `Sb`, `Wb`, `Rb`, `FB`, `GB`, transizioni `FB->GB`, `GB->S`, `Wb<->Rb`, `Sb<->[Wb,Rb]`, selettore piede forte `L/R` e palla *in-control* statica/elastica con interpolazione fluida nelle transizioni).
-
----
-
-## Completato di recente (v0.5.x)
-- [x] **Convenzione nomi pose con palla:** suffisso `b` minuscolo finale (`Sb`, `Wb`, `Rb`).
-- [x] **Posa `Sb` (Standing with Ball):** palla ferma davanti alla punta del piede preferito.
-- [x] **Selettore piede forte (`L`/`R`) in UI:** `Sb`, `Wb`, `Rb` parametriche rispetto al piede preferito.
-- [x] **Transizioni con palla base:** `Wb<->Rb` e `Sb<->[Wb,Rb]` con interpolazione fluida della palla in spazio locale.
-- [x] **Dinamica elastica rifinita:** impulso iniziale rapido in `Wb` (più morbido) e `Rb` (distanza max ridotta al 70%, parabola solo in allontanamento).
-- [x] **Campo raddoppiato (`20m × 12m`)** con inquadratura completa a ~45°.
+Current state: **`v0.5.4`** (13-rigid-body parametric mannequin, `20m × 12m` pitch, poses `S`, `W`, `R`, `Sb`, `Wb`, `Rb`, `FB`, `GB`, transitions `FB->GB`, `GB->S`, `Wb<->Rb`, `Sb<->[Wb,Rb]`, strong-foot selector `L/R`, and static/elastic `in-control` ball with smooth interpolation during transitions).
 
 ---
 
-## Priorità Alta (Core Gameplay & Fisica)
-- [ ] **Transizioni cross-gruppo (palla / senza palla):** definire e implementare transizioni dedicate tra pose senza palla (`S`, `W`, `R`) e con palla (`Sb`, `Wb`, `Rb`), oltre alle eventuali pose one-shot di calcio/tiro/stop (`b`).
-- [ ] **Palla in modalità `free` (fisica libera):** implementare la transizione `in-control -> free`, rimbalzi smorzati sul campo e attrito volvente.
-- [ ] **Collisioni palla-manichino (`free`):** gestire gli impatti selettivi tra palla libera e segmenti del manichino in base alla velocità relativa.
-- [ ] **Azioni di base con la palla:** calcio/tiro, passaggio e aggancio (*pickup*) per rientrare da `free` a `in-control`.
-- [ ] **Controllo umano del giocatore (Tastiera):** strato `InputProvider` per muovere liberamente il manichino (direzione + transizione automatica tra `S`, `W`, `R` / `Sb`, `Wb`, `Rb`).
-- [ ] **Contrasti e cadute (`FB`):** trigger delle cadute da collisione tra due manichini o contrasti sul pallone.
+## Recently Completed (v0.5.x)
+- [x] **Ball-pose naming convention:** lowercase trailing `b` suffix (`Sb`, `Wb`, `Rb`).
+- [x] **`Sb` pose (Standing with Ball):** ball stationary in front of the preferred foot's toe.
+- [x] **Strong-foot selector (`L`/`R`) in UI:** `Sb`, `Wb`, `Rb` parameterized relative to the preferred foot.
+- [x] **Base ball transitions:** `Wb<->Rb` and `Sb<->[Wb,Rb]` with smooth ball interpolation in local space.
+- [x] **Refined elastic dynamics:** fast initial impulse in `Wb` (softer) and `Rb` (max distance reduced to 70%, vertical arc only while moving away).
+- [x] **Doubled pitch (`20m × 12m`)** with full framing at ~45°.
 
-## Priorità Media (Struttura Partita & IA)
-- [ ] **Porte e regole di campo:** aggiunta delle porte, rilevazione gol, limiti laterali/fondo e rimessa.
-- [ ] **Multiplayer locale 1v1 (2 giocatori):** secondo manichino controllabile con mappatura tasti dedicata o pad.
-- [ ] **Intelligenza CPU (`CPUAgent`):** logica decisionale per l'avversario controllato dal computer.
-- [ ] **HUD di partita minimalista:** punteggio, timer ed eventuali indicatori di stato/possesso.
-- [ ] **Divise procedurali per i manichini:** generazione dinamica di texture per maglie e pantaloncini (pattern a righe, bande, colori di squadra e numeri dorsali via `CanvasTexture`) senza asset esterni.
+---
 
-## Priorità Bassa (Polish, Audio & Periferiche)
-- [ ] **Gestione Controller di gioco (Pad):** integrazione **W3C Gamepad API** (`gamepadconnected`, polling in loop, gestione *deadzone* e rimappatura fluida degli stick analogici verso `PlayerIntent`).
-- [ ] **Effetti sonori procedurali (`SoundEngine`):** sintesi via **Web Audio API** senza file esterni (calci, rimbalzi, tonfo caduta `FB`, fischietto) scalati sull'energia reale dell'urto.
-- [ ] **Musica procedurale e adattiva:** sequencer retro-synth / chiptune via **Web Audio API** con BPM o livelli dinamici reattivi allo stato della partita.
-- [ ] **Telecronaca dinamica (`CommentaryEngine`):** sintesi vocale via **Web Speech API** basata su template con segnaposto, modulazione di `pitch`/`rate` per frasi accodate, sistema di priorità/interruzione, memoria anti-ripetizione e cooldown.
+## High Priority (Core Gameplay & Physics)
+- [ ] **Cross-group transitions (ball / no-ball):** define and implement dedicated transitions between poses without the ball (`S`, `W`, `R`) and with the ball (`Sb`, `Wb`, `Rb`), plus any one-shot kick/shoot/trap (`b`) poses.
+- [ ] **`free` ball mode (free physics):** implement the `in-control -> free` transition, damped bounces on the pitch, and rolling friction.
+- [ ] **Ball-mannequin collisions (`free`):** handle selective impacts between the free ball and mannequin segments based on relative velocity.
+- [ ] **Basic ball actions:** shooting/kicking, passing, and trapping/pickup to return from `free` to `in-control`.
+- [ ] **Human player control (Keyboard):** `InputProvider` layer to move the mannequin freely (direction + automatic transition between `S`, `W`, `R` / `Sb`, `Wb`, `Rb`).
+- [ ] **Tackles and falls (`FB`):** trigger falls from collisions between two mannequins or challenges on the ball.
+
+## Medium Priority (Match Structure & AI)
+- [ ] **Goals and pitch rules:** add goals, goal detection, sidelines/endlines, and restarts/throw-ins.
+- [ ] **Local 1v1 multiplayer (2 players):** second controllable mannequin with dedicated key bindings or gamepad.
+- [ ] **CPU intelligence (`CPUAgent`):** decision-making logic for the computer-controlled opponent.
+- [ ] **Minimalist match HUD:** score, timer, and optional status/possession indicators.
+- [ ] **Procedural kits for mannequins:** dynamic texture generation for jerseys and shorts (striped patterns, bands, team colors, and back numbers via `CanvasTexture`) with no external assets.
+
+## Low Priority (Polish, Audio & Peripherals)
+- [ ] **Game controller support (Gamepad):** **W3C Gamepad API** integration (`gamepadconnected`, loop polling, deadzone handling, and smooth analog stick remapping to `PlayerIntent`).
+- [ ] **Procedural sound effects (`SoundEngine`):** synthesis via **Web Audio API** without external files (kicks, bounces, `FB` fall thud, whistle) scaled to actual impact energy.
+- [ ] **Procedural adaptive music:** retro-synth / chiptune sequencer via **Web Audio API** with dynamic BPM or layers reacting to match state.
+- [ ] **Dynamic commentary (`CommentaryEngine`):** speech synthesis via **Web Speech API** using placeholder templates, `pitch`/`rate` modulation for queued phrases, priority/interruption system, anti-repetition memory, and cooldowns.
