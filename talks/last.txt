@@ -1,0 +1,10 @@
+ok, partiamo dalla shirt e da come calza. le maniche devono sempre terminare a metà
+  lunghezza della parte superiore del braccio (upperArm), per il resto va bene come calza
+  ora. per i modelli, partiamo con 3 modelli. ogni modello avrà da 1 a 3 parametri colore
+  e una geometria delle zone a colore diverso. primo modello (1 colore): tinta unita.
+  secondo modello (2 colori): righe strette verticali di colori alternati, solo sul busto,
+  maniche del colore primario. terzo modello (2 colori): righe larghe orizzontali solo sul
+  busto, maniche del colore secondario. modifichiamo la ui in modo che abbia una sezione
+  per la divisa in cui c'è il selettore per il modello (per ora della sola shirt) e 3
+  selettori per i colori (abilitare solo quanti necessari). facciamo che la ui mostri un
+  piccolo set di colori base disponibili, diciamo 8.
