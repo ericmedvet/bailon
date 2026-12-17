@@ -10,7 +10,8 @@ import { SceneRenderer } from './renderer.js';
 export class SimulationApp {
   constructor() {
     this.physicsWorld = new PhysicsWorld();
-    this.sceneRenderer = new SceneRenderer();
+    const viewport = document.getElementById('viewport-container') || document.body;
+    this.sceneRenderer = new SceneRenderer(viewport);
     this.poseButtonsByPlayer = new Map();
     this.physiqueButtonsByPlayer = new Map();
     this.footButtonsByPlayer = new Map();
@@ -41,142 +42,133 @@ export class SimulationApp {
     });
   }
 
+  #createControlSection(title) {
+    const section = document.createElement('section');
+    section.className = 'p-2.5 rounded-lg bg-slate-50/90 border border-slate-200/70 space-y-2';
+
+    const heading = document.createElement('h2');
+    heading.className = 'text-[10px] font-semibold uppercase tracking-wider text-slate-500';
+    heading.textContent = title;
+
+    section.appendChild(heading);
+    return section;
+  }
+
   #buildPlayerControlCards() {
     const container = document.getElementById('player-controls-list');
     container.innerHTML = '';
 
-    const poseKeys = Object.keys(Config.poses);
+    const mannequin = this.mannequins[0];
+    if (!mannequin) return;
+    const cfg = mannequin.spawnConfig;
+
+    // 1. Physical characteristics
+    const physicalSection = this.#createControlSection('Physical Characteristics');
     const physiqueDims = [
-      { key: 'totalHeight',   label: 'H', title: 'Total Height' },
-      { key: 'hipRatio',      label: 'R', title: 'Hip / Height Ratio' },
-      { key: 'shoulderWidth', label: 'S', title: 'Shoulder Width' },
-      { key: 'pelvisWidth',   label: 'P', title: 'Pelvis Width' }
+      { key: 'totalHeight',   label: 'Height' },
+      { key: 'hipRatio',      label: 'Hip / Height Ratio' },
+      { key: 'shoulderWidth', label: 'Shoulder Width' },
+      { key: 'pelvisWidth',   label: 'Pelvis Width' }
     ];
     const sizeChoices = ['S', 'M', 'L'];
+    const dimBtnMap = {};
 
-    this.mannequins.forEach((mannequin) => {
-      const cfg = mannequin.spawnConfig;
-      const card = document.createElement('div');
-      card.className = 'p-2.5 rounded-lg bg-slate-50/90 border border-slate-200/70 space-y-2';
+    physiqueDims.forEach((dim) => {
+      const row = document.createElement('div');
+      row.className = 'flex items-center justify-between gap-2';
 
-      // Header row: Color dot + Player name + Preferred Foot selector (L/R)
-      const topRow = document.createElement('div');
-      topRow.className = 'flex items-center justify-between gap-2';
+      const dimLabel = document.createElement('span');
+      dimLabel.className = 'text-xs text-slate-600';
+      dimLabel.textContent = dim.label;
 
-      const identity = document.createElement('div');
-      identity.className = 'flex items-center gap-1.5 min-w-0';
+      const sizeGroup = document.createElement('div');
+      sizeGroup.className = 'flex gap-1';
 
-      const dot = document.createElement('span');
-      dot.className = 'w-2.5 h-2.5 rounded-full shrink-0';
-      dot.style.backgroundColor = `#${cfg.shirtColor.toString(16).padStart(6, '0')}`;
-
-      const label = document.createElement('span');
-      label.className = 'text-xs font-medium text-slate-700 truncate';
-      label.textContent = cfg.name;
-
-      identity.appendChild(dot);
-      identity.appendChild(label);
-
-      // Preferred foot selector (Left / Right)
-      const footControl = document.createElement('div');
-      footControl.className = 'flex items-center gap-1 shrink-0';
-
-      const footLabel = document.createElement('span');
-      footLabel.className = 'text-[10px] font-semibold text-slate-400';
-      footLabel.textContent = 'Foot';
-
-      const footGroup = document.createElement('div');
-      footGroup.className = 'flex gap-0.5';
-
-      const footMap = {};
-      [
-        { value: 'left',  label: 'L', title: 'Left Preferred Foot' },
-        { value: 'right', label: 'R', title: 'Right Preferred Foot' }
-      ].forEach((opt) => {
-        const fBtn = document.createElement('button');
-        fBtn.type = 'button';
-        fBtn.textContent = opt.label;
-        fBtn.title = opt.title;
-        fBtn.className = 'w-5 py-0.2 text-[10px] font-medium rounded transition cursor-pointer';
-        fBtn.addEventListener('click', () => {
-          mannequin.setPreferredFoot(opt.value);
-          this.#updateFootButtonStyles(cfg.id, mannequin.preferredFoot);
+      dimBtnMap[dim.key] = {};
+      sizeChoices.forEach((sz) => {
+        const sBtn = document.createElement('button');
+        sBtn.type = 'button';
+        sBtn.textContent = sz;
+        sBtn.title = `${dim.label}: ${sz}`;
+        sBtn.addEventListener('click', () => {
+          mannequin.setPhysiqueParameter(dim.key, sz);
+          this.#updatePhysiqueButtonStyles(cfg.id, mannequin.physique);
         });
-        footGroup.appendChild(fBtn);
-        footMap[opt.value] = fBtn;
-      });
-      this.footButtonsByPlayer.set(cfg.id, footMap);
-
-      footControl.appendChild(footLabel);
-      footControl.appendChild(footGroup);
-
-      topRow.appendChild(identity);
-      topRow.appendChild(footControl);
-      card.appendChild(topRow);
-
-      // Pose buttons row (S, W, R, Sb, Wb, Rb, FB, GB)
-      const poseGroup = document.createElement('div');
-      poseGroup.className = 'flex flex-wrap gap-1';
-
-      const btnMap = {};
-      poseKeys.forEach((poseKey) => {
-        const poseCfg = Config.poses[poseKey];
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.textContent = poseCfg.label;
-        btn.title = poseCfg.title;
-        btn.className = 'min-w-[26px] px-1.5 py-0.5 text-[10px] font-semibold rounded transition cursor-pointer';
-        btn.addEventListener('click', () => {
-          mannequin.poseController.requestPose(poseKey);
-        });
-        poseGroup.appendChild(btn);
-        btnMap[poseKey] = btn;
+        sizeGroup.appendChild(sBtn);
+        dimBtnMap[dim.key][sz] = sBtn;
       });
 
-      this.poseButtonsByPlayer.set(cfg.id, btnMap);
-      card.appendChild(poseGroup);
-
-      // Physique 2x2 grid: H, R, S, P each with [S, M, L]
-      const physGrid = document.createElement('div');
-      physGrid.className = 'grid grid-cols-2 gap-x-2.5 gap-y-1 pt-1.5 border-t border-slate-200/60';
-
-      const dimBtnMap = {};
-      physiqueDims.forEach((dim) => {
-        const cell = document.createElement('div');
-        cell.className = 'flex items-center justify-between gap-1';
-
-        const dimLabel = document.createElement('span');
-        dimLabel.className = 'text-[10px] font-semibold text-slate-400';
-        dimLabel.textContent = dim.label;
-        dimLabel.title = dim.title;
-
-        const sizeGroup = document.createElement('div');
-        sizeGroup.className = 'flex gap-0.5';
-
-        dimBtnMap[dim.key] = {};
-        sizeChoices.forEach((sz) => {
-          const sBtn = document.createElement('button');
-          sBtn.type = 'button';
-          sBtn.textContent = sz;
-          sBtn.title = `${dim.title}: ${sz}`;
-          sBtn.className = 'w-5 py-0.2 text-[10px] font-medium rounded transition cursor-pointer';
-          sBtn.addEventListener('click', () => {
-            mannequin.setPhysiqueParameter(dim.key, sz);
-            this.#updatePhysiqueButtonStyles(cfg.id, mannequin.physique);
-          });
-          sizeGroup.appendChild(sBtn);
-          dimBtnMap[dim.key][sz] = sBtn;
-        });
-
-        cell.appendChild(dimLabel);
-        cell.appendChild(sizeGroup);
-        physGrid.appendChild(cell);
-      });
-
-      this.physiqueButtonsByPlayer.set(cfg.id, dimBtnMap);
-      card.appendChild(physGrid);
-      container.appendChild(card);
+      row.appendChild(dimLabel);
+      row.appendChild(sizeGroup);
+      physicalSection.appendChild(row);
     });
+    this.physiqueButtonsByPlayer.set(cfg.id, dimBtnMap);
+    container.appendChild(physicalSection);
+
+    // 2. Sport characteristics
+    const sportSection = this.#createControlSection('Sport Characteristics');
+    const footRow = document.createElement('div');
+    footRow.className = 'flex items-center justify-between gap-2';
+
+    const footLabel = document.createElement('span');
+    footLabel.className = 'text-xs text-slate-600';
+    footLabel.textContent = 'Preferred Foot';
+
+    const footGroup = document.createElement('div');
+    footGroup.className = 'flex gap-1';
+
+    const footMap = {};
+    [
+      { value: 'left',  label: 'Left' },
+      { value: 'right', label: 'Right' }
+    ].forEach((opt) => {
+      const fBtn = document.createElement('button');
+      fBtn.type = 'button';
+      fBtn.textContent = opt.label;
+      fBtn.title = `${opt.label} Preferred Foot`;
+      fBtn.addEventListener('click', () => {
+        mannequin.setPreferredFoot(opt.value);
+        this.#updateFootButtonStyles(cfg.id, mannequin.preferredFoot);
+      });
+      footGroup.appendChild(fBtn);
+      footMap[opt.value] = fBtn;
+    });
+    this.footButtonsByPlayer.set(cfg.id, footMap);
+
+    footRow.appendChild(footLabel);
+    footRow.appendChild(footGroup);
+    sportSection.appendChild(footRow);
+    container.appendChild(sportSection);
+
+    // 3. Pose selection
+    const poseSection = this.#createControlSection('Pose');
+    const poseGroup = document.createElement('div');
+    poseGroup.className = 'flex flex-wrap gap-1';
+
+    const btnMap = {};
+    Object.keys(Config.poses).forEach((poseKey) => {
+      const poseCfg = Config.poses[poseKey];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = poseCfg.label;
+      btn.title = poseCfg.title;
+      btn.className = 'min-w-[26px] px-1.5 py-0.5 text-[10px] font-semibold rounded transition cursor-pointer';
+      btn.addEventListener('click', () => {
+        mannequin.poseController.requestPose(poseKey);
+      });
+      poseGroup.appendChild(btn);
+      btnMap[poseKey] = btn;
+    });
+
+    this.poseButtonsByPlayer.set(cfg.id, btnMap);
+    poseSection.appendChild(poseGroup);
+    container.appendChild(poseSection);
+  }
+
+  #styleToggleButton(btn, isActive, sizeClass) {
+    btn.className = isActive
+      ? `${sizeClass} text-[11px] font-semibold rounded bg-slate-800 text-white transition cursor-pointer`
+      : `${sizeClass} text-[11px] font-medium rounded bg-slate-200/70 hover:bg-slate-300/70 text-slate-600 transition cursor-pointer`;
   }
 
   #updateFootButtonStyles(playerId, preferredFoot) {
@@ -184,11 +176,7 @@ export class SimulationApp {
     if (!footMap) return;
 
     for (const [value, btn] of Object.entries(footMap)) {
-      if (value === preferredFoot) {
-        btn.className = 'w-5 py-0.2 text-[10px] font-semibold rounded bg-slate-800 text-white transition cursor-pointer';
-      } else {
-        btn.className = 'w-5 py-0.2 text-[10px] font-medium rounded bg-slate-200/70 hover:bg-slate-300/70 text-slate-600 transition cursor-pointer';
-      }
+      this.#styleToggleButton(btn, value === preferredFoot, 'px-2 py-0.5');
     }
   }
 
@@ -199,11 +187,7 @@ export class SimulationApp {
     for (const [dimKey, sizeButtons] of Object.entries(dimBtnMap)) {
       const selectedSize = physiqueState[dimKey];
       for (const [sz, btn] of Object.entries(sizeButtons)) {
-        if (sz === selectedSize) {
-          btn.className = 'w-5 py-0.2 text-[10px] font-semibold rounded bg-slate-800 text-white transition cursor-pointer';
-        } else {
-          btn.className = 'w-5 py-0.2 text-[10px] font-medium rounded bg-slate-200/70 hover:bg-slate-300/70 text-slate-600 transition cursor-pointer';
-        }
+        this.#styleToggleButton(btn, sz === selectedSize, 'w-6 py-0.5');
       }
     }
   }

@@ -6,20 +6,23 @@ import { Config } from './config.js';
  * Minimalist Three.js renderer with 20m x 12m field and ~45-degree full-pitch overhead view.
  */
 export class SceneRenderer {
-  constructor() {
+  constructor(container = document.body) {
+    this.container = container || document.body;
+    const { width, height } = this.#getViewportSize();
+
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(Config.colors.background);
     this.scene.fog = new THREE.Fog(Config.colors.background, 32, 68);
 
-    this.camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 120);
+    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 120);
     this.followTarget = false;
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.setSize(width, height);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    document.body.appendChild(this.renderer.domElement);
+    this.container.appendChild(this.renderer.domElement);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
@@ -32,6 +35,10 @@ export class SceneRenderer {
     this.#setupField();
     this.resetCameraView();
     window.addEventListener('resize', () => this.#onResize());
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.#onResize());
+      this.resizeObserver.observe(this.container);
+    }
   }
 
   #setupLights() {
@@ -102,9 +109,16 @@ export class SceneRenderer {
     this.renderer.render(this.scene, this.camera);
   }
 
+  #getViewportSize() {
+    const width = this.container?.clientWidth || window.innerWidth;
+    const height = this.container?.clientHeight || window.innerHeight;
+    return { width: Math.max(1, width), height: Math.max(1, height) };
+  }
+
   #onResize() {
-    this.camera.aspect = window.innerWidth / window.innerHeight;
+    const { width, height } = this.#getViewportSize();
+    this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.setSize(width, height);
   }
 }
