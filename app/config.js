@@ -1,0 +1,356 @@
+export const REFERENCE_LEG_LENGTH = 1.80 * 0.517;
+
+/**
+ * Global simulation, field, ball, physique, pose, and transition configuration.
+ */
+export const Config = {
+  physics: {
+    gravity: -9.81,
+    fixedTimeStep: 1 / 120,
+    maxSubSteps: 6
+  },
+  field: {
+    length: 20.0, // meters along X
+    width: 12.0,  // meters along Z
+    thickness: 0.25,
+    turnMargin: 1.35
+  },
+  // Ball geometry & elastic 'in-control' parameters (keyed by ball poses Sb, Wb, Rb)
+  ball: {
+    radius: 0.11, // Standard size-5 soccer ball (~22 cm diameter)
+    dribble: {
+      standingBall: {
+        static: true,
+        gap: 0.04            // Stationary clearance in front of preferred foot toe (m)
+      },
+      walkingBall: {
+        minGap: 0.02,        // Contact clearance in front of preferred foot toe (m)
+        maxGap: 0.44,        // Max elastic extension ahead of foot (m)
+        peakHeight: 0.0,     // Ball stays strictly on ground (y = 0) while walking
+        touchesPerCycle: 1,  // Elastic push-and-return cycles per gait period
+        pushSplit: 0.26,     // Smoother forward push phase after foot strike
+        pushSharpness: 2.6,  // Gentler initial impulse in walking
+        returnSharpness: 1.05
+      },
+      runningBall: {
+        minGap: 0.03,        // Contact clearance in front of preferred foot toe (m)
+        maxGap: 0.80,        // ~70% of previous max extension ahead while sprinting (m)
+        peakHeight: 0.22,    // Peak height (m) during outbound parabola only
+        touchesPerCycle: 1,  // Elastic push-and-return cycles per stride period
+        pushSplit: 0.20,     // Crisp forward kick phase before long elastic return
+        pushSharpness: 4.0,  // Sharp initial burst followed by rapid deceleration
+        returnSharpness: 1.15
+      }
+    }
+  },
+  // Categorical physique presets (S, M, L) for the 4 morphological parameters
+  physiquePresets: {
+    totalHeight:   { S: 1.48, M: 1.80, L: 2.15 }, // Overall height (m)
+    hipRatio:      { S: 0.42, M: 0.517, L: 0.61 }, // Hip-to-total-height ratio
+    shoulderWidth: { S: 0.32, M: 0.46, L: 0.64 }, // Shoulder width (m)
+    pelvisWidth:   { S: 0.22, M: 0.31, L: 0.44 }  // Pelvis width (m)
+  },
+  defaultPhysique: {
+    totalHeight: 'M',
+    hipRatio: 'M',
+    shoulderWidth: 'M',
+    pelvisWidth: 'M'
+  },
+  // Open-loop dynamic poses. Convention: poses with ball end with lowercase 'b' (Sb, Wb, Rb).
+  poses: {
+    standing: {
+      type: 'periodic',
+      label: 'S',
+      title: 'Standing',
+      translationalSpeed: 0.0,
+      cycleFrequency: 0.85,
+      hipStanceSpread: 0.25,
+      hipBaseFlexion: 0.30,
+      kneeFlexion: 0.64,
+      kneeOscillationAmplitude: 0.14,
+      pelvisLean: 0.14,
+      chestLean: 0.20,
+      chestPitchAmplitude: 0.08,
+      chestYawAmplitude: 0.17,
+      shoulderAbduction: 0.34,
+      shoulderBasePitch: 0.14,
+      shoulderCounterYaw: 0.22,
+      elbowFlexion: 0.68,
+      headPitchCompensation: -0.24
+    },
+    walking: {
+      type: 'periodic',
+      label: 'W',
+      title: 'Walking (no ball)',
+      translationalSpeed: 1.56,
+      stepFrequency: 0.95,
+      thighSwingAmplitude: 0.48,
+      kneeSwingFlexion: 0.88,
+      kneeStanceFlexion: 0.0,
+      anklePushOffAmplitude: 0.24,
+      pelvisBobAmplitude: 0.042,
+      pelvisLean: 0.04,
+      pelvisSwayAmplitude: 0.032,
+      pelvisYawAmplitude: 0.06,
+      chestLean: 0.05,
+      chestYawAmplitude: 0.08,
+      shoulderSwingAmplitude: 0.36,
+      shoulderAbduction: 0.12,
+      elbowBaseFlexion: 0.28,
+      elbowSwingAmplitude: 0.14,
+      headPitchCompensation: -0.05
+    },
+    running: {
+      type: 'periodic',
+      label: 'R',
+      title: 'Running (no ball)',
+      translationalSpeed: 4.15,
+      stepFrequency: 1.65,
+      thighSwingAmplitude: 0.82,
+      thighForwardBias: 0.14,
+      kneeSwingFlexion: 1.55,
+      kneeStanceFlexion: 0.18,
+      anklePushOffAmplitude: 0.36,
+      pelvisBobAmplitude: 0.065,
+      pelvisBounceFrequencyMultiplier: 2,
+      pelvisLean: 0.21,
+      pelvisSwayAmplitude: 0.045,
+      pelvisYawAmplitude: 0.11,
+      chestLean: 0.21,
+      chestYawAmplitude: 0.15,
+      shoulderSwingAmplitude: 0.72,
+      shoulderAbduction: 0.18,
+      elbowBaseFlexion: 1.38,
+      elbowSwingAmplitude: 0.22,
+      headPitchCompensation: -0.26
+    },
+    standingBall: {
+      type: 'periodic',
+      label: 'Sb',
+      title: 'Standing with Ball',
+      hasBall: true,
+      translationalSpeed: 0.0,
+      cycleFrequency: 0.85,
+      hipStanceSpread: 0.25,
+      hipBaseFlexion: 0.30,
+      kneeFlexion: 0.64,
+      kneeOscillationAmplitude: 0.14,
+      pelvisLean: 0.14,
+      chestLean: 0.20,
+      chestPitchAmplitude: 0.08,
+      chestYawAmplitude: 0.17,
+      shoulderAbduction: 0.34,
+      shoulderBasePitch: 0.14,
+      shoulderCounterYaw: 0.22,
+      elbowFlexion: 0.68,
+      headPitchCompensation: -0.24
+    },
+    walkingBall: {
+      type: 'periodic',
+      label: 'Wb',
+      title: 'Walking with Ball',
+      hasBall: true,
+      translationalSpeed: 1.56,
+      stepFrequency: 0.95,
+      thighSwingAmplitude: 0.48,
+      kneeSwingFlexion: 0.88,
+      kneeStanceFlexion: 0.0,
+      anklePushOffAmplitude: 0.24,
+      pelvisBobAmplitude: 0.042,
+      pelvisLean: 0.04,
+      pelvisSwayAmplitude: 0.032,
+      pelvisYawAmplitude: 0.06,
+      chestLean: 0.05,
+      chestYawAmplitude: 0.08,
+      shoulderSwingAmplitude: 0.36,
+      shoulderAbduction: 0.12,
+      elbowBaseFlexion: 0.28,
+      elbowSwingAmplitude: 0.14,
+      headPitchCompensation: -0.05
+    },
+    runningBall: {
+      type: 'periodic',
+      label: 'Rb',
+      title: 'Running with Ball',
+      hasBall: true,
+      translationalSpeed: 4.15,
+      stepFrequency: 1.65,
+      thighSwingAmplitude: 0.82,
+      thighForwardBias: 0.14,
+      kneeSwingFlexion: 1.55,
+      kneeStanceFlexion: 0.18,
+      anklePushOffAmplitude: 0.36,
+      pelvisBobAmplitude: 0.065,
+      pelvisBounceFrequencyMultiplier: 2,
+      pelvisLean: 0.21,
+      pelvisSwayAmplitude: 0.045,
+      pelvisYawAmplitude: 0.11,
+      chestLean: 0.21,
+      chestYawAmplitude: 0.15,
+      shoulderSwingAmplitude: 0.72,
+      shoulderAbduction: 0.18,
+      elbowBaseFlexion: 1.38,
+      elbowSwingAmplitude: 0.22,
+      headPitchCompensation: -0.26
+    },
+    fallingBackward: {
+      type: 'one-shot',
+      label: 'FB',
+      title: 'Falling Backward',
+      autoNextPose: 'groundBack',
+      duration: 0.38,
+      backwardImpulseDistance: 0.92,
+      hipStanceSpread: 0.22,
+      pelvisPitchEnd: -1.52,
+      chestPitchEnd: -0.05,
+      hipFlexionEnd: 0.42,
+      kneeFlexionEnd: 0.30,
+      shoulderPitchEnd: -1.25,
+      shoulderAbductionEnd: 0.55,
+      elbowFlexionEnd: 0.38,
+      headPitchEnd: 0.48
+    },
+    groundBack: {
+      type: 'periodic',
+      label: 'GB',
+      title: 'Ground Back',
+      translationalSpeed: 0.0,
+      cycleFrequency: 0.75,
+      pelvisBackOffset: 0.72,
+      pelvisPitch: -0.52,
+      chestPitch: -0.27,
+      kneeFlexion: 1.52,
+      hipStanceSpread: 0.20,
+      shoulderAbduction: 0.24,
+      elbowFlexion: 0.24,
+      headBasePitch: 0.44,
+      headNodAmplitude: 0.09
+    }
+  },
+  // Directed transitions between poses (durations in seconds)
+  transitions: {
+    'standing->walking': { duration: 0.36, arcDip: 0.025 },
+    'walking->standing': { duration: 0.42, arcDip: 0.030 },
+    'walking->running':  { duration: 0.32, arcDip: 0.035 },
+    'running->walking':  { duration: 0.38, arcDip: 0.030 },
+    'standing->running': { duration: 0.44, arcDip: 0.045 },
+    'running->standing': { duration: 0.52, arcDip: 0.050 },
+
+    'standingBall->walkingBall': { duration: 0.36, arcDip: 0.025 },
+    'walkingBall->standingBall': { duration: 0.42, arcDip: 0.030 },
+    'standingBall->runningBall': { duration: 0.44, arcDip: 0.045 },
+    'runningBall->standingBall': { duration: 0.52, arcDip: 0.050 },
+    'walkingBall->runningBall':  { duration: 0.32, arcDip: 0.035 },
+    'runningBall->walkingBall':  { duration: 0.38, arcDip: 0.030 },
+
+    'standing->fallingBackward': { duration: 0.07, arcDip: 0.01 },
+    'walking->fallingBackward':  { duration: 0.08, arcDip: 0.015 },
+    'running->fallingBackward':  { duration: 0.09, arcDip: 0.02 },
+
+    'fallingBackward->groundBack': { duration: 0.34, arcDip: 0.0, automatic: true },
+    'groundBack->standing': { duration: 1.15, arcDip: 0.0, customCurve: 'standUpFromBack' }
+  },
+  // Single mannequin spawn configuration
+  mannequins: [
+    { id: 'P1', name: 'Player 1', x: 0.0, z: 0.0, heading: 0.0, preferredFoot: 'right', shirtColor: 0x2563eb, shortColor: 0x1e293b, pose: 'standing' }
+  ],
+  mannequinProportions: {
+    headRadiusRatio: 0.155,
+    neckLengthRatio: 0.045,
+    chestHeightRatio: 0.66,
+    pelvisHeightRatio: 0.295,
+    torsoDepthRatio: 0.56,
+    upperArmLengthRatio: 0.35,
+    forearmLengthRatio: 0.33,
+    upperArmRadiusRatio: 0.135,
+    forearmRadiusRatio: 0.11,
+    thighLengthRatio: 0.48,
+    shinLengthRatio: 0.45,
+    footHeightRatio: 0.07,
+    thighRadiusRatio: 0.22,
+    shinRadiusRatio: 0.165,
+    footLengthRatio: 0.285,
+    footWidthRatio: 0.34,
+    hipWidthOffsetRatio: 0.62,
+    shoulderWidthOffsetRatio: 0.96
+  },
+  colors: {
+    background: 0xe8eaed,
+    fieldSurface: 0xf8fafc,
+    fieldBorder: 0xcbd5e1,
+    fieldLine: 0xe2e8f0,
+    skin: 0xd9a78b,
+    joint: 0x334155,
+    shoe: 0x0f172a
+  }
+};
+
+/**
+ * Computes derived segment dimensions from the 4 categorical physique parameters.
+ */
+export function computeBodyDimensions(physique) {
+  const H = Config.physiquePresets.totalHeight[physique.totalHeight];
+  const R = Config.physiquePresets.hipRatio[physique.hipRatio];
+  const S = Config.physiquePresets.shoulderWidth[physique.shoulderWidth];
+  const P = Config.physiquePresets.pelvisWidth[physique.pelvisWidth];
+  const pr = Config.mannequinProportions;
+
+  const hipHeight = H * R;
+  const upperBodyHeight = H - hipHeight;
+
+  const headRadius = upperBodyHeight * pr.headRadiusRatio;
+  const neckLength = upperBodyHeight * pr.neckLengthRatio;
+  const torsoHeight = Math.max(0.24, upperBodyHeight - headRadius * 2 - neckLength);
+
+  const chestHeight = torsoHeight * pr.chestHeightRatio;
+  const pelvisHeight = torsoHeight * pr.pelvisHeightRatio;
+
+  const chestTopWidth = S;
+  const chestBottomWidth = (S + P) * 0.5;
+  const pelvisWidth = P;
+  const torsoDepth = Math.max(0.14, ((S + P) * 0.5) * pr.torsoDepthRatio);
+
+  const thighLength = hipHeight * pr.thighLengthRatio;
+  const shinLength = hipHeight * pr.shinLengthRatio;
+  const footHeight = hipHeight * pr.footHeightRatio;
+
+  const thighRadius = Math.max(0.042, P * pr.thighRadiusRatio);
+  const shinRadius = Math.max(0.032, P * pr.shinRadiusRatio);
+  const footLength = Math.max(0.18, hipHeight * pr.footLengthRatio);
+  const footWidth = Math.max(0.075, P * pr.footWidthRatio);
+
+  const upperArmLength = torsoHeight * pr.upperArmLengthRatio + upperBodyHeight * 0.14;
+  const forearmLength = torsoHeight * pr.forearmLengthRatio + upperBodyHeight * 0.13;
+  const upperArmRadius = Math.max(0.032, S * pr.upperArmRadiusRatio);
+  const forearmRadius = Math.max(0.026, S * pr.forearmRadiusRatio);
+
+  const hipOffset = (P * 0.5) * pr.hipWidthOffsetRatio;
+  const shoulderOffset = (S * 0.5) * pr.shoulderWidthOffsetRatio + upperArmRadius * 0.45;
+
+  return {
+    totalHeight: H,
+    hipHeight,
+    upperBodyHeight,
+    headRadius,
+    neckLength,
+    chestHeight,
+    pelvisHeight,
+    chestTopWidth,
+    chestBottomWidth,
+    pelvisWidth,
+    torsoDepth,
+    thighLength,
+    shinLength,
+    footHeight,
+    thighRadius,
+    shinRadius,
+    footLength,
+    footWidth,
+    upperArmLength,
+    forearmLength,
+    upperArmRadius,
+    forearmRadius,
+    hipOffset,
+    shoulderOffset
+  };
+}

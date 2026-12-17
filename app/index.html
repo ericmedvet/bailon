@@ -1,0 +1,83 @@
+<!-- VERSION: v0.5.4 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D Physics Mannequin — Dynamic Poses &amp; Ball Control</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: #e8eaed;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+        "cannon-es": "https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- Minimalist HUD Overlay -->
+  <div id="ui-overlay" class="fixed top-4 left-4 z-10 bg-white/85 backdrop-blur-md border border-slate-200/80 shadow-sm rounded-xl p-4 w-88 max-w-[calc(100vw-2rem)] max-h-[calc(100vh-2rem)] overflow-y-auto text-slate-800 select-none">
+    <div class="flex items-center justify-between mb-3">
+      <h1 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Dynamic Poses (v0.5.4)</h1>
+      <span id="status-badge" class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">Active</span>
+    </div>
+
+    <!-- Per-Mannequin Pose & Physique Controls -->
+    <div id="player-controls-list" class="space-y-2.5 mb-3"></div>
+
+    <div class="space-y-2 pt-2 border-t border-slate-200/70">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-xs text-slate-600">Simulation</span>
+        <button id="btn-toggle" class="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-900 text-white hover:bg-slate-700 transition cursor-pointer">
+          Pause
+        </button>
+      </div>
+
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-xs text-slate-600">Time Scale</span>
+        <div class="flex gap-1">
+          <button data-speed="0.5" class="speed-btn px-2 py-1 text-xs rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer">0.5x</button>
+          <button data-speed="1.0" class="speed-btn px-2 py-1 text-xs rounded-md bg-slate-900 text-white transition cursor-pointer">1.0x</button>
+          <button data-speed="1.5" class="speed-btn px-2 py-1 text-xs rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer">1.5x</button>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-xs text-slate-600">Camera</span>
+        <button id="btn-camera" class="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer">
+          45° Field View
+        </button>
+      </div>
+
+      <div class="pt-1">
+        <button id="btn-reset" class="w-full py-1.5 text-xs font-medium rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 transition cursor-pointer">
+          Reset Simulation
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
