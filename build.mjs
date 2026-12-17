@@ -110,6 +110,15 @@ function buildHtml({ version, outFile, toStdout }) {
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   fs.writeFileSync(targetPath, html, 'utf8');
   console.log(`Built ${path.relative(ROOT_DIR, targetPath)} (${html.split('\n').length} lines)`);
+
+  const snapshotsDir = path.join(ROOT_DIR, 'snapshots');
+  if (path.dirname(targetPath) === snapshotsDir && path.basename(targetPath) !== 'latest.html') {
+    const latestPath = path.join(snapshotsDir, 'latest.html');
+    const targetName = path.basename(targetPath);
+    fs.rmSync(latestPath, { force: true });
+    fs.symlinkSync(targetName, latestPath);
+    console.log(`Updated snapshots/latest.html -> ${targetName}`);
+  }
 }
 
 function main() {
