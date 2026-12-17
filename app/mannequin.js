@@ -5,23 +5,32 @@ import { Config, computeBodyDimensions } from './config.js';
 import { DynamicPoseController } from './poses.js';
 
 /**
- * Builds the inverted truncated pyramid geometry for both Three.js and cannon-es.
+ * Builds a flat-faced frustum (truncated rectangular pyramid) for both Three.js and cannon-es.
  */
-function createTruncatedPyramidShapes(bottomW, topW, height, depth) {
+function createTruncatedPyramidShapes({
+  bottomW,
+  topW,
+  height,
+  bottomD,
+  topD = bottomD,
+  bottomZOffset = 0,
+  topZOffset = 0
+}) {
   const bw = bottomW * 0.5;
   const tw = topW * 0.5;
   const hh = height * 0.5;
-  const hd = depth * 0.5;
+  const bd = bottomD * 0.5;
+  const td = topD * 0.5;
 
   const v = [
-    [-bw, -hh,  hd], // 0: bottom-left-front
-    [ bw, -hh,  hd], // 1: bottom-right-front
-    [ bw, -hh, -hd], // 2: bottom-right-back
-    [-bw, -hh, -hd], // 3: bottom-left-back
-    [-tw,  hh,  hd], // 4: top-left-front
-    [ tw,  hh,  hd], // 5: top-right-front
-    [ tw,  hh, -hd], // 6: top-right-back
-    [-tw,  hh, -hd]  // 7: top-left-back
+    [-bw, -hh, bottomZOffset + bd], // 0: bottom-left-front
+    [ bw, -hh, bottomZOffset + bd], // 1: bottom-right-front
+    [ bw, -hh, bottomZOffset - bd], // 2: bottom-right-back
+    [-bw, -hh, bottomZOffset - bd], // 3: bottom-left-back
+    [-tw,  hh, topZOffset + td],    // 4: top-left-front
+    [ tw,  hh, topZOffset + td],    // 5: top-right-front
+    [ tw,  hh, topZOffset - td],    // 6: top-right-back
+    [-tw,  hh, topZOffset - td]     // 7: top-left-back
   ];
 
   const faces = [
@@ -139,29 +148,65 @@ export class Mannequin {
     this.#createBoxPart('pelvis', [d.pelvisWidth, d.pelvisHeight, d.torsoDepth], m.short);
 
     // 2. Chest (inverted truncated pyramid)
-    const chestShapes = createTruncatedPyramidShapes(
-      d.chestBottomWidth,
-      d.chestTopWidth,
-      d.chestHeight,
-      d.torsoDepth
-    );
-    this.#createCustomPart('chest', chestShapes.threeGeometry, chestShapes.cannonShape, m.shirt);
+    this.#createPrismPart('chest', {
+      bottomW: d.chestBottomWidth,
+      topW: d.chestTopWidth,
+      height: d.chestHeight,
+      bottomD: d.torsoDepth
+    }, m.shirt);
 
-    // 3. Head (sphere)
-    this.#createSpherePart('head', d.headRadius, m.skin);
+    // 3. Head (sculpted flat-faced prism with slight forward brow taper for pose legibility)
+    this.#createPrismPart('head', {
+      bottomW: d.headRadius * 1.15,
+      topW: d.headRadius * 1.62,
+      height: d.headRadius * 2.0,
+      bottomD: d.headRadius * 1.30,
+      topD: d.headRadius * 1.78,
+      bottomZOffset: d.headRadius * 0.05,
+      topZOffset: d.headRadius * 0.14
+    }, m.skin);
 
-    // 4-7. Left & Right Arms (2 capsule segments each)
+    // 4-7. Left & Right Arms (athletic tapered prisms)
     for (const side of ['left', 'right']) {
-      this.#createCapsulePart(`${side}UpperArm`, d.upperArmRadius, d.upperArmLength, m.shirt);
-      this.#createCapsulePart(`${side}Forearm`, d.forearmRadius, d.forearmLength, m.skin);
+      this.#createPrismPart(`${side}UpperArm`, {
+        bottomW: d.upperArmRadius * 1.45,
+        topW: d.upperArmRadius * 2.25,
+        height: d.upperArmLength,
+        bottomD: d.upperArmRadius * 1.55,
+        topD: d.upperArmRadius * 2.35
+      }, m.shirt);
+      this.#createPrismPart(`${side}Forearm`, {
+        bottomW: d.forearmRadius * 1.25,
+        topW: d.forearmRadius * 2.05,
+        height: d.forearmLength,
+        bottomD: d.forearmRadius * 1.35,
+        topD: d.forearmRadius * 2.15
+      }, m.skin);
     }
 
-    // 8-13. Left & Right Legs (thigh, shin, foot = 3 segments each)
+    // 8-13. Left & Right Legs (athletic tapered prisms + box foot)
     for (const side of ['left', 'right']) {
-      this.#createCapsulePart(`${side}Thigh`, d.thighRadius, d.thighLength, m.short);
-      this.#createCapsulePart(`${side}Shin`, d.shinRadius, d.shinLength, m.skin);
+      this.#createPrismPart(`${side}Thigh`, {
+        bottomW: d.thighRadius * 1.48,
+        topW: d.thighRadius * 2.20,
+        height: d.thighLength,
+        bottomD: d.thighRadius * 1.55,
+        topD: d.thighRadius * 2.35
+      }, m.short);
+      this.#createPrismPart(`${side}Shin`, {
+        bottomW: d.shinRadius * 1.22,
+        topW: d.shinRadius * 2.05,
+        height: d.shinLength,
+        bottomD: d.shinRadius * 1.32,
+        topD: d.shinRadius * 2.20
+      }, m.skin);
       this.#createBoxPart(`${side}Foot`, [d.footWidth, d.footHeight, d.footLength], m.shoe);
     }
+  }
+
+  #createPrismPart(name, dimensions, material) {
+    const { threeGeometry, cannonShape } = createTruncatedPyramidShapes(dimensions);
+    this.#createCustomPart(name, threeGeometry, cannonShape, material);
   }
 
   #createBoxPart(name, size, material) {
@@ -192,39 +237,6 @@ export class Mannequin {
       type: CANNON.Body.KINEMATIC,
       material: this.physicsWorld.defaultMaterial,
       shape: cannonShape
-    });
-    this.physicsWorld.world.addBody(body);
-    this.parts[name] = { mesh, body };
-  }
-
-  #createSpherePart(name, radius, material) {
-    const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 20, 16), material);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    this.scene.add(mesh);
-
-    const body = new CANNON.Body({
-      mass: 0,
-      type: CANNON.Body.KINEMATIC,
-      material: this.physicsWorld.defaultMaterial,
-      shape: new CANNON.Sphere(radius)
-    });
-    this.physicsWorld.world.addBody(body);
-    this.parts[name] = { mesh, body };
-  }
-
-  #createCapsulePart(name, radius, length, material) {
-    const cylinderHeight = Math.max(0.02, length - 2 * radius);
-    const mesh = new THREE.Mesh(new THREE.CapsuleGeometry(radius, cylinderHeight, 8, 16), material);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    this.scene.add(mesh);
-
-    const body = new CANNON.Body({
-      mass: 0,
-      type: CANNON.Body.KINEMATIC,
-      material: this.physicsWorld.defaultMaterial,
-      shape: new CANNON.Cylinder(radius, radius, length, 12)
     });
     this.physicsWorld.world.addBody(body);
     this.parts[name] = { mesh, body };
