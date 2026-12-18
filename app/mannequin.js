@@ -90,6 +90,8 @@ export class Mannequin {
 
     this.rootPosition = new THREE.Vector3(spawnConfig.x, 0, spawnConfig.z);
     this.heading = spawnConfig.heading || 0;
+    this.autoTurnAtBounds = spawnConfig.autoTurnAtBounds !== false;
+    this.visible = true;
     this.poseController = new DynamicPoseController(spawnConfig.pose || 'standing', onPoseStateChange);
     this.poseController.setBodyDimensions(this.dimensions);
     this.poseController.setPreferredFoot(this.preferredFoot);
@@ -184,6 +186,50 @@ export class Mannequin {
   setSocksColor(hex) {
     this.kit.socks.color = hex;
     this.#syncKitVisuals();
+  }
+
+  setVisible(visible) {
+    this.visible = Boolean(visible);
+    for (const part of Object.values(this.parts)) {
+      part.mesh.visible = this.visible;
+      part.body.collisionResponse = this.visible;
+    }
+    if (this.jointBridgeMesh) {
+      this.jointBridgeMesh.visible = this.visible;
+    }
+  }
+
+  syncAestheticsFrom(source) {
+    if (!source) return;
+    let physiqueChanged = false;
+    for (const key of Object.keys(this.physique)) {
+      if (this.physique[key] !== source.physique[key]) {
+        this.physique[key] = source.physique[key];
+        physiqueChanged = true;
+      }
+    }
+
+    this.headFeatures = { ...source.headFeatures };
+    this.appearance = { ...source.appearance };
+    this.kit = {
+      shirt: { model: source.kit.shirt.model, colors: [...source.kit.shirt.colors] },
+      shorts: { ...source.kit.shorts },
+      socks: { ...source.kit.socks }
+    };
+    this.setPreferredFoot(source.preferredFoot);
+
+    if (physiqueChanged) {
+      this.dimensions = computeBodyDimensions(this.physique);
+      this.poseController.setBodyDimensions(this.dimensions);
+      this.#disposeSegments();
+      this.#buildSegments();
+      this.setVisible(this.visible);
+    } else {
+      this.#rebuildHeadFeatures();
+    }
+
+    this.#syncAppearanceVisuals();
+    this.update(0);
   }
 
   reset() {
@@ -787,26 +833,28 @@ export class Mannequin {
   #updateLocomotion(dt, translationalSpeed) {
     if (dt <= 0 || translationalSpeed <= 0.0001) return;
 
-    const halfLength = Config.field.length * 0.5 - Config.field.turnMargin;
-    const halfWidth = Config.field.width * 0.5 - Config.field.turnMargin;
+    if (this.autoTurnAtBounds) {
+      const halfLength = Config.field.length * 0.5 - Config.field.turnMargin;
+      const halfWidth = Config.field.width * 0.5 - Config.field.turnMargin;
 
-    const forwardX = Math.sin(this.heading);
-    const forwardZ = Math.cos(this.heading);
+      const forwardX = Math.sin(this.heading);
+      const forwardZ = Math.cos(this.heading);
 
-    const nearEndX = (this.rootPosition.x > halfLength && forwardX > 0) ||
-                     (this.rootPosition.x < -halfLength && forwardX < 0);
-    const nearEndZ = (this.rootPosition.z > halfWidth && forwardZ > 0) ||
-                     (this.rootPosition.z < -halfWidth && forwardZ < 0);
+      const nearEndX = (this.rootPosition.x > halfLength && forwardX > 0) ||
+                       (this.rootPosition.x < -halfLength && forwardX < 0);
+      const nearEndZ = (this.rootPosition.z > halfWidth && forwardZ > 0) ||
+                       (this.rootPosition.z < -halfWidth && forwardZ < 0);
 
-    if (nearEndX || nearEndZ) {
-      const toCenterAngle = Math.atan2(-this.rootPosition.x, -this.rootPosition.z);
-      let angleDiff = toCenterAngle - this.heading;
-      while (angleDiff > Math.PI) angleDiff -= TWO_PI;
-      while (angleDiff < -Math.PI) angleDiff += TWO_PI;
+      if (nearEndX || nearEndZ) {
+        const toCenterAngle = Math.atan2(-this.rootPosition.x, -this.rootPosition.z);
+        let angleDiff = toCenterAngle - this.heading;
+        while (angleDiff > Math.PI) angleDiff -= TWO_PI;
+        while (angleDiff < -Math.PI) angleDiff += TWO_PI;
 
-      const turnRate = Math.max(2.6, translationalSpeed * 1.45);
-      const turnStep = Math.sign(angleDiff) * Math.min(Math.abs(angleDiff), turnRate * dt);
-      this.heading += turnStep;
+        const turnRate = Math.max(2.6, translationalSpeed * 1.45);
+        const turnStep = Math.sign(angleDiff) * Math.min(Math.abs(angleDiff), turnRate * dt);
+        this.heading += turnStep;
+      }
     }
 
     this.rootPosition.x += Math.sin(this.heading) * translationalSpeed * dt;

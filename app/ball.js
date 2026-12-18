@@ -57,6 +57,15 @@ function createSoccerBallTexture() {
   return texture;
 }
 
+let cachedSoccerBallTexture = null;
+
+function getSharedSoccerBallTexture() {
+  if (!cachedSoccerBallTexture) {
+    cachedSoccerBallTexture = createSoccerBallTexture();
+  }
+  return cachedSoccerBallTexture;
+}
+
 /**
  * Soccer ball entity supporting 'in-control' static (Sb) and elastic (Wb, Rb) dynamics,
  * with smooth local-position blending across all ball-pose transitions.
@@ -67,6 +76,7 @@ export class Ball {
     this.physicsWorld = physicsWorld;
     this.radius = Config.ball.radius;
     this.mode = 'in-control';
+    this.enabled = true;
     this.owner = null;
     this.prevWorldPos = new THREE.Vector3();
     this.hasPrevPos = false;
@@ -75,7 +85,7 @@ export class Ball {
 
     const geometry = new THREE.SphereGeometry(this.radius, 28, 22);
     const material = new THREE.MeshStandardMaterial({
-      map: createSoccerBallTexture(),
+      map: getSharedSoccerBallTexture(),
       roughness: 0.42,
       metalness: 0.05
     });
@@ -98,6 +108,15 @@ export class Ball {
   setOwner(mannequin) {
     this.owner = mannequin;
     this.hasPrevPos = false;
+  }
+
+  setEnabled(enabled) {
+    this.enabled = Boolean(enabled);
+    if (!this.enabled) {
+      this.mesh.visible = false;
+      this.body.collisionResponse = false;
+      this.hasPrevPos = false;
+    }
   }
 
   reset() {
@@ -333,7 +352,7 @@ export class Ball {
   }
 
   update(dt) {
-    if (!this.owner || this.mode !== 'in-control') {
+    if (!this.enabled || !this.owner || this.mode !== 'in-control') {
       this.mesh.visible = false;
       this.body.collisionResponse = false;
       return;

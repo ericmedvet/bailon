@@ -5,6 +5,7 @@ import { Ball } from './ball.js';
 import { SceneRenderer } from './renderer.js';
 import { AestheticsTab } from './tabs/aesthetics-tab.js';
 import { PosesTab } from './tabs/poses-tab.js';
+import { PosesShowTab } from './tabs/poses-show-tab.js';
 
 /**
  * Application orchestrator for simulation loop, shared controls, and workspace tabs.
@@ -54,7 +55,8 @@ export class SimulationApp {
 
     this.tabs = [
       new AestheticsTab(context),
-      new PosesTab(context)
+      new PosesTab(context),
+      new PosesShowTab(context)
     ];
   }
 
@@ -143,8 +145,12 @@ export class SimulationApp {
     });
 
     resetBtn.addEventListener('click', () => {
-      this.mannequins.forEach((m) => m.reset());
-      this.ball.reset();
+      if (typeof this.activeTab?.onReset === 'function') {
+        this.activeTab.onReset();
+      } else {
+        this.mannequins.forEach((m) => m.reset());
+        this.ball.reset();
+      }
       if (!this.sceneRenderer.followTarget) {
         this.sceneRenderer.resetCameraView();
       }
@@ -161,15 +167,20 @@ export class SimulationApp {
 
       if (!this.isPaused) {
         const dt = rawDt * this.timeScale;
-        for (const mannequin of this.mannequins) {
-          mannequin.update(dt);
+        if (this.activeTab?.managesSimulation) {
+          this.activeTab.onUpdate?.(dt);
+        } else {
+          for (const mannequin of this.mannequins) {
+            mannequin.update(dt);
+          }
+          this.ball.update(dt);
+          this.activeTab?.onUpdate?.(dt);
         }
-        this.ball.update(dt);
         this.physicsWorld.step(dt);
-        this.activeTab?.onUpdate?.(dt);
       }
 
-      this.sceneRenderer.render(this.mannequins[0]?.rootPosition);
+      const cameraTarget = this.activeTab?.getCameraTarget?.() ?? this.mannequins[0]?.rootPosition;
+      this.sceneRenderer.render(cameraTarget);
     };
 
     requestAnimationFrame(animate);
