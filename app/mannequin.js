@@ -92,6 +92,7 @@ export class Mannequin {
     this.heading = spawnConfig.heading || 0;
     this.poseController = new DynamicPoseController(spawnConfig.pose || 'standing', onPoseStateChange);
     this.poseController.setBodyDimensions(this.dimensions);
+    this.poseController.setPreferredFoot(this.preferredFoot);
 
     this.materials = {
       shirt: createShirtChestMaterial(this.kit.shirt, this.dimensions),
@@ -120,6 +121,7 @@ export class Mannequin {
   setPreferredFoot(foot) {
     if (foot !== 'left' && foot !== 'right') return;
     this.preferredFoot = foot;
+    this.poseController.setPreferredFoot(foot);
   }
 
   setPhysiqueParameter(paramKey, sizeValue) {
@@ -188,6 +190,7 @@ export class Mannequin {
     this.rootPosition.set(this.spawnConfig.x, 0, this.spawnConfig.z);
     this.heading = this.spawnConfig.heading || 0;
     this.preferredFoot = this.spawnConfig.preferredFoot || 'right';
+    this.poseController.setPreferredFoot(this.preferredFoot);
     this.headFeatures = { ...Config.defaultHeadFeatures, ...(this.spawnConfig.headFeatures || {}) };
     this.appearance = this.#createInitialAppearance();
     this.kit = this.#createInitialKit();

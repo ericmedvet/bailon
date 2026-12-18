@@ -12,10 +12,17 @@ export class DynamicPoseController {
     this.transition = null;
     this.onStateChange = onStateChange;
     this.bodyDimensions = computeBodyDimensions(Config.defaultPhysique);
+    this.preferredFoot = 'right';
   }
 
   setBodyDimensions(dimensions) {
     this.bodyDimensions = dimensions;
+  }
+
+  setPreferredFoot(foot) {
+    if (foot === 'left' || foot === 'right') {
+      this.preferredFoot = foot;
+    }
   }
 
   reset(poseName = this.currentPose) {
@@ -27,7 +34,7 @@ export class DynamicPoseController {
     this.#notifyStateChange();
   }
 
-  requestPose(targetPoseName) {
+  requestPose(targetPoseName, options = {}) {
     if (this.transition !== null) return false;
     if (!Config.poses[targetPoseName]) return false;
     if (targetPoseName === this.currentPose) return false;
@@ -35,7 +42,7 @@ export class DynamicPoseController {
     const key = `${this.currentPose}->${targetPoseName}`;
     const transitionConfig = Config.transitions[key];
     if (transitionConfig && !transitionConfig.automatic) {
-      return this.#startTransition(targetPoseName);
+      return this.#startTransition(targetPoseName, options);
     }
 
     // Playground shortcut: allow switching directly between ball/non-ball pose groups
@@ -63,10 +70,43 @@ export class DynamicPoseController {
     return enteringBallGroup || leavingBallGroup;
   }
 
-  #startTransition(targetPoseName) {
+  #startTransition(targetPoseName, options = {}) {
     const key = `${this.currentPose}->${targetPoseName}`;
     const transitionConfig = Config.transitions[key];
     if (!transitionConfig) return false;
+
+    let duration = transitionConfig.duration;
+    let variant = null;
+    let variantConfig = null;
+    let contactT = 0.5;
+    let heightConfig = null;
+    let angleRad = 0;
+
+    if (transitionConfig.variants) {
+      const defaults = transitionConfig.defaults || {};
+      const heightKey = transitionConfig.heights?.[options.height] ? options.height : (defaults.height || 'LM');
+      heightConfig = transitionConfig.heights?.[heightKey] || null;
+
+      let resolvedVariant = options.variant;
+      if (!resolvedVariant && options.arrivalLocalPos) {
+        resolvedVariant = options.arrivalLocalPos.y >= this.bodyDimensions.hipHeight ? 'high' : 'low';
+      }
+      if (!resolvedVariant && heightConfig?.variant) {
+        resolvedVariant = heightConfig.variant;
+      }
+      variant = transitionConfig.variants[resolvedVariant] ? resolvedVariant : 'low';
+      variantConfig = transitionConfig.variants[variant];
+
+      const speedKey = transitionConfig.speeds?.[options.speed] ? options.speed : (defaults.speed || 'M');
+      const speedCfg = transitionConfig.speeds?.[speedKey];
+      const approachDuration = speedCfg?.approachDuration ?? 0.52;
+      const controlDuration = variantConfig?.controlDuration ?? 0.55;
+      duration = approachDuration + controlDuration;
+      contactT = duration > 0 ? approachDuration / duration : 0.5;
+
+      const angleKey = transitionConfig.angles?.[options.angle] ? options.angle : (defaults.angle || 'center');
+      angleRad = transitionConfig.angles?.[angleKey]?.rad ?? 0;
+    }
 
     this.transition = {
       fromPose: this.currentPose,
@@ -75,10 +115,18 @@ export class DynamicPoseController {
       fromOneShotElapsed: this.oneShotElapsed,
       toPhase: 0,
       toOneShotElapsed: 0,
+      livePhase: this.phase,
       elapsed: 0,
-      duration: transitionConfig.duration,
+      duration,
       arcDip: transitionConfig.arcDip,
-      customCurve: transitionConfig.customCurve || null
+      customCurve: transitionConfig.customCurve || null,
+      transitionConfig,
+      variant,
+      variantConfig,
+      contactT,
+      heightConfig,
+      angleRad,
+      arrivalLocalPos: options.arrivalLocalPos ? { ...options.arrivalLocalPos } : null
     };
 
     this.#notifyStateChange();
@@ -119,8 +167,26 @@ export class DynamicPoseController {
       const toState = this.#evaluatePose(tr.toPose, tr.toPhase, tr.toOneShotElapsed);
 
       const rawT = tr.duration > 0 ? Math.min(1, tr.elapsed / tr.duration) : 1;
-      if (tr.customCurve === 'standUpFromBack') {
-        const customBlended = this.#evaluateStandUpFromBack(fromState, toState, rawT);
+      if (tr.customCurve === 'trapInMotion') {
+        const toPoseCfg = Config.poses[tr.toPose];
+        const frequency = toPoseCfg.stepFrequency || toPoseCfg.cycleFrequency || 1.0;
+        tr.livePhase = (tr.livePhase + TWO_PI * frequency * dt) % TWO_PI;
+        const gaitState = this.#evaluatePose(tr.toPose, tr.livePhase, 0);
+        const motionState = this.#evaluateTrapInMotion(gaitState, rawT, tr);
+        if (rawT >= 1) {
+          this.currentPose = tr.toPose;
+          this.phase = tr.livePhase;
+          this.oneShotElapsed = 0;
+          this.transition = null;
+          this.#notifyStateChange();
+        }
+        return motionState;
+      }
+
+      if (tr.customCurve === 'standUpFromBack' || tr.customCurve === 'trapToStandingBall') {
+        const customBlended = tr.customCurve === 'standUpFromBack'
+          ? this.#evaluateStandUpFromBack(fromState, toState, rawT)
+          : this.#evaluateTrapToStandingBall(fromState, toState, rawT, tr);
         if (rawT >= 1) {
           this.currentPose = tr.toPose;
           this.phase = tr.toPhase;
@@ -169,6 +235,174 @@ export class DynamicPoseController {
     if (typeof this.onStateChange === 'function') {
       this.onStateChange(this.getStateSummary());
     }
+  }
+
+  #evaluateTrapToStandingBall(fromState, toState, t, tr) {
+    const d = this.bodyDimensions;
+    const variant = tr.variant || 'low';
+    const contactT = tr.contactT ?? (variant === 'high' ? 0.46 : 0.50);
+    const settleToStance = smoothstep(Math.min(1, t / Math.max(0.15, contactT)));
+    const base = lerpPoseState(fromState, toState, settleToStance);
+    const speedFactor = Math.min(1, (fromState.translationalSpeed || 0) / 4.0);
+    const translationalSpeed = (fromState.translationalSpeed || 0) * (1 - settleToStance);
+    const isLeftPreferred = this.preferredFoot === 'left';
+    const prefSign = isLeftPreferred ? 1 : -1;
+
+    const computeStandingPelvisOffsetY = (pelvisPitch, hipFlex, kneeFlex, hipSpread) => {
+      const thighWorldPitch = pelvisPitch - hipFlex;
+      const shinWorldPitch = thighWorldPitch + kneeFlex;
+      const actualAnkleDrop =
+        (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch) +
+        d.thighLength * Math.cos(thighWorldPitch) * Math.cos(hipSpread) +
+        d.shinLength * Math.cos(shinWorldPitch) * Math.cos(hipSpread);
+      const nominalAnkleDrop = d.pelvisHeight * 0.5 + d.thighLength + d.shinLength;
+      return actualAnkleDrop - nominalAnkleDrop;
+    };
+
+    const brakeBrace = speedFactor * Math.sin(Math.min(1, t / Math.max(0.2, contactT + 0.15)) * Math.PI);
+
+    if (variant === 'high') {
+      const prepLead = Math.min(contactT, 0.36 / Math.max(tr.duration, 0.2));
+      const prepStart = Math.max(0, contactT - prepLead);
+      const afterContact = Math.max(0.05, 1 - contactT);
+      const open =
+        smoothstep((t - prepStart) / Math.max(0.05, contactT - prepStart)) *
+        (1 - smoothstep((t - (contactT + afterContact * 0.18)) / (afterContact * 0.55)));
+      const absorb = Math.sin(Math.min(1, Math.max(0, (t - contactT) / (afterContact * 0.42))) * Math.PI);
+      const footTap = Math.sin(Math.min(1, Math.max(0, (t - (contactT + afterContact * 0.46)) / (afterContact * 0.48))) * Math.PI);
+
+      const pelvisPitch = base.pelvisPitch - 0.15 * open - 0.06 * absorb - 0.05 * brakeBrace;
+      const chestPitch = base.chestPitch - 0.18 * open - 0.08 * absorb - 0.05 * brakeBrace;
+      const standKnee = base.leftKneePitch + 0.18 * open + 0.10 * absorb + 0.14 * brakeBrace;
+      const standHip = base.leftHipPitch + 0.08 * open + 0.06 * absorb + 0.08 * brakeBrace;
+      const spread = base.leftHipRoll;
+
+      const prefHip = standHip + 0.22 * footTap;
+      const prefKnee = standKnee + 0.10 * footTap;
+      const standingPelvisY = computeStandingPelvisOffsetY(pelvisPitch, standHip, standKnee, spread);
+
+      return {
+        ...base,
+        pelvisOffsetY: lerp(fromState.pelvisOffsetY, standingPelvisY, settleToStance),
+        pelvisPitch,
+        pelvisYaw: base.pelvisYaw * (1 - open) - 0.06 * prefSign * footTap,
+        chestPitch,
+        chestYaw: base.chestYaw * (1 - open),
+        headPitch: base.headPitch + 0.14 * open + 0.06 * absorb + 0.20 * footTap,
+        leftHipPitch: isLeftPreferred ? prefHip : standHip,
+        leftKneePitch: isLeftPreferred ? prefKnee : standKnee,
+        rightHipPitch: isLeftPreferred ? standHip : prefHip,
+        rightKneePitch: isLeftPreferred ? standKnee : prefKnee,
+        leftShoulderPitch: base.leftShoulderPitch - 0.22 * open,
+        leftShoulderRoll: base.leftShoulderRoll + 0.38 * open + 0.10 * absorb,
+        leftElbowPitch: base.leftElbowPitch - 0.16 * open,
+        rightShoulderPitch: base.rightShoulderPitch - 0.22 * open,
+        rightShoulderRoll: base.rightShoulderRoll - 0.38 * open - 0.10 * absorb,
+        rightElbowPitch: base.rightElbowPitch - 0.16 * open,
+        flatFootBlend: lerp(fromState.flatFootBlend, 1.0, settleToStance),
+        translationalSpeed
+      };
+    }
+
+    // Low trap (below pelvis): raise & advance preferred foot to meet and cushion the ball
+    const prepLead = Math.min(contactT, 0.36 / Math.max(tr.duration, 0.2));
+    const prepStart = Math.max(0, contactT - prepLead);
+    const afterContact = Math.max(0.05, 1 - contactT);
+    const prep = smoothstep((t - prepStart) / Math.max(0.05, contactT - prepStart));
+    const release = smoothstep((t - (contactT + afterContact * 0.08)) / (afterContact * 0.88));
+    const legLift = prep * (1 - release);
+    const recoil = Math.sin(Math.min(1, Math.max(0, (t - contactT) / (afterContact * 0.58))) * Math.PI);
+
+    const pelvisPitch = base.pelvisPitch - 0.06 * legLift + 0.04 * recoil - 0.06 * brakeBrace;
+    const chestPitch = base.chestPitch - 0.08 * legLift + 0.06 * recoil - 0.06 * brakeBrace;
+    const standHip = base.leftHipPitch + 0.08 * legLift + 0.08 * brakeBrace;
+    const standKnee = base.leftKneePitch + 0.14 * legLift + 0.14 * brakeBrace;
+    const standSpread = base.leftHipRoll;
+
+    const trapHip = base.leftHipPitch + 0.85 * legLift - 0.22 * recoil;
+    const trapKnee = base.leftKneePitch + 0.20 * legLift + 0.26 * recoil;
+    const trapSpread = standSpread * (1 - 0.45 * legLift);
+    const standingPelvisY = computeStandingPelvisOffsetY(pelvisPitch, standHip, standKnee, standSpread);
+
+    return {
+      ...base,
+      pelvisOffsetY: lerp(fromState.pelvisOffsetY, standingPelvisY, settleToStance),
+      pelvisOffsetX: base.pelvisOffsetX * (1 - legLift) - prefSign * 0.03 * legLift,
+      pelvisPitch,
+      pelvisYaw: base.pelvisYaw * (1 - legLift) - prefSign * 0.12 * legLift,
+      pelvisRoll: base.pelvisRoll * (1 - legLift) - prefSign * 0.05 * legLift,
+      chestPitch,
+      chestYaw: base.chestYaw * (1 - legLift) + prefSign * 0.14 * legLift,
+      headPitch: base.headPitch + 0.22 * legLift + 0.10 * recoil,
+      leftHipPitch: isLeftPreferred ? trapHip : standHip,
+      leftHipRoll: isLeftPreferred ? trapSpread : standSpread,
+      leftKneePitch: isLeftPreferred ? trapKnee : standKnee,
+      rightHipPitch: isLeftPreferred ? standHip : trapHip,
+      rightHipRoll: isLeftPreferred ? -standSpread : -trapSpread,
+      rightKneePitch: isLeftPreferred ? standKnee : trapKnee,
+      leftShoulderPitch: base.leftShoulderPitch + (isLeftPreferred ? -0.18 : 0.24) * legLift,
+      leftShoulderRoll: base.leftShoulderRoll + 0.26 * legLift,
+      rightShoulderPitch: base.rightShoulderPitch + (isLeftPreferred ? 0.24 : -0.18) * legLift,
+      rightShoulderRoll: base.rightShoulderRoll - 0.26 * legLift,
+      flatFootBlend: lerp(fromState.flatFootBlend, 1.0, settleToStance),
+      translationalSpeed
+    };
+  }
+
+  #evaluateTrapInMotion(gaitState, t, tr) {
+    const variant = tr.variant || 'low';
+    const contactT = tr.contactT ?? (variant === 'high' ? 0.46 : 0.50);
+    const isLeftPreferred = this.preferredFoot === 'left';
+    const prefSign = isLeftPreferred ? 1 : -1;
+    const prepLead = Math.min(contactT, 0.30 / Math.max(tr.duration, 0.2));
+    const prepStart = Math.max(0, contactT - prepLead);
+    const afterContact = Math.max(0.05, 1 - contactT);
+
+    if (variant === 'high') {
+      const open =
+        smoothstep((t - prepStart) / Math.max(0.05, contactT - prepStart)) *
+        (1 - smoothstep((t - (contactT + afterContact * 0.20)) / (afterContact * 0.55)));
+      const absorb = Math.sin(Math.min(1, Math.max(0, (t - contactT) / (afterContact * 0.42))) * Math.PI);
+      const dropLook = Math.sin(Math.min(1, Math.max(0, (t - (contactT + afterContact * 0.25)) / (afterContact * 0.65))) * Math.PI);
+
+      const speedScale = 1 - 0.28 * open - 0.08 * absorb;
+      return {
+        ...gaitState,
+        pelvisPitch: gaitState.pelvisPitch - 0.16 * open - 0.06 * absorb,
+        chestPitch: gaitState.chestPitch - 0.20 * open - 0.08 * absorb,
+        headPitch: gaitState.headPitch + 0.12 * open + 0.18 * dropLook,
+        leftShoulderPitch: gaitState.leftShoulderPitch * (1 - 0.45 * open) - 0.18 * open,
+        leftShoulderRoll: gaitState.leftShoulderRoll + 0.34 * open + 0.08 * absorb,
+        rightShoulderPitch: gaitState.rightShoulderPitch * (1 - 0.45 * open) - 0.18 * open,
+        rightShoulderRoll: gaitState.rightShoulderRoll - 0.34 * open - 0.08 * absorb,
+        translationalSpeed: gaitState.translationalSpeed * speedScale
+      };
+    }
+
+    // Low trap in motion: brief cushioning touch with preferred foot while maintaining stride
+    const touchEnv =
+      smoothstep((t - prepStart) / Math.max(0.05, contactT - prepStart)) *
+      (1 - smoothstep((t - (contactT + afterContact * 0.10)) / (afterContact * 0.72)));
+    const recoil = Math.sin(Math.min(1, Math.max(0, (t - contactT) / (afterContact * 0.48))) * Math.PI);
+    const speedScale = 1 - 0.20 * touchEnv;
+
+    const prefHipKey = isLeftPreferred ? 'leftHipPitch' : 'rightHipPitch';
+    const prefKneeKey = isLeftPreferred ? 'leftKneePitch' : 'rightKneePitch';
+    const prefAnkleKey = isLeftPreferred ? 'leftAnklePitch' : 'rightAnklePitch';
+
+    return {
+      ...gaitState,
+      pelvisYaw: gaitState.pelvisYaw - prefSign * 0.08 * touchEnv,
+      chestPitch: gaitState.chestPitch + 0.05 * touchEnv,
+      chestYaw: gaitState.chestYaw + prefSign * 0.10 * touchEnv,
+      headPitch: gaitState.headPitch + 0.20 * touchEnv + 0.08 * recoil,
+      [prefHipKey]: lerp(gaitState[prefHipKey], 0.92, 0.75 * touchEnv) - 0.16 * recoil,
+      [prefKneeKey]: lerp(gaitState[prefKneeKey], 0.58, 0.70 * touchEnv) + 0.22 * recoil,
+      [prefAnkleKey]: lerp(gaitState[prefAnkleKey], 0.08, 0.65 * touchEnv),
+      leftShoulderRoll: gaitState.leftShoulderRoll + 0.18 * touchEnv,
+      rightShoulderRoll: gaitState.rightShoulderRoll - 0.18 * touchEnv,
+      translationalSpeed: gaitState.translationalSpeed * speedScale
+    };
   }
 
   #evaluateStandUpFromBack(fromState, toState, t) {

@@ -1,5 +1,51 @@
 export const REFERENCE_LEG_LENGTH = 1.80 * 0.517;
 
+const TRAP_BALL_SHARED = {
+  arcDip: 0.0,
+  approachDistance: 5.0,
+  defaults: {
+    speed: 'M',
+    height: 'LM',
+    angle: 'center'
+  },
+  speeds: {
+    L: { label: 'L', approachDuration: 0.85 },
+    M: { label: 'M', approachDuration: 0.52 },
+    H: { label: 'H', approachDuration: 0.33 }
+  },
+  angles: {
+    left:   { label: 'Left',   rad: Math.PI / 4 },
+    center: { label: 'Center', rad: 0 },
+    right:  { label: 'Right',  rad: -Math.PI / 4 }
+  },
+  heights: {
+    L:  { label: 'L',  variant: 'low',  hipMult: 0.0,     arc: 0.04, contactLift: 0.14 },
+    LM: { label: 'LM', variant: 'low',  hipMult: 0.62,    arc: 0.24, contactLift: 0.26 },
+    HM: { label: 'HM', variant: 'high', hipMult: 1.15,    arc: 0.38 },
+    H:  { label: 'H',  variant: 'high', heightMult: 1.12, arc: 0.80 }
+  }
+};
+
+const TRAP_TO_STANDING_BALL_TRANSITION = {
+  ...TRAP_BALL_SHARED,
+  duration: 1.04,
+  customCurve: 'trapToStandingBall',
+  variants: {
+    low:  { label: 'Low (Foot)',   controlDuration: 0.52 },
+    high: { label: 'High (Chest)', controlDuration: 0.70 }
+  }
+};
+
+const TRAP_IN_MOTION_TRANSITION = {
+  ...TRAP_BALL_SHARED,
+  duration: 1.00,
+  customCurve: 'trapInMotion',
+  variants: {
+    low:  { label: 'Low (Foot)',   controlDuration: 0.48 },
+    high: { label: 'High (Chest)', controlDuration: 0.66 }
+  }
+};
+
 /**
  * Global simulation, field, ball, physique, pose, and transition configuration.
  */
@@ -308,6 +354,12 @@ export const Config = {
     'standing->fallingBackward': { duration: 0.07, arcDip: 0.01 },
     'walking->fallingBackward':  { duration: 0.08, arcDip: 0.015 },
     'running->fallingBackward':  { duration: 0.09, arcDip: 0.02 },
+
+    'standing->standingBall': TRAP_TO_STANDING_BALL_TRANSITION,
+    'walking->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,
+    'running->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,
+    'walking->walkingBall':   TRAP_IN_MOTION_TRANSITION,
+    'running->runningBall':   TRAP_IN_MOTION_TRANSITION,
 
     'fallingBackward->groundBack': { duration: 0.34, arcDip: 0.0, automatic: true },
     'groundBack->standing': { duration: 1.15, arcDip: 0.0, customCurve: 'standUpFromBack' }

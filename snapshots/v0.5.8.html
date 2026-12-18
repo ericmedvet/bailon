@@ -1,0 +1,3989 @@
+<!-- VERSION: v0.5.8 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D Physics Mannequin — Dynamic Poses &amp; Ball Control</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: #e8eaed;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+        "cannon-es": "https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="flex flex-col w-screen h-screen overflow-hidden">
+    <!-- Top Tab Bar -->
+    <header class="h-11 shrink-0 bg-white border-b border-slate-200 px-4 flex items-center justify-between gap-4 select-none">
+      <div class="flex items-center gap-4 min-w-0">
+        <h1 class="text-xs font-semibold uppercase tracking-wider text-slate-500 shrink-0">Bailon (v0.5.8)</h1>
+        <nav id="tab-bar" class="flex items-center gap-1" aria-label="Workspace Tabs"></nav>
+      </div>
+      <span id="status-badge" class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 shrink-0">Active</span>
+    </header>
+
+    <div class="flex flex-1 min-h-0 overflow-hidden">
+      <!-- Left Control Sidebar (Active Tab Controls + Shared Simulation Bar) -->
+      <aside id="ui-sidebar" class="w-80 shrink-0 h-full overflow-y-auto bg-white/95 border-r border-slate-200 p-4 text-slate-800 select-none flex flex-col justify-between gap-4">
+        <div id="tab-panel-container" class="space-y-2.5"></div>
+
+        <div class="space-y-2 pt-3 border-t border-slate-200/80">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs text-slate-600">Simulation</span>
+            <button id="btn-toggle" class="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-900 text-white hover:bg-slate-700 transition cursor-pointer">
+              Pause
+            </button>
+          </div>
+
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs text-slate-600">Time Scale</span>
+            <div class="flex gap-1">
+              <button data-speed="0.5" class="speed-btn px-2 py-1 text-xs rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer">0.5x</button>
+              <button data-speed="1.0" class="speed-btn px-2 py-1 text-xs rounded-md bg-slate-900 text-white transition cursor-pointer">1.0x</button>
+              <button data-speed="1.5" class="speed-btn px-2 py-1 text-xs rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer">1.5x</button>
+            </div>
+          </div>
+
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs text-slate-600">Camera</span>
+            <button id="btn-camera" class="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer">
+              45° Field View
+            </button>
+          </div>
+
+          <div class="pt-1">
+            <button id="btn-reset" class="w-full py-1.5 text-xs font-medium rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 transition cursor-pointer">
+              Reset Simulation
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Right 3D World Viewport -->
+      <main id="viewport-container" class="relative flex-1 h-full min-w-0 overflow-hidden bg-[#e8eaed]"></main>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as CANNON from 'cannon-es';
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    // === config.js ===
+    const REFERENCE_LEG_LENGTH = 1.80 * 0.517;
+
+    const TRAP_BALL_SHARED = {
+      arcDip: 0.0,
+      approachDistance: 5.0,
+      defaults: {
+        speed: 'M',
+        height: 'LM',
+        angle: 'center'
+      },
+      speeds: {
+        L: { label: 'L', approachDuration: 0.85 },
+        M: { label: 'M', approachDuration: 0.52 },
+        H: { label: 'H', approachDuration: 0.33 }
+      },
+      angles: {
+        left:   { label: 'Left',   rad: Math.PI / 4 },
+        center: { label: 'Center', rad: 0 },
+        right:  { label: 'Right',  rad: -Math.PI / 4 }
+      },
+      heights: {
+        L:  { label: 'L',  variant: 'low',  hipMult: 0.0,     arc: 0.04, contactLift: 0.14 },
+        LM: { label: 'LM', variant: 'low',  hipMult: 0.62,    arc: 0.24, contactLift: 0.26 },
+        HM: { label: 'HM', variant: 'high', hipMult: 1.15,    arc: 0.38 },
+        H:  { label: 'H',  variant: 'high', heightMult: 1.12, arc: 0.80 }
+      }
+    };
+
+    const TRAP_TO_STANDING_BALL_TRANSITION = {
+      ...TRAP_BALL_SHARED,
+      duration: 1.04,
+      customCurve: 'trapToStandingBall',
+      variants: {
+        low:  { label: 'Low (Foot)',   controlDuration: 0.52 },
+        high: { label: 'High (Chest)', controlDuration: 0.70 }
+      }
+    };
+
+    const TRAP_IN_MOTION_TRANSITION = {
+      ...TRAP_BALL_SHARED,
+      duration: 1.00,
+      customCurve: 'trapInMotion',
+      variants: {
+        low:  { label: 'Low (Foot)',   controlDuration: 0.48 },
+        high: { label: 'High (Chest)', controlDuration: 0.66 }
+      }
+    };
+
+    /**
+     * Global simulation, field, ball, physique, pose, and transition configuration.
+     */
+    const Config = {
+      physics: {
+        gravity: -9.81,
+        fixedTimeStep: 1 / 120,
+        maxSubSteps: 6
+      },
+      field: {
+        length: 20.0, // meters along X
+        width: 12.0,  // meters along Z
+        thickness: 0.25,
+        turnMargin: 1.35
+      },
+      // Ball geometry & elastic 'in-control' parameters (keyed by ball poses Sb, Wb, Rb)
+      ball: {
+        radius: 0.11, // Standard size-5 soccer ball (~22 cm diameter)
+        dribble: {
+          standingBall: {
+            static: true,
+            gap: 0.04            // Stationary clearance in front of preferred foot toe (m)
+          },
+          walkingBall: {
+            minGap: 0.02,        // Contact clearance in front of preferred foot toe (m)
+            maxGap: 0.44,        // Max elastic extension ahead of foot (m)
+            peakHeight: 0.0,     // Ball stays strictly on ground (y = 0) while walking
+            touchesPerCycle: 1,  // Elastic push-and-return cycles per gait period
+            pushSplit: 0.26,     // Smoother forward push phase after foot strike
+            pushSharpness: 2.6,  // Gentler initial impulse in walking
+            returnSharpness: 1.05
+          },
+          runningBall: {
+            minGap: 0.03,        // Contact clearance in front of preferred foot toe (m)
+            maxGap: 0.80,        // ~70% of previous max extension ahead while sprinting (m)
+            peakHeight: 0.22,    // Peak height (m) during outbound parabola only
+            touchesPerCycle: 1,  // Elastic push-and-return cycles per stride period
+            pushSplit: 0.20,     // Crisp forward kick phase before long elastic return
+            pushSharpness: 4.0,  // Sharp initial burst followed by rapid deceleration
+            returnSharpness: 1.15
+          }
+        }
+      },
+      // Categorical physique presets (S, M, L) for the 4 morphological parameters
+      physiquePresets: {
+        totalHeight:   { S: 1.48, M: 1.80, L: 2.15 }, // Overall height (m)
+        hipRatio:      { S: 0.42, M: 0.517, L: 0.61 }, // Hip-to-total-height ratio
+        shoulderWidth: { S: 0.32, M: 0.46, L: 0.64 }, // Shoulder width (m)
+        pelvisWidth:   { S: 0.22, M: 0.31, L: 0.44 }  // Pelvis width (m)
+      },
+      defaultPhysique: {
+        totalHeight: 'M',
+        hipRatio: 'M',
+        shoulderWidth: 'M',
+        pelvisWidth: 'M'
+      },
+      headFeaturePresets: {
+        hair:  ['none', 'short', 'long'],
+        beard: ['none', 'mustache', 'short', 'long'],
+        nose:  ['small', 'medium', 'large']
+      },
+      defaultHeadFeatures: {
+        hair: 'short',
+        beard: 'none',
+        nose: 'medium'
+      },
+      skinPalette: [
+        { id: 'light',  label: 'Light',  hex: 0xd9a78b },
+        { id: 'medium', label: 'Medium', hex: 0xb07552 },
+        { id: 'dark',   label: 'Dark',   hex: 0x5c3824 }
+      ],
+      hairPalette: [
+        { id: 'gray',       label: 'Gray',        hex: 0x94a3b8 },
+        { id: 'blonde',     label: 'Blonde',      hex: 0xdcb957 },
+        { id: 'lightBrown', label: 'Light Brown', hex: 0x7c4f2d },
+        { id: 'darkBrown',  label: 'Dark Brown',  hex: 0x332419 }
+      ],
+      defaultAppearance: {
+        skinColor: 0xd9a78b,
+        hairColor: 0x332419
+      },
+      kitPalette: [
+        { id: 'blue',   label: 'Blue',     hex: 0x2563eb },
+        { id: 'red',    label: 'Red',      hex: 0xdc2626 },
+        { id: 'white',  label: 'White',    hex: 0xf8fafc },
+        { id: 'black',  label: 'Black',    hex: 0x18181b },
+        { id: 'yellow', label: 'Yellow',   hex: 0xfacc15 },
+        { id: 'sky',    label: 'Sky Blue', hex: 0x38bdf8 },
+        { id: 'orange', label: 'Orange',   hex: 0xf97316 },
+        { id: 'green',  label: 'Green',    hex: 0x166534 }
+      ],
+      shirtModels: {
+        solid:           { label: 'Solid',     colorCount: 1, sleeveColorIndex: 0, patternId: 0 },
+        verticalStripes: { label: 'V-Stripes', colorCount: 2, sleeveColorIndex: 0, patternId: 1 },
+        horizontalBands: { label: 'H-Bands',   colorCount: 2, sleeveColorIndex: 1, patternId: 2 }
+      },
+      shortsModels: {
+        short: { label: 'Short', coverage: 1 / 3 },
+        long:  { label: 'Long',  coverage: 2 / 3 }
+      },
+      socksModels: {
+        short: { label: 'Short', coverage: 1 / 4 },
+        long:  { label: 'Long',  coverage: 3 / 4 }
+      },
+      defaultKit: {
+        shirt: {
+          model: 'solid',
+          colors: [0x2563eb, 0xf8fafc, 0x18181b]
+        },
+        shorts: {
+          model: 'long',
+          color: 0x18181b
+        },
+        socks: {
+          model: 'long',
+          color: 0xf8fafc
+        }
+      },
+      // Open-loop dynamic poses. Convention: poses with ball end with lowercase 'b' (Sb, Wb, Rb).
+      poses: {
+        standing: {
+          type: 'periodic',
+          label: 'S',
+          title: 'Standing',
+          translationalSpeed: 0.0,
+          cycleFrequency: 0.85,
+          hipStanceSpread: 0.25,
+          hipBaseFlexion: 0.30,
+          kneeFlexion: 0.64,
+          kneeOscillationAmplitude: 0.14,
+          pelvisLean: 0.14,
+          chestLean: 0.20,
+          chestPitchAmplitude: 0.08,
+          chestYawAmplitude: 0.17,
+          shoulderAbduction: 0.34,
+          shoulderBasePitch: 0.14,
+          shoulderCounterYaw: 0.22,
+          elbowFlexion: 0.68,
+          headPitchCompensation: -0.24
+        },
+        walking: {
+          type: 'periodic',
+          label: 'W',
+          title: 'Walking (no ball)',
+          translationalSpeed: 1.56,
+          stepFrequency: 0.95,
+          thighSwingAmplitude: 0.48,
+          kneeSwingFlexion: 0.88,
+          kneeStanceFlexion: 0.0,
+          anklePushOffAmplitude: 0.24,
+          pelvisBobAmplitude: 0.042,
+          pelvisLean: 0.04,
+          pelvisSwayAmplitude: 0.032,
+          pelvisYawAmplitude: 0.06,
+          chestLean: 0.05,
+          chestYawAmplitude: 0.08,
+          shoulderSwingAmplitude: 0.36,
+          shoulderAbduction: 0.12,
+          elbowBaseFlexion: 0.28,
+          elbowSwingAmplitude: 0.14,
+          headPitchCompensation: -0.05
+        },
+        running: {
+          type: 'periodic',
+          label: 'R',
+          title: 'Running (no ball)',
+          translationalSpeed: 4.15,
+          stepFrequency: 1.65,
+          thighSwingAmplitude: 0.82,
+          thighForwardBias: 0.14,
+          kneeSwingFlexion: 1.55,
+          kneeStanceFlexion: 0.18,
+          anklePushOffAmplitude: 0.36,
+          pelvisBobAmplitude: 0.065,
+          pelvisBounceFrequencyMultiplier: 2,
+          pelvisLean: 0.21,
+          pelvisSwayAmplitude: 0.045,
+          pelvisYawAmplitude: 0.11,
+          chestLean: 0.21,
+          chestYawAmplitude: 0.15,
+          shoulderSwingAmplitude: 0.72,
+          shoulderAbduction: 0.18,
+          elbowBaseFlexion: 1.38,
+          elbowSwingAmplitude: 0.22,
+          headPitchCompensation: -0.26
+        },
+        standingBall: {
+          type: 'periodic',
+          label: 'Sb',
+          title: 'Standing with Ball',
+          hasBall: true,
+          translationalSpeed: 0.0,
+          cycleFrequency: 0.85,
+          hipStanceSpread: 0.25,
+          hipBaseFlexion: 0.30,
+          kneeFlexion: 0.64,
+          kneeOscillationAmplitude: 0.14,
+          pelvisLean: 0.14,
+          chestLean: 0.20,
+          chestPitchAmplitude: 0.08,
+          chestYawAmplitude: 0.17,
+          shoulderAbduction: 0.34,
+          shoulderBasePitch: 0.14,
+          shoulderCounterYaw: 0.22,
+          elbowFlexion: 0.68,
+          headPitchCompensation: -0.24
+        },
+        walkingBall: {
+          type: 'periodic',
+          label: 'Wb',
+          title: 'Walking with Ball',
+          hasBall: true,
+          translationalSpeed: 1.56,
+          stepFrequency: 0.95,
+          thighSwingAmplitude: 0.48,
+          kneeSwingFlexion: 0.88,
+          kneeStanceFlexion: 0.0,
+          anklePushOffAmplitude: 0.24,
+          pelvisBobAmplitude: 0.042,
+          pelvisLean: 0.04,
+          pelvisSwayAmplitude: 0.032,
+          pelvisYawAmplitude: 0.06,
+          chestLean: 0.05,
+          chestYawAmplitude: 0.08,
+          shoulderSwingAmplitude: 0.36,
+          shoulderAbduction: 0.12,
+          elbowBaseFlexion: 0.28,
+          elbowSwingAmplitude: 0.14,
+          headPitchCompensation: -0.05
+        },
+        runningBall: {
+          type: 'periodic',
+          label: 'Rb',
+          title: 'Running with Ball',
+          hasBall: true,
+          translationalSpeed: 4.15,
+          stepFrequency: 1.65,
+          thighSwingAmplitude: 0.82,
+          thighForwardBias: 0.14,
+          kneeSwingFlexion: 1.55,
+          kneeStanceFlexion: 0.18,
+          anklePushOffAmplitude: 0.36,
+          pelvisBobAmplitude: 0.065,
+          pelvisBounceFrequencyMultiplier: 2,
+          pelvisLean: 0.21,
+          pelvisSwayAmplitude: 0.045,
+          pelvisYawAmplitude: 0.11,
+          chestLean: 0.21,
+          chestYawAmplitude: 0.15,
+          shoulderSwingAmplitude: 0.72,
+          shoulderAbduction: 0.18,
+          elbowBaseFlexion: 1.38,
+          elbowSwingAmplitude: 0.22,
+          headPitchCompensation: -0.26
+        },
+        fallingBackward: {
+          type: 'one-shot',
+          label: 'FB',
+          title: 'Falling Backward',
+          autoNextPose: 'groundBack',
+          duration: 0.38,
+          backwardImpulseDistance: 0.92,
+          hipStanceSpread: 0.22,
+          pelvisPitchEnd: -1.52,
+          chestPitchEnd: -0.05,
+          hipFlexionEnd: 0.42,
+          kneeFlexionEnd: 0.30,
+          shoulderPitchEnd: -1.25,
+          shoulderAbductionEnd: 0.55,
+          elbowFlexionEnd: 0.38,
+          headPitchEnd: 0.48
+        },
+        groundBack: {
+          type: 'periodic',
+          label: 'GB',
+          title: 'Ground Back',
+          translationalSpeed: 0.0,
+          cycleFrequency: 0.75,
+          pelvisBackOffset: 0.72,
+          pelvisPitch: -0.52,
+          chestPitch: -0.27,
+          kneeFlexion: 1.52,
+          hipStanceSpread: 0.20,
+          shoulderAbduction: 0.24,
+          elbowFlexion: 0.24,
+          headBasePitch: 0.44,
+          headNodAmplitude: 0.09
+        }
+      },
+      // Directed transitions between poses (durations in seconds)
+      transitions: {
+        'standing->walking': { duration: 0.36, arcDip: 0.025 },
+        'walking->standing': { duration: 0.42, arcDip: 0.030 },
+        'walking->running':  { duration: 0.32, arcDip: 0.035 },
+        'running->walking':  { duration: 0.38, arcDip: 0.030 },
+        'standing->running': { duration: 0.44, arcDip: 0.045 },
+        'running->standing': { duration: 0.52, arcDip: 0.050 },
+
+        'standingBall->walkingBall': { duration: 0.36, arcDip: 0.025 },
+        'walkingBall->standingBall': { duration: 0.42, arcDip: 0.030 },
+        'standingBall->runningBall': { duration: 0.44, arcDip: 0.045 },
+        'runningBall->standingBall': { duration: 0.52, arcDip: 0.050 },
+        'walkingBall->runningBall':  { duration: 0.32, arcDip: 0.035 },
+        'runningBall->walkingBall':  { duration: 0.38, arcDip: 0.030 },
+
+        'standing->fallingBackward': { duration: 0.07, arcDip: 0.01 },
+        'walking->fallingBackward':  { duration: 0.08, arcDip: 0.015 },
+        'running->fallingBackward':  { duration: 0.09, arcDip: 0.02 },
+
+        'standing->standingBall': TRAP_TO_STANDING_BALL_TRANSITION,
+        'walking->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,
+        'running->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,
+        'walking->walkingBall':   TRAP_IN_MOTION_TRANSITION,
+        'running->runningBall':   TRAP_IN_MOTION_TRANSITION,
+
+        'fallingBackward->groundBack': { duration: 0.34, arcDip: 0.0, automatic: true },
+        'groundBack->standing': { duration: 1.15, arcDip: 0.0, customCurve: 'standUpFromBack' }
+      },
+      // Single mannequin spawn configuration
+      mannequins: [
+        { id: 'P1', name: 'Player 1', x: 0.0, z: 0.0, heading: 0.0, preferredFoot: 'right', shirtColor: 0x2563eb, shortColor: 0x1e293b, pose: 'standing' }
+      ],
+      mannequinProportions: {
+        headRadiusRatio: 0.155,
+        neckLengthRatio: 0.045,
+        chestHeightRatio: 0.66,
+        pelvisHeightRatio: 0.295,
+        torsoDepthRatio: 0.56,
+        upperArmLengthRatio: 0.35,
+        forearmLengthRatio: 0.33,
+        upperArmRadiusRatio: 0.135,
+        forearmRadiusRatio: 0.11,
+        thighLengthRatio: 0.48,
+        shinLengthRatio: 0.45,
+        footHeightRatio: 0.07,
+        thighRadiusRatio: 0.22,
+        shinRadiusRatio: 0.165,
+        footLengthRatio: 0.285,
+        footWidthRatio: 0.34,
+        hipWidthOffsetRatio: 0.62,
+        shoulderWidthOffsetRatio: 0.96
+      },
+      colors: {
+        background: 0xe8eaed,
+        fieldSurface: 0x4ea358,
+        fieldBorder: 0x357a3e,
+        fieldLine: 0xf1f5f9,
+        skin: 0xd9a78b,
+        hair: 0x332419,
+        beard: 0x332419,
+        joint: 0x334155,
+        shoe: 0x0f172a
+      }
+    };
+
+    /**
+     * Computes derived segment dimensions from the 4 categorical physique parameters.
+     */
+    function computeBodyDimensions(physique) {
+      const H = Config.physiquePresets.totalHeight[physique.totalHeight];
+      const R = Config.physiquePresets.hipRatio[physique.hipRatio];
+      const S = Config.physiquePresets.shoulderWidth[physique.shoulderWidth];
+      const P = Config.physiquePresets.pelvisWidth[physique.pelvisWidth];
+      const pr = Config.mannequinProportions;
+
+      const hipHeight = H * R;
+      const upperBodyHeight = H - hipHeight;
+
+      const headRadius = upperBodyHeight * pr.headRadiusRatio;
+      const neckLength = upperBodyHeight * pr.neckLengthRatio;
+      const torsoHeight = Math.max(0.24, upperBodyHeight - headRadius * 2 - neckLength);
+
+      const chestHeight = torsoHeight * pr.chestHeightRatio;
+      const pelvisHeight = torsoHeight * pr.pelvisHeightRatio;
+
+      const chestTopWidth = S;
+      const chestBottomWidth = (S + P) * 0.5;
+      const pelvisWidth = P;
+      const torsoDepth = Math.max(0.14, ((S + P) * 0.5) * pr.torsoDepthRatio);
+
+      const thighLength = hipHeight * pr.thighLengthRatio;
+      const shinLength = hipHeight * pr.shinLengthRatio;
+      const footHeight = hipHeight * pr.footHeightRatio;
+
+      const thighRadius = Math.max(0.042, P * pr.thighRadiusRatio);
+      const shinRadius = Math.max(0.032, P * pr.shinRadiusRatio);
+      const footLength = Math.max(0.18, hipHeight * pr.footLengthRatio);
+      const footWidth = Math.max(0.075, P * pr.footWidthRatio);
+
+      const upperArmLength = torsoHeight * pr.upperArmLengthRatio + upperBodyHeight * 0.14;
+      const forearmLength = torsoHeight * pr.forearmLengthRatio + upperBodyHeight * 0.13;
+      const upperArmRadius = Math.max(0.032, S * pr.upperArmRadiusRatio);
+      const forearmRadius = Math.max(0.026, S * pr.forearmRadiusRatio);
+
+      const hipOffset = (P * 0.5) * pr.hipWidthOffsetRatio;
+      const shoulderOffset = (S * 0.5) * pr.shoulderWidthOffsetRatio + upperArmRadius * 0.45;
+
+      return {
+        totalHeight: H,
+        hipHeight,
+        upperBodyHeight,
+        headRadius,
+        neckLength,
+        chestHeight,
+        pelvisHeight,
+        chestTopWidth,
+        chestBottomWidth,
+        pelvisWidth,
+        torsoDepth,
+        thighLength,
+        shinLength,
+        footHeight,
+        thighRadius,
+        shinRadius,
+        footLength,
+        footWidth,
+        upperArmLength,
+        forearmLength,
+        upperArmRadius,
+        forearmRadius,
+        hipOffset,
+        shoulderOffset
+      };
+    }
+
+    // === physics.js ===
+    /**
+     * Minimalist 3D physics world backed by cannon-es.
+     */
+    class PhysicsWorld {
+      constructor() {
+        this.world = new CANNON.World();
+        this.world.gravity.set(0, Config.physics.gravity, 0);
+        this.world.broadphase = new CANNON.SAPBroadphase(this.world);
+        this.world.allowSleep = true;
+
+        this.defaultMaterial = new CANNON.Material('default');
+        this.world.defaultContactMaterial = new CANNON.ContactMaterial(
+          this.defaultMaterial,
+          this.defaultMaterial,
+          { friction: 0.7, restitution: 0.1 }
+        );
+
+        this.#createFieldFloor();
+      }
+
+      #createFieldFloor() {
+        const halfExtents = new CANNON.Vec3(
+          Config.field.length * 0.5,
+          Config.field.thickness * 0.5,
+          Config.field.width * 0.5
+        );
+        const floorBody = new CANNON.Body({
+          mass: 0,
+          material: this.defaultMaterial,
+          shape: new CANNON.Box(halfExtents),
+          position: new CANNON.Vec3(0, -Config.field.thickness * 0.5, 0)
+        });
+        this.world.addBody(floorBody);
+      }
+
+      step(dt) {
+        this.world.step(Config.physics.fixedTimeStep, dt, Config.physics.maxSubSteps);
+      }
+    }
+
+    // === math.js ===
+    const TWO_PI = Math.PI * 2;
+
+    function lerp(a, b, t) {
+      return a + (b - a) * t;
+    }
+
+    function smoothstep(t) {
+      const clamped = Math.max(0, Math.min(1, t));
+      return clamped * clamped * (3 - 2 * clamped);
+    }
+
+    function lerpPoseState(fromState, toState, alpha) {
+      const result = {};
+      for (const key of Object.keys(fromState)) {
+        result[key] = lerp(fromState[key], toState[key], alpha);
+      }
+      return result;
+    }
+
+    // === poses.js ===
+    /**
+     * Evaluates open-loop periodic and one-shot dynamic poses as well as smooth transitions.
+     */
+    class DynamicPoseController {
+      constructor(initialPose = 'standing', onStateChange = null) {
+        this.currentPose = initialPose;
+        this.phase = 0;
+        this.oneShotElapsed = 0;
+        this.transition = null;
+        this.onStateChange = onStateChange;
+        this.bodyDimensions = computeBodyDimensions(Config.defaultPhysique);
+        this.preferredFoot = 'right';
+      }
+
+      setBodyDimensions(dimensions) {
+        this.bodyDimensions = dimensions;
+      }
+
+      setPreferredFoot(foot) {
+        if (foot === 'left' || foot === 'right') {
+          this.preferredFoot = foot;
+        }
+      }
+
+      reset(poseName = this.currentPose) {
+        this.currentPose = poseName;
+        this.phase = 0;
+        this.oneShotElapsed = 0;
+        this.transition = null;
+        this.update(0);
+        this.#notifyStateChange();
+      }
+
+      requestPose(targetPoseName, options = {}) {
+        if (this.transition !== null) return false;
+        if (!Config.poses[targetPoseName]) return false;
+        if (targetPoseName === this.currentPose) return false;
+
+        const key = `${this.currentPose}->${targetPoseName}`;
+        const transitionConfig = Config.transitions[key];
+        if (transitionConfig && !transitionConfig.automatic) {
+          return this.#startTransition(targetPoseName, options);
+        }
+
+        // Playground shortcut: allow switching directly between ball/non-ball pose groups
+        // until explicit cross-group transitions are added.
+        if (this.canJumpInPlayground(targetPoseName)) {
+          this.currentPose = targetPoseName;
+          this.phase = 0;
+          this.oneShotElapsed = 0;
+          this.#notifyStateChange();
+          return true;
+        }
+
+        return false;
+      }
+
+      canJumpInPlayground(targetPoseName) {
+        if (this.transition !== null) return false;
+        if (targetPoseName === this.currentPose) return false;
+        const current = Config.poses[this.currentPose];
+        const target = Config.poses[targetPoseName];
+        if (!current || !target) return false;
+
+        const enteringBallGroup = !current.hasBall && Boolean(target.hasBall);
+        const leavingBallGroup = Boolean(current.hasBall) && !target.hasBall && targetPoseName === 'standing';
+        return enteringBallGroup || leavingBallGroup;
+      }
+
+      #startTransition(targetPoseName, options = {}) {
+        const key = `${this.currentPose}->${targetPoseName}`;
+        const transitionConfig = Config.transitions[key];
+        if (!transitionConfig) return false;
+
+        let duration = transitionConfig.duration;
+        let variant = null;
+        let variantConfig = null;
+        let contactT = 0.5;
+        let heightConfig = null;
+        let angleRad = 0;
+
+        if (transitionConfig.variants) {
+          const defaults = transitionConfig.defaults || {};
+          const heightKey = transitionConfig.heights?.[options.height] ? options.height : (defaults.height || 'LM');
+          heightConfig = transitionConfig.heights?.[heightKey] || null;
+
+          let resolvedVariant = options.variant;
+          if (!resolvedVariant && options.arrivalLocalPos) {
+            resolvedVariant = options.arrivalLocalPos.y >= this.bodyDimensions.hipHeight ? 'high' : 'low';
+          }
+          if (!resolvedVariant && heightConfig?.variant) {
+            resolvedVariant = heightConfig.variant;
+          }
+          variant = transitionConfig.variants[resolvedVariant] ? resolvedVariant : 'low';
+          variantConfig = transitionConfig.variants[variant];
+
+          const speedKey = transitionConfig.speeds?.[options.speed] ? options.speed : (defaults.speed || 'M');
+          const speedCfg = transitionConfig.speeds?.[speedKey];
+          const approachDuration = speedCfg?.approachDuration ?? 0.52;
+          const controlDuration = variantConfig?.controlDuration ?? 0.55;
+          duration = approachDuration + controlDuration;
+          contactT = duration > 0 ? approachDuration / duration : 0.5;
+
+          const angleKey = transitionConfig.angles?.[options.angle] ? options.angle : (defaults.angle || 'center');
+          angleRad = transitionConfig.angles?.[angleKey]?.rad ?? 0;
+        }
+
+        this.transition = {
+          fromPose: this.currentPose,
+          toPose: targetPoseName,
+          fromPhase: this.phase,
+          fromOneShotElapsed: this.oneShotElapsed,
+          toPhase: 0,
+          toOneShotElapsed: 0,
+          livePhase: this.phase,
+          elapsed: 0,
+          duration,
+          arcDip: transitionConfig.arcDip,
+          customCurve: transitionConfig.customCurve || null,
+          transitionConfig,
+          variant,
+          variantConfig,
+          contactT,
+          heightConfig,
+          angleRad,
+          arrivalLocalPos: options.arrivalLocalPos ? { ...options.arrivalLocalPos } : null
+        };
+
+        this.#notifyStateChange();
+        return true;
+      }
+
+      canTransitionTo(targetPoseName) {
+        if (this.transition !== null) return false;
+        if (targetPoseName === this.currentPose) return false;
+        const transitionConfig = Config.transitions[`${this.currentPose}->${targetPoseName}`];
+        return Boolean(transitionConfig && !transitionConfig.automatic);
+      }
+
+      isTransitioning() {
+        return this.transition !== null;
+      }
+
+      getStateSummary() {
+        if (this.transition) {
+          return {
+            status: 'transitioning',
+            fromPose: this.transition.fromPose,
+            toPose: this.transition.toPose
+          };
+        }
+        return {
+          status: 'active',
+          activePose: this.currentPose
+        };
+      }
+
+      update(dt) {
+        if (this.transition) {
+          const tr = this.transition;
+          tr.elapsed += dt;
+
+          const fromState = this.#evaluatePose(tr.fromPose, tr.fromPhase, tr.fromOneShotElapsed);
+          const toState = this.#evaluatePose(tr.toPose, tr.toPhase, tr.toOneShotElapsed);
+
+          const rawT = tr.duration > 0 ? Math.min(1, tr.elapsed / tr.duration) : 1;
+          if (tr.customCurve === 'trapInMotion') {
+            const toPoseCfg = Config.poses[tr.toPose];
+            const frequency = toPoseCfg.stepFrequency || toPoseCfg.cycleFrequency || 1.0;
+            tr.livePhase = (tr.livePhase + TWO_PI * frequency * dt) % TWO_PI;
+            const gaitState = this.#evaluatePose(tr.toPose, tr.livePhase, 0);
+            const motionState = this.#evaluateTrapInMotion(gaitState, rawT, tr);
+            if (rawT >= 1) {
+              this.currentPose = tr.toPose;
+              this.phase = tr.livePhase;
+              this.oneShotElapsed = 0;
+              this.transition = null;
+              this.#notifyStateChange();
+            }
+            return motionState;
+          }
+
+          if (tr.customCurve === 'standUpFromBack' || tr.customCurve === 'trapToStandingBall') {
+            const customBlended = tr.customCurve === 'standUpFromBack'
+              ? this.#evaluateStandUpFromBack(fromState, toState, rawT)
+              : this.#evaluateTrapToStandingBall(fromState, toState, rawT, tr);
+            if (rawT >= 1) {
+              this.currentPose = tr.toPose;
+              this.phase = tr.toPhase;
+              this.oneShotElapsed = tr.toOneShotElapsed;
+              this.transition = null;
+              this.#notifyStateChange();
+            }
+            return customBlended;
+          }
+
+          const alpha = smoothstep(rawT);
+          const blended = lerpPoseState(fromState, toState, alpha);
+          blended.pelvisOffsetY -= Math.sin(rawT * Math.PI) * tr.arcDip * this.#getLegScale();
+
+          if (rawT >= 1) {
+            this.currentPose = tr.toPose;
+            this.phase = tr.toPhase;
+            this.oneShotElapsed = tr.toOneShotElapsed;
+            this.transition = null;
+            this.#notifyStateChange();
+          }
+
+          return blended;
+        }
+
+        const pose = Config.poses[this.currentPose];
+        if (pose.type === 'one-shot') {
+          this.oneShotElapsed = Math.min(pose.duration, this.oneShotElapsed + dt);
+          const state = this.#evaluatePose(this.currentPose, 0, this.oneShotElapsed);
+          if (this.oneShotElapsed >= pose.duration && pose.autoNextPose) {
+            this.#startTransition(pose.autoNextPose);
+          }
+          return state;
+        }
+
+        const frequency = pose.stepFrequency || pose.cycleFrequency || 1.0;
+        this.phase = (this.phase + TWO_PI * frequency * dt) % TWO_PI;
+        return this.#evaluatePose(this.currentPose, this.phase, 0);
+      }
+
+      #getLegScale() {
+        return this.bodyDimensions.hipHeight / REFERENCE_LEG_LENGTH;
+      }
+
+      #notifyStateChange() {
+        if (typeof this.onStateChange === 'function') {
+          this.onStateChange(this.getStateSummary());
+        }
+      }
+
+      #evaluateTrapToStandingBall(fromState, toState, t, tr) {
+        const d = this.bodyDimensions;
+        const variant = tr.variant || 'low';
+        const contactT = tr.contactT ?? (variant === 'high' ? 0.46 : 0.50);
+        const settleToStance = smoothstep(Math.min(1, t / Math.max(0.15, contactT)));
+        const base = lerpPoseState(fromState, toState, settleToStance);
+        const speedFactor = Math.min(1, (fromState.translationalSpeed || 0) / 4.0);
+        const translationalSpeed = (fromState.translationalSpeed || 0) * (1 - settleToStance);
+        const isLeftPreferred = this.preferredFoot === 'left';
+        const prefSign = isLeftPreferred ? 1 : -1;
+
+        const computeStandingPelvisOffsetY = (pelvisPitch, hipFlex, kneeFlex, hipSpread) => {
+          const thighWorldPitch = pelvisPitch - hipFlex;
+          const shinWorldPitch = thighWorldPitch + kneeFlex;
+          const actualAnkleDrop =
+            (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch) +
+            d.thighLength * Math.cos(thighWorldPitch) * Math.cos(hipSpread) +
+            d.shinLength * Math.cos(shinWorldPitch) * Math.cos(hipSpread);
+          const nominalAnkleDrop = d.pelvisHeight * 0.5 + d.thighLength + d.shinLength;
+          return actualAnkleDrop - nominalAnkleDrop;
+        };
+
+        const brakeBrace = speedFactor * Math.sin(Math.min(1, t / Math.max(0.2, contactT + 0.15)) * Math.PI);
+
+        if (variant === 'high') {
+          const prepLead = Math.min(contactT, 0.36 / Math.max(tr.duration, 0.2));
+          const prepStart = Math.max(0, contactT - prepLead);
+          const afterContact = Math.max(0.05, 1 - contactT);
+          const open =
+            smoothstep((t - prepStart) / Math.max(0.05, contactT - prepStart)) *
+            (1 - smoothstep((t - (contactT + afterContact * 0.18)) / (afterContact * 0.55)));
+          const absorb = Math.sin(Math.min(1, Math.max(0, (t - contactT) / (afterContact * 0.42))) * Math.PI);
+          const footTap = Math.sin(Math.min(1, Math.max(0, (t - (contactT + afterContact * 0.46)) / (afterContact * 0.48))) * Math.PI);
+
+          const pelvisPitch = base.pelvisPitch - 0.15 * open - 0.06 * absorb - 0.05 * brakeBrace;
+          const chestPitch = base.chestPitch - 0.18 * open - 0.08 * absorb - 0.05 * brakeBrace;
+          const standKnee = base.leftKneePitch + 0.18 * open + 0.10 * absorb + 0.14 * brakeBrace;
+          const standHip = base.leftHipPitch + 0.08 * open + 0.06 * absorb + 0.08 * brakeBrace;
+          const spread = base.leftHipRoll;
+
+          const prefHip = standHip + 0.22 * footTap;
+          const prefKnee = standKnee + 0.10 * footTap;
+          const standingPelvisY = computeStandingPelvisOffsetY(pelvisPitch, standHip, standKnee, spread);
+
+          return {
+            ...base,
+            pelvisOffsetY: lerp(fromState.pelvisOffsetY, standingPelvisY, settleToStance),
+            pelvisPitch,
+            pelvisYaw: base.pelvisYaw * (1 - open) - 0.06 * prefSign * footTap,
+            chestPitch,
+            chestYaw: base.chestYaw * (1 - open),
+            headPitch: base.headPitch + 0.14 * open + 0.06 * absorb + 0.20 * footTap,
+            leftHipPitch: isLeftPreferred ? prefHip : standHip,
+            leftKneePitch: isLeftPreferred ? prefKnee : standKnee,
+            rightHipPitch: isLeftPreferred ? standHip : prefHip,
+            rightKneePitch: isLeftPreferred ? standKnee : prefKnee,
+            leftShoulderPitch: base.leftShoulderPitch - 0.22 * open,
+            leftShoulderRoll: base.leftShoulderRoll + 0.38 * open + 0.10 * absorb,
+            leftElbowPitch: base.leftElbowPitch - 0.16 * open,
+            rightShoulderPitch: base.rightShoulderPitch - 0.22 * open,
+            rightShoulderRoll: base.rightShoulderRoll - 0.38 * open - 0.10 * absorb,
+            rightElbowPitch: base.rightElbowPitch - 0.16 * open,
+            flatFootBlend: lerp(fromState.flatFootBlend, 1.0, settleToStance),
+            translationalSpeed
+          };
+        }
+
+        // Low trap (below pelvis): raise & advance preferred foot to meet and cushion the ball
+        const prepLead = Math.min(contactT, 0.36 / Math.max(tr.duration, 0.2));
+        const prepStart = Math.max(0, contactT - prepLead);
+        const afterContact = Math.max(0.05, 1 - contactT);
+        const prep = smoothstep((t - prepStart) / Math.max(0.05, contactT - prepStart));
+        const release = smoothstep((t - (contactT + afterContact * 0.08)) / (afterContact * 0.88));
+        const legLift = prep * (1 - release);
+        const recoil = Math.sin(Math.min(1, Math.max(0, (t - contactT) / (afterContact * 0.58))) * Math.PI);
+
+        const pelvisPitch = base.pelvisPitch - 0.06 * legLift + 0.04 * recoil - 0.06 * brakeBrace;
+        const chestPitch = base.chestPitch - 0.08 * legLift + 0.06 * recoil - 0.06 * brakeBrace;
+        const standHip = base.leftHipPitch + 0.08 * legLift + 0.08 * brakeBrace;
+        const standKnee = base.leftKneePitch + 0.14 * legLift + 0.14 * brakeBrace;
+        const standSpread = base.leftHipRoll;
+
+        const trapHip = base.leftHipPitch + 0.85 * legLift - 0.22 * recoil;
+        const trapKnee = base.leftKneePitch + 0.20 * legLift + 0.26 * recoil;
+        const trapSpread = standSpread * (1 - 0.45 * legLift);
+        const standingPelvisY = computeStandingPelvisOffsetY(pelvisPitch, standHip, standKnee, standSpread);
+
+        return {
+          ...base,
+          pelvisOffsetY: lerp(fromState.pelvisOffsetY, standingPelvisY, settleToStance),
+          pelvisOffsetX: base.pelvisOffsetX * (1 - legLift) - prefSign * 0.03 * legLift,
+          pelvisPitch,
+          pelvisYaw: base.pelvisYaw * (1 - legLift) - prefSign * 0.12 * legLift,
+          pelvisRoll: base.pelvisRoll * (1 - legLift) - prefSign * 0.05 * legLift,
+          chestPitch,
+          chestYaw: base.chestYaw * (1 - legLift) + prefSign * 0.14 * legLift,
+          headPitch: base.headPitch + 0.22 * legLift + 0.10 * recoil,
+          leftHipPitch: isLeftPreferred ? trapHip : standHip,
+          leftHipRoll: isLeftPreferred ? trapSpread : standSpread,
+          leftKneePitch: isLeftPreferred ? trapKnee : standKnee,
+          rightHipPitch: isLeftPreferred ? standHip : trapHip,
+          rightHipRoll: isLeftPreferred ? -standSpread : -trapSpread,
+          rightKneePitch: isLeftPreferred ? standKnee : trapKnee,
+          leftShoulderPitch: base.leftShoulderPitch + (isLeftPreferred ? -0.18 : 0.24) * legLift,
+          leftShoulderRoll: base.leftShoulderRoll + 0.26 * legLift,
+          rightShoulderPitch: base.rightShoulderPitch + (isLeftPreferred ? 0.24 : -0.18) * legLift,
+          rightShoulderRoll: base.rightShoulderRoll - 0.26 * legLift,
+          flatFootBlend: lerp(fromState.flatFootBlend, 1.0, settleToStance),
+          translationalSpeed
+        };
+      }
+
+      #evaluateTrapInMotion(gaitState, t, tr) {
+        const variant = tr.variant || 'low';
+        const contactT = tr.contactT ?? (variant === 'high' ? 0.46 : 0.50);
+        const isLeftPreferred = this.preferredFoot === 'left';
+        const prefSign = isLeftPreferred ? 1 : -1;
+        const prepLead = Math.min(contactT, 0.30 / Math.max(tr.duration, 0.2));
+        const prepStart = Math.max(0, contactT - prepLead);
+        const afterContact = Math.max(0.05, 1 - contactT);
+
+        if (variant === 'high') {
+          const open =
+            smoothstep((t - prepStart) / Math.max(0.05, contactT - prepStart)) *
+            (1 - smoothstep((t - (contactT + afterContact * 0.20)) / (afterContact * 0.55)));
+          const absorb = Math.sin(Math.min(1, Math.max(0, (t - contactT) / (afterContact * 0.42))) * Math.PI);
+          const dropLook = Math.sin(Math.min(1, Math.max(0, (t - (contactT + afterContact * 0.25)) / (afterContact * 0.65))) * Math.PI);
+
+          const speedScale = 1 - 0.28 * open - 0.08 * absorb;
+          return {
+            ...gaitState,
+            pelvisPitch: gaitState.pelvisPitch - 0.16 * open - 0.06 * absorb,
+            chestPitch: gaitState.chestPitch - 0.20 * open - 0.08 * absorb,
+            headPitch: gaitState.headPitch + 0.12 * open + 0.18 * dropLook,
+            leftShoulderPitch: gaitState.leftShoulderPitch * (1 - 0.45 * open) - 0.18 * open,
+            leftShoulderRoll: gaitState.leftShoulderRoll + 0.34 * open + 0.08 * absorb,
+            rightShoulderPitch: gaitState.rightShoulderPitch * (1 - 0.45 * open) - 0.18 * open,
+            rightShoulderRoll: gaitState.rightShoulderRoll - 0.34 * open - 0.08 * absorb,
+            translationalSpeed: gaitState.translationalSpeed * speedScale
+          };
+        }
+
+        // Low trap in motion: brief cushioning touch with preferred foot while maintaining stride
+        const touchEnv =
+          smoothstep((t - prepStart) / Math.max(0.05, contactT - prepStart)) *
+          (1 - smoothstep((t - (contactT + afterContact * 0.10)) / (afterContact * 0.72)));
+        const recoil = Math.sin(Math.min(1, Math.max(0, (t - contactT) / (afterContact * 0.48))) * Math.PI);
+        const speedScale = 1 - 0.20 * touchEnv;
+
+        const prefHipKey = isLeftPreferred ? 'leftHipPitch' : 'rightHipPitch';
+        const prefKneeKey = isLeftPreferred ? 'leftKneePitch' : 'rightKneePitch';
+        const prefAnkleKey = isLeftPreferred ? 'leftAnklePitch' : 'rightAnklePitch';
+
+        return {
+          ...gaitState,
+          pelvisYaw: gaitState.pelvisYaw - prefSign * 0.08 * touchEnv,
+          chestPitch: gaitState.chestPitch + 0.05 * touchEnv,
+          chestYaw: gaitState.chestYaw + prefSign * 0.10 * touchEnv,
+          headPitch: gaitState.headPitch + 0.20 * touchEnv + 0.08 * recoil,
+          [prefHipKey]: lerp(gaitState[prefHipKey], 0.92, 0.75 * touchEnv) - 0.16 * recoil,
+          [prefKneeKey]: lerp(gaitState[prefKneeKey], 0.58, 0.70 * touchEnv) + 0.22 * recoil,
+          [prefAnkleKey]: lerp(gaitState[prefAnkleKey], 0.08, 0.65 * touchEnv),
+          leftShoulderRoll: gaitState.leftShoulderRoll + 0.18 * touchEnv,
+          rightShoulderRoll: gaitState.rightShoulderRoll - 0.18 * touchEnv,
+          translationalSpeed: gaitState.translationalSpeed * speedScale
+        };
+      }
+
+      #evaluateStandUpFromBack(fromState, toState, t) {
+        const d = this.bodyDimensions;
+        const standingPelvisHeight = d.thighLength + d.shinLength + d.footHeight + d.pelvisHeight * 0.5;
+
+        const stage1 = smoothstep(t / 0.42);
+        const stage2 = smoothstep((t - 0.28) / 0.44);
+        const stage3 = smoothstep((t - 0.58) / 0.42);
+
+        const pelvisOffsetZ = lerp(fromState.pelvisOffsetZ, toState.pelvisOffsetZ, stage2);
+
+        const forwardHunch = Math.sin(Math.min(1, t / 0.75) * Math.PI);
+        const pelvisPitch = lerp(fromState.pelvisPitch, toState.pelvisPitch, stage2) + forwardHunch * 0.30;
+        const chestPitch = lerp(fromState.chestPitch, toState.chestPitch, stage2) + forwardHunch * 0.38;
+        const headPitch = lerp(fromState.headPitch, toState.headPitch, stage3) + forwardHunch * 0.28;
+
+        const tuckPeak = Math.sin(stage2 * Math.PI);
+        const kneeFlex = lerp(fromState.leftKneePitch, toState.leftKneePitch, stage3) + tuckPeak * 0.74;
+        const hipFlex = lerp(fromState.leftHipPitch, toState.leftHipPitch, stage3) + tuckPeak * 0.64;
+        const legSpread = lerp(fromState.leftHipRoll, toState.leftHipRoll, stage2);
+
+        const thighWorldPitch = pelvisPitch - hipFlex;
+        const shinWorldPitch = thighWorldPitch + kneeFlex;
+        const legDrop =
+          (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch) +
+          d.thighLength * Math.cos(thighWorldPitch) * Math.cos(legSpread) +
+          d.shinLength * Math.cos(shinWorldPitch) * Math.cos(legSpread);
+        const pelvisWorldY = Math.max(d.pelvisHeight * 0.5, legDrop + d.footHeight);
+        const pelvisOffsetY = pelvisWorldY - standingPelvisHeight;
+
+        const leftShoulderPitch = lerp(fromState.leftShoulderPitch, toState.leftShoulderPitch, stage1) - Math.sin(stage1 * Math.PI) * 0.52;
+        const leftShoulderRoll = lerp(fromState.leftShoulderRoll, toState.leftShoulderRoll, stage1) + Math.sin(stage1 * Math.PI) * 0.25;
+        const leftElbowPitch = lerp(fromState.leftElbowPitch, toState.leftElbowPitch, stage1) + Math.sin(stage1 * Math.PI) * 0.25;
+
+        const totalTorsoPitch = pelvisPitch + chestPitch;
+        const spineWorldY = pelvisWorldY + (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch);
+        const shoulderJointY = spineWorldY + (d.chestHeight * 0.92) * Math.cos(totalTorsoPitch);
+        const rightElbowPitch = lerp(fromState.rightElbowPitch, toState.rightElbowPitch, stage3);
+        const armA = d.upperArmLength + d.forearmLength * Math.cos(rightElbowPitch);
+        const armB = d.forearmLength * Math.sin(rightElbowPitch);
+        const armReach = Math.hypot(armA, armB);
+        const armAlpha = Math.atan2(armB, armA);
+        const targetArmDrop = Math.max(0, (shoulderJointY - d.forearmRadius) / Math.cos(Math.abs(fromState.rightShoulderRoll)));
+        const groundContactShoulderPitch =
+          armAlpha + Math.acos(Math.max(-1, Math.min(1, targetArmDrop / Math.max(0.05, armReach)))) - totalTorsoPitch;
+
+        const rightLift = smoothstep((t - 0.36) / 0.44);
+        const rightShoulderPitch = lerp(groundContactShoulderPitch, toState.rightShoulderPitch, rightLift);
+        const rightShoulderRoll = lerp(fromState.rightShoulderRoll, toState.rightShoulderRoll, rightLift);
+
+        const pushTwist = Math.sin(Math.min(1, t / 0.7) * Math.PI);
+
+        return {
+          pelvisOffsetY,
+          pelvisOffsetX: 0,
+          pelvisOffsetZ,
+          pelvisPitch,
+          pelvisYaw: -0.14 * pushTwist,
+          pelvisRoll: -0.06 * pushTwist,
+          chestPitch,
+          chestYaw: -0.18 * pushTwist + toState.chestYaw * stage3,
+          headPitch,
+          leftHipPitch: hipFlex,
+          leftHipRoll: legSpread,
+          leftKneePitch: kneeFlex,
+          leftAnklePitch: 0,
+          leftAnkleRoll: 0,
+          rightHipPitch: hipFlex,
+          rightHipRoll: -legSpread,
+          rightKneePitch: kneeFlex,
+          rightAnklePitch: 0,
+          rightAnkleRoll: 0,
+          flatFootBlend: 1.0,
+          leftShoulderPitch,
+          leftShoulderYaw: lerp(fromState.leftShoulderYaw, toState.leftShoulderYaw, stage3),
+          leftShoulderRoll,
+          leftElbowPitch,
+          rightShoulderPitch,
+          rightShoulderYaw: lerp(fromState.rightShoulderYaw, toState.rightShoulderYaw, stage3),
+          rightShoulderRoll,
+          rightElbowPitch,
+          translationalSpeed: 0.0
+        };
+      }
+
+      #evaluatePose(poseName, phi, oneShotElapsed) {
+        const pose = Config.poses[poseName];
+        const d = this.bodyDimensions;
+        const legScale = this.#getLegScale();
+        const standingPelvisHeight = d.thighLength + d.shinLength + d.footHeight + d.pelvisHeight * 0.5;
+
+        if (pose.type === 'one-shot') {
+          const t = Math.min(1, oneShotElapsed / pose.duration);
+          const whip = 1 - Math.pow(1 - t, 2.6);
+          const torsoSnap = Math.min(1, t * 1.45);
+          const snapEase = 1 - Math.pow(1 - torsoSnap, 2.0);
+          const impactBounce = t > 0.78 ? Math.sin(((t - 0.78) / 0.22) * Math.PI) * 0.035 : 0;
+
+          const chestPitch = pose.chestPitchEnd * snapEase - Math.sin(t * Math.PI) * 0.28;
+          const pelvisPitch = pose.pelvisPitchEnd * whip;
+          const hipFlex = pose.hipFlexionEnd * whip + Math.sin(t * Math.PI) * 0.22;
+          const kneeFlex = pose.kneeFlexionEnd * whip;
+          const shoulderPitch = pose.shoulderPitchEnd * snapEase;
+          const shoulderAbd = pose.shoulderAbductionEnd * snapEase;
+          const elbowFlex = pose.elbowFlexionEnd * whip;
+          const headPitch = pose.headPitchEnd * snapEase + Math.sin(t * Math.PI) * 0.25;
+          const legSpread = pose.hipStanceSpread * whip;
+
+          const groundClearance = d.torsoDepth * 0.52;
+          const supinePelvisY = groundClearance + impactBounce;
+          const pelvisOffsetY = (supinePelvisY - standingPelvisHeight) * whip;
+          const pelvisOffsetZ = -pose.backwardImpulseDistance * legScale * whip;
+
+          return {
+            pelvisOffsetY,
+            pelvisOffsetX: 0,
+            pelvisOffsetZ,
+            pelvisPitch,
+            pelvisYaw: 0,
+            pelvisRoll: 0,
+            chestPitch,
+            chestYaw: 0,
+            headPitch,
+            leftHipPitch: hipFlex,
+            leftHipRoll: legSpread,
+            leftKneePitch: kneeFlex,
+            leftAnklePitch: 0.25 * whip,
+            leftAnkleRoll: 0,
+            rightHipPitch: hipFlex * 0.85,
+            rightHipRoll: -legSpread,
+            rightKneePitch: kneeFlex * 1.15,
+            rightAnklePitch: 0.25 * whip,
+            rightAnkleRoll: 0,
+            flatFootBlend: 1 - whip,
+            leftShoulderPitch: shoulderPitch,
+            leftShoulderYaw: 0,
+            leftShoulderRoll: shoulderAbd,
+            leftElbowPitch: elbowFlex,
+            rightShoulderPitch: shoulderPitch * 0.92,
+            rightShoulderYaw: 0,
+            rightShoulderRoll: -shoulderAbd,
+            rightElbowPitch: elbowFlex,
+            translationalSpeed: 0.0
+          };
+        }
+
+        if (poseName === 'groundBack') {
+          const nod = Math.sin(phi);
+          const pelvisPitch = pose.pelvisPitch;
+          const chestPitch = pose.chestPitch;
+          const totalTorsoPitch = pelvisPitch + chestPitch;
+
+          const pelvisWorldY =
+            (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch) +
+            (d.torsoDepth * 0.5) * Math.sin(Math.abs(pelvisPitch));
+          const pelvisOffsetY = pelvisWorldY - standingPelvisHeight;
+          const pelvisOffsetZ = -pose.pelvisBackOffset * legScale;
+
+          const hipJointY = pelvisWorldY - (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch);
+          const targetLegDrop = (hipJointY - d.footHeight) / Math.cos(pose.hipStanceSpread);
+          const kneeFlex = pose.kneeFlexion;
+          const a = d.thighLength + d.shinLength * Math.cos(kneeFlex);
+          const b = d.shinLength * Math.sin(kneeFlex);
+          const reach = Math.hypot(a, b);
+          const alpha = Math.atan2(b, a);
+          const cosTerm = Math.max(-1, Math.min(1, targetLegDrop / Math.max(0.01, reach)));
+          const thighWorldPitch = alpha + Math.acos(cosTerm);
+          const hipFlex = thighWorldPitch + pelvisPitch;
+
+          const spineWorldY = pelvisWorldY + (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch);
+          const shoulderJointY = spineWorldY + (d.chestHeight * 0.92) * Math.cos(totalTorsoPitch);
+          const elbowFlex = pose.elbowFlexion;
+          const armA = d.upperArmLength + d.forearmLength * Math.cos(elbowFlex);
+          const armB = d.forearmLength * Math.sin(elbowFlex);
+          const effectiveArmReach = Math.hypot(armA, armB);
+          const armAlpha = Math.atan2(armB, armA);
+          const targetArmDrop = (shoulderJointY - d.forearmRadius) / Math.cos(pose.shoulderAbduction);
+          const armWorldPitch =
+            armAlpha + Math.acos(Math.max(-1, Math.min(1, targetArmDrop / Math.max(0.05, effectiveArmReach))));
+          const shoulderPitch = armWorldPitch - totalTorsoPitch;
+
+          return {
+            pelvisOffsetY,
+            pelvisOffsetX: 0,
+            pelvisOffsetZ,
+            pelvisPitch,
+            pelvisYaw: 0,
+            pelvisRoll: 0,
+            chestPitch,
+            chestYaw: 0,
+            headPitch: pose.headBasePitch + pose.headNodAmplitude * nod,
+            leftHipPitch: hipFlex,
+            leftHipRoll: pose.hipStanceSpread,
+            leftKneePitch: kneeFlex,
+            leftAnklePitch: 0,
+            leftAnkleRoll: 0,
+            rightHipPitch: hipFlex,
+            rightHipRoll: -pose.hipStanceSpread,
+            rightKneePitch: kneeFlex,
+            rightAnklePitch: 0,
+            rightAnkleRoll: 0,
+            flatFootBlend: 1.0,
+            leftShoulderPitch: shoulderPitch,
+            leftShoulderYaw: 0,
+            leftShoulderRoll: pose.shoulderAbduction,
+            leftElbowPitch: elbowFlex,
+            rightShoulderPitch: shoulderPitch,
+            rightShoulderYaw: 0,
+            rightShoulderRoll: -pose.shoulderAbduction,
+            rightElbowPitch: elbowFlex,
+            translationalSpeed: 0.0
+          };
+        }
+
+        if (poseName === 'standing' || poseName === 'standingBall') {
+          const twist = Math.sin(phi);
+          const dynamicKneeFlexion = pose.kneeFlexion + pose.kneeOscillationAmplitude * twist;
+          const dynamicHipFlexion = pose.hipBaseFlexion + pose.kneeOscillationAmplitude * 0.5 * twist;
+
+          const chestYaw = pose.chestYawAmplitude * twist;
+          const chestPitch = pose.chestLean + pose.chestPitchAmplitude * twist;
+          const legSpread = pose.hipStanceSpread;
+
+          const thighWorldPitch = pose.pelvisLean - dynamicHipFlexion;
+          const shinWorldPitch = thighWorldPitch + dynamicKneeFlexion;
+          const actualAnkleDrop =
+            (d.pelvisHeight * 0.5) * Math.cos(pose.pelvisLean) +
+            d.thighLength * Math.cos(thighWorldPitch) * Math.cos(legSpread) +
+            d.shinLength * Math.cos(shinWorldPitch) * Math.cos(legSpread);
+          const nominalAnkleDrop = d.pelvisHeight * 0.5 + d.thighLength + d.shinLength;
+
+          return {
+            pelvisOffsetY: actualAnkleDrop - nominalAnkleDrop,
+            pelvisOffsetX: 0,
+            pelvisOffsetZ: 0,
+            pelvisPitch: pose.pelvisLean,
+            pelvisYaw: 0,
+            pelvisRoll: 0,
+            chestPitch,
+            chestYaw,
+            headPitch: pose.headPitchCompensation - pose.chestPitchAmplitude * 0.6 * twist,
+            leftHipPitch: dynamicHipFlexion,
+            leftHipRoll: legSpread,
+            leftKneePitch: dynamicKneeFlexion,
+            leftAnklePitch: 0,
+            leftAnkleRoll: 0,
+            rightHipPitch: dynamicHipFlexion,
+            rightHipRoll: -legSpread,
+            rightKneePitch: dynamicKneeFlexion,
+            rightAnklePitch: 0,
+            rightAnkleRoll: 0,
+            flatFootBlend: 1.0,
+            leftShoulderPitch: pose.shoulderBasePitch + 0.14 * twist,
+            leftShoulderYaw: -pose.shoulderCounterYaw * twist,
+            leftShoulderRoll: pose.shoulderAbduction,
+            leftElbowPitch: pose.elbowFlexion + 0.08 * twist,
+            rightShoulderPitch: pose.shoulderBasePitch - 0.14 * twist,
+            rightShoulderYaw: -pose.shoulderCounterYaw * twist,
+            rightShoulderRoll: -pose.shoulderAbduction,
+            rightElbowPitch: pose.elbowFlexion - 0.08 * twist,
+            translationalSpeed: 0.0
+          };
+        }
+
+        const left = this.#evaluateLeg(phi, pose);
+        const right = this.#evaluateLeg((phi + Math.PI) % TWO_PI, pose);
+
+        const bounceMult = pose.pelvisBounceFrequencyMultiplier || 2;
+        const bobWave = Math.cos(bounceMult * phi);
+        const pelvisOffsetY = (pose.pelvisBobAmplitude * legScale) * (bobWave - 1.0);
+
+        const swayWave = Math.sin(phi);
+        const yawWave = Math.sin(phi);
+
+        const elbowOscLeft = pose.elbowSwingAmplitude * Math.max(0, Math.sin(phi + Math.PI));
+        const elbowOscRight = pose.elbowSwingAmplitude * Math.max(0, Math.sin(phi));
+
+        return {
+          pelvisOffsetY,
+          pelvisOffsetX: (pose.pelvisSwayAmplitude * legScale) * swayWave,
+          pelvisOffsetZ: 0,
+          pelvisPitch: pose.pelvisLean,
+          pelvisYaw: pose.pelvisYawAmplitude * yawWave,
+          pelvisRoll: -0.04 * swayWave,
+          chestPitch: pose.chestLean,
+          chestYaw: -pose.chestYawAmplitude * yawWave,
+          headPitch: pose.headPitchCompensation,
+          leftHipPitch: left.hipPitch,
+          leftHipRoll: 0.02,
+          leftKneePitch: left.kneePitch,
+          leftAnklePitch: left.anklePitch,
+          leftAnkleRoll: 0,
+          rightHipPitch: right.hipPitch,
+          rightHipRoll: -0.02,
+          rightKneePitch: right.kneePitch,
+          rightAnklePitch: right.anklePitch,
+          rightAnkleRoll: 0,
+          flatFootBlend: 0.0,
+          leftShoulderPitch: pose.shoulderSwingAmplitude * Math.sin(phi + Math.PI),
+          leftShoulderYaw: 0,
+          leftShoulderRoll: pose.shoulderAbduction,
+          leftElbowPitch: pose.elbowBaseFlexion + elbowOscLeft,
+          rightShoulderPitch: pose.shoulderSwingAmplitude * Math.sin(phi),
+          rightShoulderYaw: 0,
+          rightShoulderRoll: -pose.shoulderAbduction,
+          rightElbowPitch: pose.elbowBaseFlexion + elbowOscRight,
+          translationalSpeed: pose.translationalSpeed * legScale
+        };
+      }
+
+      #evaluateLeg(phi, pose) {
+        const bias = pose.thighForwardBias || 0;
+        const hipPitch = bias + pose.thighSwingAmplitude * Math.sin(phi);
+
+        const swingGate = Math.max(0, Math.sin(phi + Math.PI * 0.5));
+        const stanceGate = Math.max(0, Math.sin(phi - Math.PI * 0.5));
+        const kneePitch =
+          pose.kneeSwingFlexion * Math.pow(swingGate, 1.35) +
+          pose.kneeStanceFlexion * Math.pow(stanceGate, 1.5);
+
+        const pushOff = Math.max(0, Math.sin(phi - Math.PI * 0.85));
+        const anklePitch = -pose.anklePushOffAmplitude * Math.pow(pushOff, 2);
+
+        return { hipPitch, kneePitch, anklePitch };
+      }
+    }
+
+    // === kit.js ===
+    function getShirtModelConfig(modelKey) {
+      return Config.shirtModels[modelKey] || Config.shirtModels.solid;
+    }
+
+    function getShortsModelConfig(modelKey) {
+      return Config.shortsModels[modelKey] || Config.shortsModels.long;
+    }
+
+    function getSocksModelConfig(modelKey) {
+      return Config.socksModels[modelKey] || Config.socksModels.long;
+    }
+
+    function getShirtSleeveColor(shirtKit) {
+      const model = getShirtModelConfig(shirtKit.model);
+      return shirtKit.colors[model.sleeveColorIndex] ?? shirtKit.colors[0];
+    }
+
+    /**
+     * Creates a PBR material for the chest prism using procedural vector patterns in GLSL.
+     * Includes a solid primary-color central box on the back face for future jersey numbers.
+     */
+    function createShirtChestMaterial(shirtKit, dimensions) {
+      const model = getShirtModelConfig(shirtKit.model);
+      const uniforms = {
+        uKitColor1: { value: new THREE.Color(shirtKit.colors[0]) },
+        uKitColor2: { value: new THREE.Color(shirtKit.colors[1]) },
+        uKitColor3: { value: new THREE.Color(shirtKit.colors[2]) },
+        uKitPattern: { value: model.patternId },
+        uChestBottomW: { value: dimensions.chestBottomWidth },
+        uChestTopW: { value: dimensions.chestTopWidth },
+        uChestHeight: { value: dimensions.chestHeight }
+      };
+
+      const material = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.6
+      });
+
+      material.userData.kitUniforms = uniforms;
+      material.customProgramCacheKey = () => 'bailon-shirt-chest-v2';
+      material.onBeforeCompile = (shader) => {
+        Object.assign(shader.uniforms, uniforms);
+
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+    varying vec3 vKitLocalPos;
+    varying vec3 vKitLocalNormal;`
+          )
+          .replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>
+    vKitLocalPos = position;
+    vKitLocalNormal = normal;`
+          );
+
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+    varying vec3 vKitLocalPos;
+    varying vec3 vKitLocalNormal;
+    uniform vec3 uKitColor1;
+    uniform vec3 uKitColor2;
+    uniform vec3 uKitColor3;
+    uniform int uKitPattern;
+    uniform float uChestBottomW;
+    uniform float uChestTopW;
+    uniform float uChestHeight;`
+          )
+          .replace(
+            '#include <color_fragment>',
+            `#include <color_fragment>
+    {
+      vec3 kitColor = uKitColor1;
+      float yNorm = clamp(vKitLocalPos.y / max(uChestHeight, 0.001) + 0.5, 0.0, 1.0);
+      float halfW = 0.5 * mix(uChestBottomW, uChestTopW, yNorm);
+      float xNorm = vKitLocalPos.x / max(halfW, 0.001);
+
+      if (abs(vKitLocalNormal.z) > 0.5) {
+        if (uKitPattern == 1) {
+          float wave = cos(3.14159265 * 4.5 * xNorm);
+          float aa = max(fwidth(wave), 0.001);
+          float blend = smoothstep(-aa, aa, -wave);
+          kitColor = mix(uKitColor1, uKitColor2, blend);
+        } else if (uKitPattern == 2) {
+          float wave = sin(3.14159265 * 5.0 * yNorm);
+          float aa = max(fwidth(wave), 0.001);
+          float blend = smoothstep(-aa, aa, -wave);
+          kitColor = mix(uKitColor1, uKitColor2, blend);
+        }
+      }
+
+      // Solid primary-color central box on the back face (reserved for squad number)
+      if (vKitLocalNormal.z < -0.5) {
+        float aaX = max(fwidth(xNorm), 0.002);
+        float aaY = max(fwidth(yNorm), 0.002);
+        float inX = 1.0 - smoothstep(0.58 - aaX, 0.58 + aaX, abs(xNorm));
+        float inY = smoothstep(0.22 - aaY, 0.22 + aaY, yNorm) * (1.0 - smoothstep(0.80 - aaY, 0.80 + aaY, yNorm));
+        kitColor = mix(kitColor, uKitColor1, inX * inY);
+      }
+
+      diffuseColor.rgb = kitColor;
+    }`
+          );
+      };
+
+      return material;
+    }
+
+    /**
+     * Creates a PBR material for upper arms where the sleeve always ends at mid-length (local y = 0).
+     */
+    function createShirtSleeveMaterial(shirtKit) {
+      const uniforms = {
+        uSleeveColor: { value: new THREE.Color(getShirtSleeveColor(shirtKit)) },
+        uSkinColor: { value: new THREE.Color(Config.colors.skin) }
+      };
+
+      const material = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.58
+      });
+
+      material.userData.kitUniforms = uniforms;
+      material.customProgramCacheKey = () => 'bailon-shirt-sleeve-v1';
+      material.onBeforeCompile = (shader) => {
+        Object.assign(shader.uniforms, uniforms);
+
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+    varying vec3 vKitLocalPos;`
+          )
+          .replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>
+    vKitLocalPos = position;`
+          );
+
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+    varying vec3 vKitLocalPos;
+    uniform vec3 uSleeveColor;
+    uniform vec3 uSkinColor;`
+          )
+          .replace(
+            '#include <color_fragment>',
+            `#include <color_fragment>
+    {
+      float aa = max(fwidth(vKitLocalPos.y), 0.0005);
+      float isSleeve = smoothstep(-aa, aa, vKitLocalPos.y);
+      diffuseColor.rgb = mix(uSkinColor, uSleeveColor, isSleeve);
+    }`
+          );
+      };
+
+      return material;
+    }
+
+    /**
+     * Creates a PBR material for thighs where shorts cover the upper fraction (1/3 or 2/3) from the hip.
+     */
+    function createShortsThighMaterial(shortsKit, dimensions) {
+      const model = getShortsModelConfig(shortsKit.model);
+      const uniforms = {
+        uShortsColor: { value: new THREE.Color(shortsKit.color) },
+        uSkinColor: { value: new THREE.Color(Config.colors.skin) },
+        uThighLength: { value: dimensions.thighLength },
+        uShortsCoverage: { value: model.coverage }
+      };
+
+      const material = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.62
+      });
+
+      material.userData.kitUniforms = uniforms;
+      material.customProgramCacheKey = () => 'bailon-shorts-thigh-v1';
+      material.onBeforeCompile = (shader) => {
+        Object.assign(shader.uniforms, uniforms);
+
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+    varying vec3 vKitLocalPos;`
+          )
+          .replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>
+    vKitLocalPos = position;`
+          );
+
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+    varying vec3 vKitLocalPos;
+    uniform vec3 uShortsColor;
+    uniform vec3 uSkinColor;
+    uniform float uThighLength;
+    uniform float uShortsCoverage;`
+          )
+          .replace(
+            '#include <color_fragment>',
+            `#include <color_fragment>
+    {
+      float tFromTop = 0.5 - (vKitLocalPos.y / max(uThighLength, 0.001));
+      float aa = max(fwidth(tFromTop), 0.002);
+      float isShorts = 1.0 - smoothstep(uShortsCoverage - aa, uShortsCoverage + aa, tFromTop);
+      diffuseColor.rgb = mix(uSkinColor, uShortsColor, isShorts);
+    }`
+          );
+      };
+
+      return material;
+    }
+
+    /**
+     * Creates a PBR material for shins where socks cover the lower fraction (1/4 or 3/4) from the foot.
+     */
+    function createSocksShinMaterial(socksKit, dimensions) {
+      const model = getSocksModelConfig(socksKit.model);
+      const uniforms = {
+        uSocksColor: { value: new THREE.Color(socksKit.color) },
+        uSkinColor: { value: new THREE.Color(Config.colors.skin) },
+        uShinLength: { value: dimensions.shinLength },
+        uSocksCoverage: { value: model.coverage }
+      };
+
+      const material = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.64
+      });
+
+      material.userData.kitUniforms = uniforms;
+      material.customProgramCacheKey = () => 'bailon-socks-shin-v1';
+      material.onBeforeCompile = (shader) => {
+        Object.assign(shader.uniforms, uniforms);
+
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+    varying vec3 vKitLocalPos;`
+          )
+          .replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>
+    vKitLocalPos = position;`
+          );
+
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+    varying vec3 vKitLocalPos;
+    uniform vec3 uSocksColor;
+    uniform vec3 uSkinColor;
+    uniform float uShinLength;
+    uniform float uSocksCoverage;`
+          )
+          .replace(
+            '#include <color_fragment>',
+            `#include <color_fragment>
+    {
+      float tFromBottom = (vKitLocalPos.y / max(uShinLength, 0.001)) + 0.5;
+      float aa = max(fwidth(tFromBottom), 0.002);
+      float isSocks = 1.0 - smoothstep(uSocksCoverage - aa, uSocksCoverage + aa, tFromBottom);
+      diffuseColor.rgb = mix(uSkinColor, uSocksColor, isSocks);
+    }`
+          );
+      };
+
+      return material;
+    }
+
+    function syncKitMaterials(materials, kit, dimensions, skinColor = Config.colors.skin) {
+      const shirtModel = getShirtModelConfig(kit.shirt.model);
+      const chestUniforms = materials.shirt?.userData?.kitUniforms;
+      if (chestUniforms) {
+        chestUniforms.uKitColor1.value.setHex(kit.shirt.colors[0]);
+        chestUniforms.uKitColor2.value.setHex(kit.shirt.colors[1]);
+        chestUniforms.uKitColor3.value.setHex(kit.shirt.colors[2]);
+        chestUniforms.uKitPattern.value = shirtModel.patternId;
+        if (dimensions) {
+          chestUniforms.uChestBottomW.value = dimensions.chestBottomWidth;
+          chestUniforms.uChestTopW.value = dimensions.chestTopWidth;
+          chestUniforms.uChestHeight.value = dimensions.chestHeight;
+        }
+      }
+
+      const sleeveUniforms = materials.sleeve?.userData?.kitUniforms;
+      if (sleeveUniforms) {
+        sleeveUniforms.uSleeveColor.value.setHex(getShirtSleeveColor(kit.shirt));
+        sleeveUniforms.uSkinColor.value.setHex(skinColor);
+      }
+
+      if (materials.short) {
+        materials.short.color.setHex(kit.shorts.color);
+      }
+
+      const shortsModel = getShortsModelConfig(kit.shorts.model);
+      const thighUniforms = materials.shortsThigh?.userData?.kitUniforms;
+      if (thighUniforms) {
+        thighUniforms.uShortsColor.value.setHex(kit.shorts.color);
+        thighUniforms.uSkinColor.value.setHex(skinColor);
+        thighUniforms.uShortsCoverage.value = shortsModel.coverage;
+        if (dimensions) {
+          thighUniforms.uThighLength.value = dimensions.thighLength;
+        }
+      }
+
+      const socksModel = getSocksModelConfig(kit.socks.model);
+      const shinUniforms = materials.socksShin?.userData?.kitUniforms;
+      if (shinUniforms) {
+        shinUniforms.uSocksColor.value.setHex(kit.socks.color);
+        shinUniforms.uSkinColor.value.setHex(skinColor);
+        shinUniforms.uSocksCoverage.value = socksModel.coverage;
+        if (dimensions) {
+          shinUniforms.uShinLength.value = dimensions.shinLength;
+        }
+      }
+    }
+
+    // === mannequin.js ===
+    /**
+     * Builds a flat-faced frustum (truncated rectangular pyramid) for both Three.js and cannon-es.
+     */
+    function createTruncatedPyramidShapes({
+      bottomW,
+      topW,
+      height,
+      bottomD,
+      topD = bottomD,
+      bottomZOffset = 0,
+      topZOffset = 0
+    }) {
+      const bw = bottomW * 0.5;
+      const tw = topW * 0.5;
+      const hh = height * 0.5;
+      const bd = bottomD * 0.5;
+      const td = topD * 0.5;
+
+      const v = [
+        [-bw, -hh, bottomZOffset + bd], // 0: bottom-left-front
+        [ bw, -hh, bottomZOffset + bd], // 1: bottom-right-front
+        [ bw, -hh, bottomZOffset - bd], // 2: bottom-right-back
+        [-bw, -hh, bottomZOffset - bd], // 3: bottom-left-back
+        [-tw,  hh, topZOffset + td],    // 4: top-left-front
+        [ tw,  hh, topZOffset + td],    // 5: top-right-front
+        [ tw,  hh, topZOffset - td],    // 6: top-right-back
+        [-tw,  hh, topZOffset - td]     // 7: top-left-back
+      ];
+
+      const faces = [
+        [0, 3, 2, 1], // bottom (-Y)
+        [4, 5, 6, 7], // top (+Y)
+        [0, 1, 5, 4], // front (+Z)
+        [2, 3, 7, 6], // back (-Z)
+        [3, 0, 4, 7], // left (-X)
+        [1, 2, 6, 5]  // right (+X)
+      ];
+
+      const positions = [];
+      for (const face of faces) {
+        const [a, b, c, d] = face;
+        const triIndices = [a, b, c, a, c, d];
+        for (const idx of triIndices) {
+          positions.push(v[idx][0], v[idx][1], v[idx][2]);
+        }
+      }
+      const threeGeometry = new THREE.BufferGeometry();
+      threeGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      threeGeometry.computeVertexNormals();
+
+      const cannonVertices = v.map((pt) => new CANNON.Vec3(pt[0], pt[1], pt[2]));
+      const cannonShape = new CANNON.ConvexPolyhedron({
+        vertices: cannonVertices,
+        faces
+      });
+
+      return { threeGeometry, cannonShape };
+    }
+
+    /**
+     * 13-rigid-body parametric mannequin driven by DynamicPoseController.
+     */
+    class Mannequin {
+      constructor(scene, physicsWorld, spawnConfig, onPoseStateChange = null) {
+        this.scene = scene;
+        this.physicsWorld = physicsWorld;
+        this.spawnConfig = spawnConfig;
+        this.preferredFoot = spawnConfig.preferredFoot || 'right';
+        this.parts = {};
+
+        this.physique = { ...Config.defaultPhysique };
+        this.headFeatures = { ...Config.defaultHeadFeatures, ...(spawnConfig.headFeatures || {}) };
+        this.appearance = this.#createInitialAppearance();
+        this.kit = this.#createInitialKit();
+        this.dimensions = computeBodyDimensions(this.physique);
+
+        this.rootPosition = new THREE.Vector3(spawnConfig.x, 0, spawnConfig.z);
+        this.heading = spawnConfig.heading || 0;
+        this.poseController = new DynamicPoseController(spawnConfig.pose || 'standing', onPoseStateChange);
+        this.poseController.setBodyDimensions(this.dimensions);
+        this.poseController.setPreferredFoot(this.preferredFoot);
+
+        this.materials = {
+          shirt: createShirtChestMaterial(this.kit.shirt, this.dimensions),
+          sleeve: createShirtSleeveMaterial(this.kit.shirt),
+          short: new THREE.MeshStandardMaterial({ color: this.kit.shorts.color, roughness: 0.65 }),
+          shortsThigh: createShortsThighMaterial(this.kit.shorts, this.dimensions),
+          socksShin: createSocksShinMaterial(this.kit.socks, this.dimensions),
+          skin: new THREE.MeshStandardMaterial({ color: this.appearance.skinColor, roughness: 0.55 }),
+          hair: new THREE.MeshStandardMaterial({ color: this.appearance.hairColor, roughness: 0.78 }),
+          beard: new THREE.MeshStandardMaterial({ color: this.appearance.hairColor, roughness: 0.80 }),
+          joint: new THREE.MeshStandardMaterial({ color: Config.colors.joint, roughness: 0.5 }),
+          shoe: new THREE.MeshStandardMaterial({ color: Config.colors.shoe, roughness: 0.45 }),
+          bridge: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.58 })
+        };
+
+        this.jointBridges = [];
+        this.jointBridgeGeometry = null;
+        this.jointBridgeMesh = null;
+        this._bridgeScratchA = Array.from({ length: 4 }, () => new THREE.Vector3());
+        this._bridgeScratchB = Array.from({ length: 4 }, () => new THREE.Vector3());
+
+        this.#buildSegments();
+        this.reset();
+      }
+
+      setPreferredFoot(foot) {
+        if (foot !== 'left' && foot !== 'right') return;
+        this.preferredFoot = foot;
+        this.poseController.setPreferredFoot(foot);
+      }
+
+      setPhysiqueParameter(paramKey, sizeValue) {
+        if (!Config.physiquePresets[paramKey] || !Config.physiquePresets[paramKey][sizeValue]) return;
+        this.physique[paramKey] = sizeValue;
+        this.dimensions = computeBodyDimensions(this.physique);
+        this.poseController.setBodyDimensions(this.dimensions);
+
+        this.#disposeSegments();
+        this.#buildSegments();
+        this.update(0);
+      }
+
+      setHeadFeature(featureKey, value) {
+        const allowed = Config.headFeaturePresets[featureKey];
+        if (!allowed || !allowed.includes(value)) return;
+        this.headFeatures[featureKey] = value;
+        this.#rebuildHeadFeatures();
+      }
+
+      setSkinColor(hex) {
+        this.appearance.skinColor = hex;
+        this.#syncAppearanceVisuals();
+      }
+
+      setHairColor(hex) {
+        this.appearance.hairColor = hex;
+        this.#syncAppearanceVisuals();
+      }
+
+      setShirtModel(modelKey) {
+        if (!Config.shirtModels[modelKey]) return;
+        this.kit.shirt.model = modelKey;
+        this.#syncKitVisuals();
+      }
+
+      setShirtColor(colorIndex, hex) {
+        if (colorIndex < 0 || colorIndex >= 3) return;
+        this.kit.shirt.colors[colorIndex] = hex;
+        this.#syncKitVisuals();
+      }
+
+      setShortsModel(modelKey) {
+        if (!Config.shortsModels[modelKey]) return;
+        this.kit.shorts.model = modelKey;
+        this.#syncKitVisuals();
+      }
+
+      setShortsColor(hex) {
+        this.kit.shorts.color = hex;
+        this.#syncKitVisuals();
+      }
+
+      setSocksModel(modelKey) {
+        if (!Config.socksModels[modelKey]) return;
+        this.kit.socks.model = modelKey;
+        this.#syncKitVisuals();
+      }
+
+      setSocksColor(hex) {
+        this.kit.socks.color = hex;
+        this.#syncKitVisuals();
+      }
+
+      reset() {
+        this.rootPosition.set(this.spawnConfig.x, 0, this.spawnConfig.z);
+        this.heading = this.spawnConfig.heading || 0;
+        this.preferredFoot = this.spawnConfig.preferredFoot || 'right';
+        this.poseController.setPreferredFoot(this.preferredFoot);
+        this.headFeatures = { ...Config.defaultHeadFeatures, ...(this.spawnConfig.headFeatures || {}) };
+        this.appearance = this.#createInitialAppearance();
+        this.kit = this.#createInitialKit();
+        this.#rebuildHeadFeatures();
+        this.#syncAppearanceVisuals();
+        this.poseController.reset(this.spawnConfig.pose || 'standing');
+        this.update(0);
+      }
+
+      #createInitialAppearance() {
+        return {
+          skinColor: typeof this.spawnConfig.skinColor === 'number'
+            ? this.spawnConfig.skinColor
+            : Config.defaultAppearance.skinColor,
+          hairColor: typeof this.spawnConfig.hairColor === 'number'
+            ? this.spawnConfig.hairColor
+            : Config.defaultAppearance.hairColor
+        };
+      }
+
+      #syncAppearanceVisuals() {
+        this.materials.skin.color.setHex(this.appearance.skinColor);
+        this.materials.hair.color.setHex(this.appearance.hairColor);
+        this.materials.beard.color.setHex(this.appearance.hairColor);
+        this.#syncKitVisuals();
+      }
+
+      #createInitialKit() {
+        const defaultShirt = Config.defaultKit.shirt;
+        const defaultShorts = Config.defaultKit.shorts;
+        const defaultSocks = Config.defaultKit.socks;
+        const colors = [...defaultShirt.colors];
+        if (typeof this.spawnConfig.shirtColor === 'number') {
+          colors[0] = this.spawnConfig.shirtColor;
+        }
+        return {
+          shirt: {
+            model: this.spawnConfig.shirtModel || defaultShirt.model,
+            colors
+          },
+          shorts: {
+            model: this.spawnConfig.shortsModel || defaultShorts.model,
+            color: typeof this.spawnConfig.shortsColor === 'number' ? this.spawnConfig.shortsColor : defaultShorts.color
+          },
+          socks: {
+            model: this.spawnConfig.socksModel || defaultSocks.model,
+            color: typeof this.spawnConfig.socksColor === 'number' ? this.spawnConfig.socksColor : defaultSocks.color
+          }
+        };
+      }
+
+      #syncKitVisuals() {
+        syncKitMaterials(this.materials, this.kit, this.dimensions, this.appearance.skinColor);
+        this.#updateBridgeColors();
+      }
+
+      /**
+       * Returns the forward toe contact anchor of the preferred foot in mannequin local space.
+       */
+      getPreferredFootLocalAnchor() {
+        const d = this.dimensions;
+        const sign = this.preferredFoot === 'left' ? 1 : -1;
+        return new THREE.Vector3(
+          sign * d.hipOffset,
+          0,
+          d.footLength * 0.72
+        );
+      }
+
+      #disposeSegments() {
+        this.#disposeHeadFeatures();
+        for (const part of Object.values(this.parts)) {
+          this.scene.remove(part.mesh);
+          part.mesh.geometry.dispose();
+          this.physicsWorld.world.removeBody(part.body);
+        }
+        this.parts = {};
+
+        if (this.jointBridgeMesh) {
+          this.scene.remove(this.jointBridgeMesh);
+          this.jointBridgeGeometry.dispose();
+          this.jointBridgeMesh = null;
+          this.jointBridgeGeometry = null;
+        }
+        this.jointBridges = [];
+      }
+
+      #buildSegments() {
+        const d = this.dimensions;
+        const m = this.materials;
+
+        // 1. Pelvis (box)
+        this.#createBoxPart('pelvis', [d.pelvisWidth, d.pelvisHeight, d.torsoDepth], m.short);
+
+        // 2. Chest (inverted truncated pyramid)
+        this.#createPrismPart('chest', {
+          bottomW: d.chestBottomWidth,
+          topW: d.chestTopWidth,
+          height: d.chestHeight,
+          bottomD: d.torsoDepth
+        }, m.shirt);
+
+        // 3. Head (sculpted flat-faced prism with slight forward brow taper for pose legibility)
+        this.#createPrismPart('head', {
+          bottomW: d.headRadius * 1.15,
+          topW: d.headRadius * 1.62,
+          height: d.headRadius * 2.0,
+          bottomD: d.headRadius * 1.30,
+          topD: d.headRadius * 1.78,
+          bottomZOffset: d.headRadius * 0.05,
+          topZOffset: d.headRadius * 0.14
+        }, m.skin);
+        this.#rebuildHeadFeatures();
+
+        // 4-7. Left & Right Arms (athletic tapered prisms; sleeves end at mid-upperArm)
+        for (const side of ['left', 'right']) {
+          this.#createPrismPart(`${side}UpperArm`, {
+            bottomW: d.upperArmRadius * 1.45,
+            topW: d.upperArmRadius * 2.25,
+            height: d.upperArmLength,
+            bottomD: d.upperArmRadius * 1.55,
+            topD: d.upperArmRadius * 2.35
+          }, m.sleeve);
+          this.#createPrismPart(`${side}Forearm`, {
+            bottomW: d.forearmRadius * 1.25,
+            topW: d.forearmRadius * 2.05,
+            height: d.forearmLength,
+            bottomD: d.forearmRadius * 1.35,
+            topD: d.forearmRadius * 2.15
+          }, m.skin);
+        }
+
+        // 8-13. Left & Right Legs (athletic tapered prisms + box foot)
+        for (const side of ['left', 'right']) {
+          this.#createPrismPart(`${side}Thigh`, {
+            bottomW: d.thighRadius * 1.48,
+            topW: d.thighRadius * 2.20,
+            height: d.thighLength,
+            bottomD: d.thighRadius * 1.55,
+            topD: d.thighRadius * 2.35
+          }, m.shortsThigh);
+          this.#createPrismPart(`${side}Shin`, {
+            bottomW: d.shinRadius * 1.22,
+            topW: d.shinRadius * 2.05,
+            height: d.shinLength,
+            bottomD: d.shinRadius * 1.32,
+            topD: d.shinRadius * 2.20
+          }, m.socksShin);
+          this.#createBoxPart(`${side}Foot`, [d.footWidth, d.footHeight, d.footLength], m.shoe);
+        }
+
+        this.#buildJointBridges();
+        this.#syncKitVisuals();
+      }
+
+      #makeRectRing(x, y, z, halfW, halfD) {
+        return [
+          new THREE.Vector3(x - halfW, y, z + halfD),
+          new THREE.Vector3(x + halfW, y, z + halfD),
+          new THREE.Vector3(x + halfW, y, z - halfD),
+          new THREE.Vector3(x - halfW, y, z - halfD)
+        ];
+      }
+
+      #buildJointBridges() {
+        const d = this.dimensions;
+
+        const bridges = [
+          {
+            partA: 'pelvis',
+            ringA: this.#makeRectRing(0, d.pelvisHeight * 0.5, 0, d.pelvisWidth * 0.5, d.torsoDepth * 0.5),
+            partB: 'chest',
+            ringB: this.#makeRectRing(0, -d.chestHeight * 0.5, 0, d.chestBottomWidth * 0.5, d.torsoDepth * 0.5),
+            colorRole: 'waist'
+          },
+          {
+            partA: 'chest',
+            ringA: this.#makeRectRing(
+              0,
+              d.chestHeight * 0.48,
+              -d.headRadius * 0.06,
+              Math.min(d.chestTopWidth * 0.40, d.headRadius * 0.46),
+              Math.min(d.torsoDepth * 0.40, d.headRadius * 0.44)
+            ),
+            partB: 'head',
+            ringB: this.#makeRectRing(
+              0,
+              -d.headRadius * 0.96,
+              -d.headRadius * 0.08,
+              d.headRadius * 0.36,
+              d.headRadius * 0.38
+            ),
+            colorRole: 'skin'
+          }
+        ];
+
+        for (const [side, sign] of [['left', 1], ['right', -1]]) {
+          const chestXTop = sign * d.chestTopWidth * 0.44;
+          const chestXLow = sign * (d.chestBottomWidth * 0.2 + d.chestTopWidth * 0.8) * 0.44;
+          const chestYTop = d.chestHeight * 0.49;
+          const chestYLow = d.chestHeight * 0.28;
+          const chestZ = Math.min(d.torsoDepth * 0.46, d.upperArmRadius * 1.15);
+          const armHalfW = d.upperArmRadius * 1.125;
+          const armHalfD = d.upperArmRadius * 1.175;
+          const armY = d.upperArmLength * 0.5;
+
+          const shoulderRingA = sign > 0
+            ? [
+                new THREE.Vector3(chestXTop, chestYTop, chestZ),
+                new THREE.Vector3(chestXLow, chestYLow, chestZ),
+                new THREE.Vector3(chestXLow, chestYLow, -chestZ),
+                new THREE.Vector3(chestXTop, chestYTop, -chestZ)
+              ]
+            : [
+                new THREE.Vector3(chestXTop, chestYTop, chestZ),
+                new THREE.Vector3(chestXTop, chestYTop, -chestZ),
+                new THREE.Vector3(chestXLow, chestYLow, -chestZ),
+                new THREE.Vector3(chestXLow, chestYLow, chestZ)
+              ];
+
+          const shoulderRingB = sign > 0
+            ? [
+                new THREE.Vector3(-armHalfW, armY, armHalfD),
+                new THREE.Vector3(armHalfW, armY, armHalfD),
+                new THREE.Vector3(armHalfW, armY, -armHalfD),
+                new THREE.Vector3(-armHalfW, armY, -armHalfD)
+              ]
+            : [
+                new THREE.Vector3(armHalfW, armY, armHalfD),
+                new THREE.Vector3(armHalfW, armY, -armHalfD),
+                new THREE.Vector3(-armHalfW, armY, -armHalfD),
+                new THREE.Vector3(-armHalfW, armY, armHalfD)
+              ];
+
+          bridges.push(
+            {
+              partA: 'chest',
+              ringA: shoulderRingA,
+              partB: `${side}UpperArm`,
+              ringB: shoulderRingB,
+              colorRole: 'sleeve'
+            },
+            {
+              partA: `${side}Forearm`,
+              ringA: this.#makeRectRing(0, d.forearmLength * 0.5, 0, d.forearmRadius * 1.025, d.forearmRadius * 1.075),
+              partB: `${side}UpperArm`,
+              ringB: this.#makeRectRing(0, -d.upperArmLength * 0.5, 0, d.upperArmRadius * 0.725, d.upperArmRadius * 0.775),
+              colorRole: 'skin'
+            },
+            {
+              partA: `${side}Thigh`,
+              ringA: this.#makeRectRing(0, d.thighLength * 0.5, 0, d.thighRadius * 1.10, d.thighRadius * 1.175),
+              partB: 'pelvis',
+              ringB: this.#makeRectRing(
+                sign * d.hipOffset,
+                -d.pelvisHeight * 0.5,
+                0,
+                Math.min(d.pelvisWidth * 0.24, d.thighRadius * 1.05),
+                Math.min(d.torsoDepth * 0.48, d.thighRadius * 1.12)
+              ),
+              colorRole: 'shorts'
+            },
+            {
+              partA: `${side}Shin`,
+              ringA: this.#makeRectRing(0, d.shinLength * 0.5, 0, d.shinRadius * 1.025, d.shinRadius * 1.10),
+              partB: `${side}Thigh`,
+              ringB: this.#makeRectRing(0, -d.thighLength * 0.5, 0, d.thighRadius * 0.74, d.thighRadius * 0.775),
+              colorRole: 'skin'
+            },
+            {
+              partA: `${side}Foot`,
+              ringA: this.#makeRectRing(
+                0,
+                d.footHeight * 0.5,
+                -d.footLength * 0.22,
+                Math.min(d.footWidth * 0.48, d.shinRadius * 0.62),
+                d.shinRadius * 0.66
+              ),
+              partB: `${side}Shin`,
+              ringB: this.#makeRectRing(0, -d.shinLength * 0.5, 0, d.shinRadius * 0.61, d.shinRadius * 0.66),
+              colorRole: 'socks'
+            }
+          );
+        }
+
+        const vertexCount = bridges.length * 4 * 6; // 12 bridges * 4 faces * 2 tris * 3 verts
+        const positions = new Float32Array(vertexCount * 3);
+        const colors = new Float32Array(vertexCount * 3);
+
+        this.jointBridges = bridges;
+        this.jointBridgeGeometry = new THREE.BufferGeometry();
+        this.jointBridgeGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        this.jointBridgeGeometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        this.#updateBridgeColors();
+
+        this.jointBridgeMesh = new THREE.Mesh(this.jointBridgeGeometry, this.materials.bridge);
+        this.jointBridgeMesh.castShadow = true;
+        this.jointBridgeMesh.receiveShadow = true;
+        this.jointBridgeMesh.frustumCulled = false;
+        this.scene.add(this.jointBridgeMesh);
+      }
+
+      #resolveBridgeColor(bridge) {
+        if (bridge.colorRole === 'waist') return this.kit.shirt.colors[0];
+        if (bridge.colorRole === 'sleeve') return getShirtSleeveColor(this.kit.shirt);
+        if (bridge.colorRole === 'shorts') return this.kit.shorts.color;
+        if (bridge.colorRole === 'socks') return this.kit.socks.color;
+        if (bridge.colorRole === 'skin') return this.appearance.skinColor;
+        return bridge.color;
+      }
+
+      #updateBridgeColors() {
+        if (!this.jointBridgeGeometry || this.jointBridges.length === 0) return;
+
+        const colorAttr = this.jointBridgeGeometry.getAttribute('color');
+        const arr = colorAttr.array;
+        const tmpColor = new THREE.Color();
+
+        this.jointBridges.forEach((bridge, bIdx) => {
+          tmpColor.setHex(this.#resolveBridgeColor(bridge));
+          const baseOffset = bIdx * 24 * 3;
+          for (let v = 0; v < 24; v++) {
+            arr[baseOffset + v * 3] = tmpColor.r;
+            arr[baseOffset + v * 3 + 1] = tmpColor.g;
+            arr[baseOffset + v * 3 + 2] = tmpColor.b;
+          }
+        });
+
+        colorAttr.needsUpdate = true;
+      }
+
+      #createPrismPart(name, dimensions, material) {
+        const { threeGeometry, cannonShape } = createTruncatedPyramidShapes(dimensions);
+        this.#createCustomPart(name, threeGeometry, cannonShape, material);
+      }
+
+      #disposeHeadFeatures() {
+        const headMesh = this.parts.head?.mesh;
+        if (!headMesh) return;
+        while (headMesh.children.length > 0) {
+          const child = headMesh.children[headMesh.children.length - 1];
+          headMesh.remove(child);
+          child.geometry.dispose();
+        }
+      }
+
+      #addHeadSubPrism(headMesh, { x = 0, y = 0, z = 0, ...prismParams }, material) {
+        const { threeGeometry } = createTruncatedPyramidShapes(prismParams);
+        const mesh = new THREE.Mesh(threeGeometry, material);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        headMesh.add(mesh);
+      }
+
+      #rebuildHeadFeatures() {
+        const headMesh = this.parts.head?.mesh;
+        if (!headMesh) return;
+        this.#disposeHeadFeatures();
+
+        const r = this.dimensions.headRadius;
+        const m = this.materials;
+        const { hair, beard, nose } = this.headFeatures;
+
+        // Eyebrows (fixed size, two small flat-faced prisms above the nose)
+        for (const sign of [1, -1]) {
+          this.#addHeadSubPrism(headMesh, {
+            x: sign * 0.30 * r,
+            y: 0.39 * r,
+            bottomW: 0.36 * r,
+            topW: 0.34 * r,
+            height: 0.10 * r,
+            bottomD: 0.23 * r,
+            topD: 0.22 * r,
+            bottomZOffset: 0.915 * r,
+            topZOffset: 0.925 * r
+          }, m.hair);
+        }
+
+        // Nose (flat-faced nasal prism protruding forward from face)
+        const noseProtrusion = { small: 0.22, medium: 0.44, large: 0.72 }[nose] ?? 0.44;
+        const noseBaseW = { small: 0.22, medium: 0.30, large: 0.38 }[nose] ?? 0.30;
+        const noseTopW = { small: 0.12, medium: 0.16, large: 0.21 }[nose] ?? 0.16;
+        const noseTopD = { small: 0.22, medium: 0.28, large: 0.34 }[nose] ?? 0.28;
+        const botZBack = 0.70 * r;
+        const botZFront = (0.84 + noseProtrusion) * r;
+        const topZBack = 0.74 * r;
+        const topZFront = topZBack + noseTopD * r;
+        this.#addHeadSubPrism(headMesh, {
+          y: 0.09 * r,
+          bottomW: noseBaseW * r,
+          topW: noseTopW * r,
+          height: 0.50 * r,
+          bottomD: botZFront - botZBack,
+          topD: topZFront - topZBack,
+          bottomZOffset: (botZBack + botZFront) * 0.5,
+          topZOffset: (topZBack + topZFront) * 0.5
+        }, m.skin);
+
+        // Beard (none, 70s thick mustache, short boxed trim, long hipster)
+        if (beard === 'mustache') {
+          // Thick 1970s chevron mustache right under the nose (y: -0.40r to -0.16r)
+          this.#addHeadSubPrism(headMesh, {
+            y: -0.28 * r,
+            bottomW: 0.90 * r,
+            topW: 0.64 * r,
+            height: 0.24 * r,
+            bottomD: 0.36 * r,
+            topD: 0.32 * r,
+            bottomZOffset: 0.89 * r,
+            topZOffset: 0.88 * r
+          }, m.beard);
+
+          // Slight drooping outer tips framing the mouth corners (y: -0.50r to -0.24r)
+          for (const sign of [1, -1]) {
+            this.#addHeadSubPrism(headMesh, {
+              x: sign * 0.42 * r,
+              y: -0.37 * r,
+              bottomW: 0.20 * r,
+              topW: 0.24 * r,
+              height: 0.26 * r,
+              bottomD: 0.26 * r,
+              topD: 0.32 * r,
+              bottomZOffset: 0.85 * r,
+              topZOffset: 0.87 * r
+            }, m.beard);
+          }
+        } else if (beard === 'short' || beard === 'long') {
+          const frontProtrusion = beard === 'long' ? 0.14 * r : 0.10 * r;
+
+          // Chin / lower jaw base below the mouth (y: -1.04r to -0.60r)
+          this.#addHeadSubPrism(headMesh, {
+            y: -0.82 * r,
+            bottomW: (beard === 'long' ? 1.32 : 1.24) * r,
+            topW: 1.44 * r,
+            height: 0.44 * r,
+            bottomD: (beard === 'long' ? 1.18 : 1.34) * r,
+            topD: 1.18 * r,
+            bottomZOffset: (beard === 'long' ? 0.34 : 0.10) * r,
+            topZOffset: (0.24 * r) + frontProtrusion * 0.4
+          }, m.beard);
+
+          // Mustache / upper lip bar above the mouth (y: -0.36r to -0.20r)
+          this.#addHeadSubPrism(headMesh, {
+            y: -0.28 * r,
+            bottomW: 1.46 * r,
+            topW: 1.48 * r,
+            height: 0.16 * r,
+            bottomD: 0.90 * r + frontProtrusion,
+            topD: 0.92 * r + frontProtrusion,
+            bottomZOffset: 0.36 * r + frontProtrusion * 0.5,
+            topZOffset: 0.37 * r + frontProtrusion * 0.5
+          }, m.beard);
+
+          // Left & right cheek/jaw pillars framing the mouth hole (y: -0.62r to -0.22r)
+          for (const sign of [1, -1]) {
+            this.#addHeadSubPrism(headMesh, {
+              x: sign * 0.505 * r,
+              y: -0.42 * r,
+              bottomW: 0.45 * r,
+              topW: 0.47 * r,
+              height: 0.40 * r,
+              bottomD: 0.88 * r + frontProtrusion,
+              topD: 0.90 * r + frontProtrusion,
+              bottomZOffset: 0.34 * r + frontProtrusion * 0.5,
+              topZOffset: 0.36 * r + frontProtrusion * 0.5
+            }, m.beard);
+          }
+
+          if (beard === 'long') {
+            this.#addHeadSubPrism(headMesh, {
+              y: -1.46 * r,
+              bottomW: 0.68 * r,
+              topW: 1.32 * r,
+              height: 0.94 * r,
+              bottomD: 0.44 * r,
+              topD: 0.78 * r,
+              bottomZOffset: 0.62 * r,
+              topZOffset: 0.54 * r
+            }, m.beard);
+          }
+        }
+
+        // Hair (none, short athletic cap, long Carlos Valderrama mane)
+        if (hair === 'short') {
+          this.#addHeadSubPrism(headMesh, {
+            y: 0.85 * r,
+            bottomW: 1.66 * r,
+            topW: 1.54 * r,
+            height: 0.74 * r,
+            bottomD: 1.76 * r,
+            topD: 1.60 * r,
+            bottomZOffset: 0.06 * r,
+            topZOffset: 0.04 * r
+          }, m.hair);
+          this.#addHeadSubPrism(headMesh, {
+            y: 0.155 * r,
+            bottomW: 1.34 * r,
+            topW: 1.62 * r,
+            height: 0.81 * r,
+            bottomD: 0.56 * r,
+            topD: 0.68 * r,
+            bottomZOffset: -0.52 * r,
+            topZOffset: -0.56 * r
+          }, m.hair);
+        } else if (hair === 'long') {
+          this.#addHeadSubPrism(headMesh, {
+            y: 1.21 * r,
+            bottomW: 2.62 * r,
+            topW: 2.44 * r,
+            height: 1.46 * r,
+            bottomD: 2.66 * r,
+            topD: 2.42 * r,
+            bottomZOffset: -0.02 * r,
+            topZOffset: -0.06 * r
+          }, m.hair);
+          for (const sign of [1, -1]) {
+            this.#addHeadSubPrism(headMesh, {
+              x: sign * 1.02 * r,
+              y: 0.15 * r,
+              bottomW: 0.84 * r,
+              topW: 0.66 * r,
+              height: 1.54 * r,
+              bottomD: 1.55 * r,
+              topD: 1.48 * r,
+              bottomZOffset: -0.24 * r,
+              topZOffset: -0.18 * r
+            }, m.hair);
+          }
+          this.#addHeadSubPrism(headMesh, {
+            y: 0.07 * r,
+            bottomW: 2.74 * r,
+            topW: 2.54 * r,
+            height: 1.78 * r,
+            bottomD: 0.92 * r,
+            topD: 0.82 * r,
+            bottomZOffset: -0.88 * r,
+            topZOffset: -0.78 * r
+          }, m.hair);
+        }
+      }
+
+      #createBoxPart(name, size, material) {
+        const [w, h, d] = size;
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        this.scene.add(mesh);
+
+        const body = new CANNON.Body({
+          mass: 0,
+          type: CANNON.Body.KINEMATIC,
+          material: this.physicsWorld.defaultMaterial,
+          shape: new CANNON.Box(new CANNON.Vec3(w * 0.5, h * 0.5, d * 0.5))
+        });
+        this.physicsWorld.world.addBody(body);
+        this.parts[name] = { mesh, body };
+      }
+
+      #createCustomPart(name, threeGeometry, cannonShape, material) {
+        const mesh = new THREE.Mesh(threeGeometry, material);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        this.scene.add(mesh);
+
+        const body = new CANNON.Body({
+          mass: 0,
+          type: CANNON.Body.KINEMATIC,
+          material: this.physicsWorld.defaultMaterial,
+          shape: cannonShape
+        });
+        this.physicsWorld.world.addBody(body);
+        this.parts[name] = { mesh, body };
+      }
+
+      update(dt) {
+        const pose = this.poseController.update(dt);
+        this.#updateLocomotion(dt, pose.translationalSpeed);
+        this.#applyForwardKinematics(pose, dt);
+      }
+
+      #updateLocomotion(dt, translationalSpeed) {
+        if (dt <= 0 || translationalSpeed <= 0.0001) return;
+
+        const halfLength = Config.field.length * 0.5 - Config.field.turnMargin;
+        const halfWidth = Config.field.width * 0.5 - Config.field.turnMargin;
+
+        const forwardX = Math.sin(this.heading);
+        const forwardZ = Math.cos(this.heading);
+
+        const nearEndX = (this.rootPosition.x > halfLength && forwardX > 0) ||
+                         (this.rootPosition.x < -halfLength && forwardX < 0);
+        const nearEndZ = (this.rootPosition.z > halfWidth && forwardZ > 0) ||
+                         (this.rootPosition.z < -halfWidth && forwardZ < 0);
+
+        if (nearEndX || nearEndZ) {
+          const toCenterAngle = Math.atan2(-this.rootPosition.x, -this.rootPosition.z);
+          let angleDiff = toCenterAngle - this.heading;
+          while (angleDiff > Math.PI) angleDiff -= TWO_PI;
+          while (angleDiff < -Math.PI) angleDiff += TWO_PI;
+
+          const turnRate = Math.max(2.6, translationalSpeed * 1.45);
+          const turnStep = Math.sign(angleDiff) * Math.min(Math.abs(angleDiff), turnRate * dt);
+          this.heading += turnStep;
+        }
+
+        this.rootPosition.x += Math.sin(this.heading) * translationalSpeed * dt;
+        this.rootPosition.z += Math.cos(this.heading) * translationalSpeed * dt;
+
+        const hardLimitX = Config.field.length * 0.5 - 0.35;
+        const hardLimitZ = Config.field.width * 0.5 - 0.35;
+        this.rootPosition.x = Math.max(-hardLimitX, Math.min(hardLimitX, this.rootPosition.x));
+        this.rootPosition.z = Math.max(-hardLimitZ, Math.min(hardLimitZ, this.rootPosition.z));
+      }
+
+      #applyForwardKinematics(pose, dt) {
+        const d = this.dimensions;
+        const standingPelvisHeight = d.thighLength + d.shinLength + d.footHeight + d.pelvisHeight * 0.5;
+
+        const rootQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.heading);
+        const localOffset = new THREE.Vector3(
+          pose.pelvisOffsetX,
+          standingPelvisHeight + pose.pelvisOffsetY,
+          pose.pelvisOffsetZ || 0
+        ).applyQuaternion(rootQuat);
+
+        const pelvisPos = this.rootPosition.clone().add(localOffset);
+        const pelvisLocalQuat = new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(pose.pelvisPitch, pose.pelvisYaw, pose.pelvisRoll, 'YXZ')
+        );
+        const pelvisQuat = rootQuat.clone().multiply(pelvisLocalQuat);
+        this.#setPartTransform('pelvis', pelvisPos, pelvisQuat, dt);
+
+        // Spine -> Chest
+        const spineJointPos = this.#localToWorld(pelvisPos, pelvisQuat, new THREE.Vector3(0, d.pelvisHeight * 0.5, 0));
+        const chestLocalQuat = new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(pose.chestPitch, pose.chestYaw, 0, 'YXZ')
+        );
+        const chestQuat = pelvisQuat.clone().multiply(chestLocalQuat);
+        const chestPos = this.#localToWorld(spineJointPos, chestQuat, new THREE.Vector3(0, d.chestHeight * 0.5, 0));
+        this.#setPartTransform('chest', chestPos, chestQuat, dt);
+
+        // Neck -> Head
+        const neckJointPos = this.#localToWorld(chestPos, chestQuat, new THREE.Vector3(0, d.chestHeight * 0.5 + d.neckLength * 0.5, 0));
+        const headQuat = chestQuat.clone().multiply(
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(pose.headPitch, 0, 0, 'YXZ'))
+        );
+        const headPos = this.#localToWorld(neckJointPos, headQuat, new THREE.Vector3(0, d.headRadius + d.neckLength * 0.5, 0));
+        this.#setPartTransform('head', headPos, headQuat, dt);
+
+        // Arms
+        this.#updateArm('left', 1, chestPos, chestQuat, pose, dt);
+        this.#updateArm('right', -1, chestPos, chestQuat, pose, dt);
+
+        // Legs
+        this.#updateLeg('left', 1, pelvisPos, pelvisQuat, rootQuat, pose, dt);
+        this.#updateLeg('right', -1, pelvisPos, pelvisQuat, rootQuat, pose, dt);
+
+        this.#updateJointBridges();
+      }
+
+      #updateJointBridges() {
+        if (!this.jointBridgeGeometry || this.jointBridges.length === 0) return;
+
+        const posAttr = this.jointBridgeGeometry.getAttribute('position');
+        const arr = posAttr.array;
+        const worldA = this._bridgeScratchA;
+        const worldB = this._bridgeScratchB;
+        let offset = 0;
+
+        for (const bridge of this.jointBridges) {
+          const partA = this.parts[bridge.partA];
+          const partB = this.parts[bridge.partB];
+          if (!partA || !partB) continue;
+
+          for (let i = 0; i < 4; i++) {
+            worldA[i].copy(bridge.ringA[i]).applyQuaternion(partA.mesh.quaternion).add(partA.mesh.position);
+            worldB[i].copy(bridge.ringB[i]).applyQuaternion(partB.mesh.quaternion).add(partB.mesh.position);
+          }
+
+          for (let i = 0; i < 4; i++) {
+            const next = (i + 1) & 3;
+            const a0 = worldA[i];
+            const a1 = worldA[next];
+            const b0 = worldB[i];
+            const b1 = worldB[next];
+
+            arr[offset++] = a0.x; arr[offset++] = a0.y; arr[offset++] = a0.z;
+            arr[offset++] = a1.x; arr[offset++] = a1.y; arr[offset++] = a1.z;
+            arr[offset++] = b1.x; arr[offset++] = b1.y; arr[offset++] = b1.z;
+
+            arr[offset++] = a0.x; arr[offset++] = a0.y; arr[offset++] = a0.z;
+            arr[offset++] = b1.x; arr[offset++] = b1.y; arr[offset++] = b1.z;
+            arr[offset++] = b0.x; arr[offset++] = b0.y; arr[offset++] = b0.z;
+          }
+        }
+
+        posAttr.needsUpdate = true;
+        this.jointBridgeGeometry.computeVertexNormals();
+      }
+
+      #updateArm(side, sign, chestPos, chestQuat, pose, dt) {
+        const d = this.dimensions;
+        const shoulderPitch = pose[`${side}ShoulderPitch`];
+        const shoulderYaw = pose[`${side}ShoulderYaw`];
+        const shoulderRoll = pose[`${side}ShoulderRoll`];
+        const elbowPitch = pose[`${side}ElbowPitch`];
+
+        const shoulderJointPos = this.#localToWorld(
+          chestPos,
+          chestQuat,
+          new THREE.Vector3(sign * d.shoulderOffset, d.chestHeight * 0.42, 0)
+        );
+        const upperArmQuat = chestQuat.clone().multiply(
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(shoulderPitch, shoulderYaw, shoulderRoll, 'YXZ'))
+        );
+        const upperArmPos = this.#localToWorld(
+          shoulderJointPos,
+          upperArmQuat,
+          new THREE.Vector3(0, -d.upperArmLength * 0.5, 0)
+        );
+        this.#setPartTransform(`${side}UpperArm`, upperArmPos, upperArmQuat, dt);
+
+        const elbowJointPos = this.#localToWorld(
+          upperArmPos,
+          upperArmQuat,
+          new THREE.Vector3(0, -d.upperArmLength * 0.5, 0)
+        );
+        const forearmQuat = upperArmQuat.clone().multiply(
+          new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -elbowPitch)
+        );
+        const forearmPos = this.#localToWorld(
+          elbowJointPos,
+          forearmQuat,
+          new THREE.Vector3(0, -d.forearmLength * 0.5, 0)
+        );
+        this.#setPartTransform(`${side}Forearm`, forearmPos, forearmQuat, dt);
+      }
+
+      #updateLeg(side, sign, pelvisPos, pelvisQuat, rootQuat, pose, dt) {
+        const d = this.dimensions;
+        const hipPitch = pose[`${side}HipPitch`];
+        const hipRoll = pose[`${side}HipRoll`];
+        const kneePitch = pose[`${side}KneePitch`];
+        const anklePitch = pose[`${side}AnklePitch`];
+        const ankleRoll = pose[`${side}AnkleRoll`];
+
+        const hipJointPos = this.#localToWorld(
+          pelvisPos,
+          pelvisQuat,
+          new THREE.Vector3(sign * d.hipOffset, -d.pelvisHeight * 0.5, 0)
+        );
+        const thighQuat = pelvisQuat.clone().multiply(
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(-hipPitch, 0, hipRoll, 'YXZ'))
+        );
+        const thighPos = this.#localToWorld(
+          hipJointPos,
+          thighQuat,
+          new THREE.Vector3(0, -d.thighLength * 0.5, 0)
+        );
+        this.#setPartTransform(`${side}Thigh`, thighPos, thighQuat, dt);
+
+        const kneeJointPos = this.#localToWorld(
+          thighPos,
+          thighQuat,
+          new THREE.Vector3(0, -d.thighLength * 0.5, 0)
+        );
+        const shinQuat = thighQuat.clone().multiply(
+          new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), kneePitch)
+        );
+        const shinPos = this.#localToWorld(
+          kneeJointPos,
+          shinQuat,
+          new THREE.Vector3(0, -d.shinLength * 0.5, 0)
+        );
+        this.#setPartTransform(`${side}Shin`, shinPos, shinQuat, dt);
+
+        const ankleJointPos = this.#localToWorld(
+          shinPos,
+          shinQuat,
+          new THREE.Vector3(0, -d.shinLength * 0.5, 0)
+        );
+        const articulatedFootQuat = shinQuat.clone().multiply(
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(-anklePitch, 0, ankleRoll, 'YXZ'))
+        );
+        const footQuat = articulatedFootQuat.clone().slerp(rootQuat, pose.flatFootBlend || 0);
+
+        const footPos = this.#localToWorld(
+          ankleJointPos,
+          footQuat,
+          new THREE.Vector3(0, -d.footHeight * 0.5, d.footLength * 0.22)
+        );
+        this.#setPartTransform(`${side}Foot`, footPos, footQuat, dt);
+      }
+
+      #localToWorld(origin, orientation, localOffset) {
+        return localOffset.clone().applyQuaternion(orientation).add(origin);
+      }
+
+      #setPartTransform(name, position, quaternion, dt) {
+        const part = this.parts[name];
+        if (!part) return;
+
+        if (dt > 0) {
+          part.body.velocity.set(
+            (position.x - part.body.position.x) / dt,
+            (position.y - part.body.position.y) / dt,
+            (position.z - part.body.position.z) / dt
+          );
+        } else {
+          part.body.velocity.set(0, 0, 0);
+        }
+
+        part.body.position.set(position.x, position.y, position.z);
+        part.body.quaternion.set(quaternion.x, quaternion.y, quaternion.z, quaternion.w);
+
+        part.mesh.position.copy(position);
+        part.mesh.quaternion.copy(quaternion);
+      }
+    }
+
+    // === ball.js ===
+    /**
+     * Generates a procedural classic soccer ball texture (pentagon panels & seams).
+     */
+    function createSoccerBallTexture() {
+      const canvas = document.createElement('canvas');
+      canvas.width = 512;
+      canvas.height = 256;
+      const ctx = canvas.getContext('2d');
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 2;
+      const cols = 8;
+      const rows = 4;
+      const cellW = canvas.width / cols;
+      const cellH = canvas.height / rows;
+
+      for (let r = 0; r <= rows; r++) {
+        ctx.beginPath();
+        ctx.moveTo(0, r * cellH);
+        ctx.lineTo(canvas.width, r * cellH);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = '#1e293b';
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          if ((r + c) % 2 === 0) {
+            const cx = (c + 0.5) * cellW;
+            const cy = (r + 0.5) * cellH;
+            const rad = Math.min(cellW, cellH) * 0.27;
+            ctx.beginPath();
+            for (let k = 0; k < 5; k++) {
+              const angle = -Math.PI / 2 + (k * TWO_PI) / 5;
+              const px = cx + Math.cos(angle) * rad;
+              const py = cy + Math.sin(angle) * rad;
+              if (k === 0) ctx.moveTo(px, py);
+              else ctx.lineTo(px, py);
+            }
+            ctx.closePath();
+            ctx.fill();
+          }
+        }
+      }
+
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.wrapS = THREE.RepeatWrapping;
+      texture.wrapT = THREE.ClampToEdgeWrapping;
+      return texture;
+    }
+
+    /**
+     * Soccer ball entity supporting 'in-control' static (Sb) and elastic (Wb, Rb) dynamics,
+     * with smooth local-position blending across all ball-pose transitions.
+     */
+    class Ball {
+      constructor(scene, physicsWorld) {
+        this.scene = scene;
+        this.physicsWorld = physicsWorld;
+        this.radius = Config.ball.radius;
+        this.mode = 'in-control';
+        this.owner = null;
+        this.prevWorldPos = new THREE.Vector3();
+        this.hasPrevPos = false;
+
+        const geometry = new THREE.SphereGeometry(this.radius, 28, 22);
+        const material = new THREE.MeshStandardMaterial({
+          map: createSoccerBallTexture(),
+          roughness: 0.42,
+          metalness: 0.05
+        });
+
+        this.mesh = new THREE.Mesh(geometry, material);
+        this.mesh.castShadow = true;
+        this.mesh.receiveShadow = true;
+        this.mesh.visible = false;
+        this.scene.add(this.mesh);
+
+        this.body = new CANNON.Body({
+          mass: 0,
+          type: CANNON.Body.KINEMATIC,
+          shape: new CANNON.Sphere(this.radius),
+          collisionResponse: false
+        });
+        this.physicsWorld.world.addBody(this.body);
+      }
+
+      setOwner(mannequin) {
+        this.owner = mannequin;
+        this.hasPrevPos = false;
+      }
+
+      reset() {
+        this.hasPrevPos = false;
+        if (this.owner) {
+          this.update(0);
+        }
+      }
+
+      #evaluateElasticExtension(phase, params) {
+        const footPhaseOffset = this.owner?.preferredFoot === 'left' ? Math.PI * 0.5 : Math.PI * 1.5;
+        const alignedPhase = (phase - footPhaseOffset + TWO_PI) % TWO_PI;
+        const cyclePos = ((alignedPhase / TWO_PI) * params.touchesPerCycle) % 1.0;
+        const split = params.pushSplit ?? 0.18;
+
+        if (cyclePos < split) {
+          const t = cyclePos / split;
+          const extension = 1 - Math.pow(1 - t, params.pushSharpness ?? 4.2);
+          return { extension, isPushing: true, outboundT: t };
+        }
+
+        const t = (cyclePos - split) / (1 - split);
+        const extension = Math.pow(1 - t, params.returnSharpness ?? 1.1);
+        return { extension, isPushing: false, outboundT: 1 };
+      }
+
+      /**
+       * Computes the ball position in mannequin local space for a given ball pose and phase.
+       */
+      #evaluatePoseBallLocalPos(poseName, phase) {
+        const params = Config.ball.dribble[poseName];
+        if (!params) return null;
+
+        const footAnchorLocal = this.owner.getPreferredFootLocalAnchor();
+        if (params.static) {
+          return new THREE.Vector3(
+            footAnchorLocal.x,
+            this.radius,
+            footAnchorLocal.z + this.radius + params.gap
+          );
+        }
+
+        const { extension: s, isPushing, outboundT } = this.#evaluateElasticExtension(phase, params);
+        const gap = lerp(params.minGap, params.maxGap, s);
+        const bounceHeight = isPushing ? params.peakHeight * Math.sin(Math.PI * outboundT) : 0.0;
+
+        return new THREE.Vector3(
+          footAnchorLocal.x,
+          this.radius + bounceHeight,
+          footAnchorLocal.z + this.radius + gap
+        );
+      }
+
+      /**
+       * Evaluates the prescribed ball trajectory for the S -> Sb trap transition ('low' or 'high').
+       */
+      #evaluateTrapTransitionBallLocalPos(tr, targetLocal) {
+        const rawT = tr.duration > 0 ? Math.min(1, tr.elapsed / tr.duration) : 1;
+        const variant = tr.variant || 'low';
+        const d = this.owner.dimensions;
+        const legScale = d.hipHeight / REFERENCE_LEG_LENGTH;
+        const footAnchorLocal = this.owner.getPreferredFootLocalAnchor();
+        const distance = tr.transitionConfig?.approachDistance ?? 5.0;
+        const angleRad = tr.angleRad ?? 0;
+        const heightCfg = tr.heightConfig || {};
+
+        const arrivalX = distance * Math.sin(angleRad);
+        const arrivalZ = distance * Math.cos(angleRad);
+
+        if (variant === 'high') {
+          const contactT = tr.contactT ?? 0.46;
+          const defaultArrivalY = typeof heightCfg.heightMult === 'number'
+            ? d.totalHeight * heightCfg.heightMult
+            : d.hipHeight * (heightCfg.hipMult ?? 1.12);
+          const arcHeight = heightCfg.arc ?? 0.55;
+
+          const arrival = tr.arrivalLocalPos
+            ? new THREE.Vector3(tr.arrivalLocalPos.x, tr.arrivalLocalPos.y, tr.arrivalLocalPos.z)
+            : new THREE.Vector3(arrivalX, Math.max(this.radius, defaultArrivalY), arrivalZ);
+          const chestContact = new THREE.Vector3(
+            0,
+            d.hipHeight + d.pelvisHeight * 0.65 + d.chestHeight * 0.68,
+            d.torsoDepth * 0.5 + this.radius + 0.05
+          );
+          const isRunningTarget = tr.toPose === 'runningBall';
+          const dropForward = isRunningTarget ? 0.48 : 0.24;
+          const dropPoint = new THREE.Vector3(
+            footAnchorLocal.x * 0.85,
+            this.radius,
+            footAnchorLocal.z + this.radius + dropForward * legScale
+          );
+
+          if (rawT <= contactT) {
+            const u = rawT / Math.max(0.001, contactT);
+            const pos = arrival.clone().lerp(chestContact, u);
+            pos.y += arcHeight * Math.sin(u * Math.PI);
+            return pos;
+          }
+
+          const afterContact = Math.max(0.001, 1 - contactT);
+          const dropEndT = contactT + afterContact * 0.70;
+          if (rawT <= dropEndT) {
+            const v = (rawT - contactT) / (dropEndT - contactT);
+            const horizT = 1 - Math.pow(1 - v, 1.45);
+            return new THREE.Vector3(
+              lerp(chestContact.x, dropPoint.x, smoothstep(v)),
+              lerp(chestContact.y, dropPoint.y, v * v) + 0.18 * Math.sin(v * Math.PI),
+              lerp(chestContact.z, dropPoint.z, horizT)
+            );
+          }
+
+          const w = (rawT - dropEndT) / Math.max(0.001, 1 - dropEndT);
+          const pos = dropPoint.clone().lerp(targetLocal, smoothstep(w));
+          pos.y = this.radius + 0.07 * Math.sin(w * Math.PI);
+          return pos;
+        }
+
+        // Low trap (below pelvis): incoming pass -> raised preferred foot -> smooth settle to Sb
+        const contactT = tr.contactT ?? 0.50;
+        const defaultArrivalY = Math.max(this.radius, d.hipHeight * (heightCfg.hipMult ?? 0.38));
+        const arcHeight = heightCfg.arc ?? 0.18;
+        const contactLift = heightCfg.contactLift ?? 0.22;
+
+        const arrival = tr.arrivalLocalPos
+          ? new THREE.Vector3(tr.arrivalLocalPos.x, tr.arrivalLocalPos.y, tr.arrivalLocalPos.z)
+          : new THREE.Vector3(arrivalX, defaultArrivalY, arrivalZ);
+        const footContact = new THREE.Vector3(
+          footAnchorLocal.x,
+          this.radius + contactLift * legScale,
+          footAnchorLocal.z + this.radius + 0.32 * legScale
+        );
+
+        if (rawT <= contactT) {
+          const u = rawT / Math.max(0.001, contactT);
+          const pos = arrival.clone().lerp(footContact, u);
+          pos.y += arcHeight * Math.sin(u * Math.PI);
+          return pos;
+        }
+
+        const v = (rawT - contactT) / Math.max(0.001, 1 - contactT);
+        const groundT = Math.min(1, v / 0.62);
+        const pos = footContact.clone().lerp(targetLocal, smoothstep(v));
+        pos.y = lerp(footContact.y, targetLocal.y, smoothstep(groundT));
+        return pos;
+      }
+
+      /**
+       * Evaluates the current local ball position, smoothly interpolating from source
+       * to destination pose whenever transitioning between poses with the ball.
+       */
+      #getCurrentBallLocalPos(poseController) {
+        if (!poseController.isTransitioning()) {
+          return this.#evaluatePoseBallLocalPos(poseController.currentPose, poseController.phase);
+        }
+
+        const tr = poseController.transition;
+        const fromLocal = this.#evaluatePoseBallLocalPos(tr.fromPose, tr.fromPhase);
+        const toPhase = tr.customCurve === 'trapInMotion' ? tr.livePhase : tr.toPhase;
+        const toLocal = this.#evaluatePoseBallLocalPos(tr.toPose, toPhase);
+
+        if ((tr.customCurve === 'trapToStandingBall' || tr.customCurve === 'trapInMotion') && toLocal) {
+          return this.#evaluateTrapTransitionBallLocalPos(tr, toLocal);
+        }
+
+        if (fromLocal && toLocal) {
+          const alpha = smoothstep(tr.duration > 0 ? Math.min(1, tr.elapsed / tr.duration) : 1);
+          return fromLocal.lerp(toLocal, alpha);
+        }
+
+        return null;
+      }
+
+      update(dt) {
+        if (!this.owner || this.mode !== 'in-control') {
+          this.mesh.visible = false;
+          this.body.collisionResponse = false;
+          return;
+        }
+
+        const ballLocal = this.#getCurrentBallLocalPos(this.owner.poseController);
+        if (!ballLocal) {
+          this.mesh.visible = false;
+          this.body.collisionResponse = false;
+          this.hasPrevPos = false;
+          return;
+        }
+
+        this.mesh.visible = true;
+        this.body.collisionResponse = true;
+
+        const headingQuat = new THREE.Quaternion().setFromAxisAngle(
+          new THREE.Vector3(0, 1, 0),
+          this.owner.heading
+        );
+        const worldPos = ballLocal.applyQuaternion(headingQuat).add(this.owner.rootPosition);
+
+        if (this.hasPrevPos && dt > 0) {
+          const displacement = worldPos.clone().sub(this.prevWorldPos);
+          displacement.y = 0;
+          const dist = displacement.length();
+          if (dist > 0.0001) {
+            const rollAxis = new THREE.Vector3(displacement.z, 0, -displacement.x).normalize();
+            const rollAngle = dist / this.radius;
+            const deltaRot = new THREE.Quaternion().setFromAxisAngle(rollAxis, rollAngle);
+            this.mesh.quaternion.premultiply(deltaRot);
+          }
+
+          this.body.velocity.set(
+            (worldPos.x - this.prevWorldPos.x) / dt,
+            (worldPos.y - this.prevWorldPos.y) / dt,
+            (worldPos.z - this.prevWorldPos.z) / dt
+          );
+        } else {
+          this.body.velocity.set(0, 0, 0);
+        }
+
+        this.prevWorldPos.copy(worldPos);
+        this.hasPrevPos = true;
+
+        this.mesh.position.copy(worldPos);
+        this.body.position.set(worldPos.x, worldPos.y, worldPos.z);
+        this.body.quaternion.set(
+          this.mesh.quaternion.x,
+          this.mesh.quaternion.y,
+          this.mesh.quaternion.z,
+          this.mesh.quaternion.w
+        );
+      }
+    }
+
+    // === renderer.js ===
+    /**
+     * Minimalist Three.js renderer with 20m x 12m field and ~45-degree full-pitch overhead view.
+     */
+    class SceneRenderer {
+      constructor(container = document.body) {
+        this.container = container || document.body;
+        const { width, height } = this.#getViewportSize();
+
+        this.scene = new THREE.Scene();
+        this.scene.background = new THREE.Color(Config.colors.background);
+        this.scene.fog = new THREE.Fog(Config.colors.background, 32, 68);
+
+        this.camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 120);
+        this.followTarget = false;
+
+        this.renderer = new THREE.WebGLRenderer({ antialias: true });
+        this.renderer.setSize(width, height);
+        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        this.renderer.shadowMap.enabled = true;
+        this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        this.container.appendChild(this.renderer.domElement);
+
+        this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+        this.controls.enableDamping = true;
+        this.controls.dampingFactor = 0.06;
+        this.controls.minDistance = 2.0;
+        this.controls.maxDistance = 46.0;
+        this.controls.maxPolarAngle = Math.PI * 0.49;
+
+        this.#setupLights();
+        this.#setupField();
+        this.resetCameraView();
+        window.addEventListener('resize', () => this.#onResize());
+        if (typeof ResizeObserver !== 'undefined') {
+          this.resizeObserver = new ResizeObserver(() => this.#onResize());
+          this.resizeObserver.observe(this.container);
+        }
+      }
+
+      #setupLights() {
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.72);
+        this.scene.add(ambientLight);
+
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.85);
+        dirLight.position.set(8, 16, 11);
+        dirLight.castShadow = true;
+        dirLight.shadow.mapSize.set(2048, 2048);
+        dirLight.shadow.camera.near = 1;
+        dirLight.shadow.camera.far = 45;
+        const d = 13;
+        dirLight.shadow.camera.left = -d;
+        dirLight.shadow.camera.right = d;
+        dirLight.shadow.camera.top = d;
+        dirLight.shadow.camera.bottom = -d;
+        dirLight.shadow.bias = -0.0005;
+        this.scene.add(dirLight);
+      }
+
+      #setupField() {
+        const { length, width, thickness } = Config.field;
+
+        const slabGeometry = new THREE.BoxGeometry(length, thickness, width);
+        const slabMaterial = new THREE.MeshStandardMaterial({
+          color: Config.colors.fieldSurface,
+          roughness: 0.85
+        });
+        const slabMesh = new THREE.Mesh(slabGeometry, slabMaterial);
+        slabMesh.position.set(0, -thickness * 0.5, 0);
+        slabMesh.receiveShadow = true;
+        this.scene.add(slabMesh);
+
+        const borderEdges = new THREE.EdgesGeometry(slabGeometry);
+        const borderLines = new THREE.LineSegments(
+          borderEdges,
+          new THREE.LineBasicMaterial({ color: Config.colors.fieldBorder })
+        );
+        borderLines.position.copy(slabMesh.position);
+        this.scene.add(borderLines);
+
+        const lineMaterial = new THREE.MeshBasicMaterial({ color: Config.colors.fieldLine });
+        const lineWidth = 0.05;
+
+        const halfwayMesh = new THREE.Mesh(new THREE.PlaneGeometry(lineWidth, width), lineMaterial);
+        halfwayMesh.rotation.x = -Math.PI * 0.5;
+        halfwayMesh.position.y = 0.002;
+        this.scene.add(halfwayMesh);
+
+        const circleMesh = new THREE.Mesh(new THREE.RingGeometry(0.95, 1.0, 48), lineMaterial);
+        circleMesh.rotation.x = -Math.PI * 0.5;
+        circleMesh.position.y = 0.002;
+        this.scene.add(circleMesh);
+      }
+
+      resetCameraView() {
+        this.camera.position.set(0, 16.2, 16.2);
+        this.controls.target.set(0, 0.3, 0);
+        this.controls.update();
+      }
+
+      render(targetPosition) {
+        if (this.followTarget && targetPosition) {
+          this.controls.target.lerp(new THREE.Vector3(targetPosition.x, 0.85, targetPosition.z), 0.12);
+        }
+        this.controls.update();
+        this.renderer.render(this.scene, this.camera);
+      }
+
+      #getViewportSize() {
+        const width = this.container?.clientWidth || window.innerWidth;
+        const height = this.container?.clientHeight || window.innerHeight;
+        return { width: Math.max(1, width), height: Math.max(1, height) };
+      }
+
+      #onResize() {
+        const { width, height } = this.#getViewportSize();
+        this.camera.aspect = width / height;
+        this.camera.updateProjectionMatrix();
+        this.renderer.setSize(width, height);
+      }
+    }
+
+    // === ui-helpers.js ===
+    function createControlSection(title) {
+      const section = document.createElement('section');
+      section.className = 'p-2.5 rounded-lg bg-slate-50/90 border border-slate-200/70 space-y-2';
+
+      const heading = document.createElement('h2');
+      heading.className = 'text-[10px] font-semibold uppercase tracking-wider text-slate-500';
+      heading.textContent = title;
+
+      section.appendChild(heading);
+      return section;
+    }
+
+    function styleToggleButton(btn, isActive, sizeClass) {
+      btn.className = isActive
+        ? `${sizeClass} text-[11px] font-semibold rounded bg-slate-800 text-white transition cursor-pointer`
+        : `${sizeClass} text-[11px] font-medium rounded bg-slate-200/70 hover:bg-slate-300/70 text-slate-600 transition cursor-pointer`;
+    }
+
+    function buildSwatchRow(labelText, titlePrefix, palette, onSelect) {
+      const colorRow = document.createElement('div');
+      colorRow.className = 'flex items-center justify-between gap-2';
+
+      const colorLabel = document.createElement('span');
+      colorLabel.className = 'text-xs text-slate-600';
+      colorLabel.textContent = labelText;
+
+      const swatchGroup = document.createElement('div');
+      swatchGroup.className = 'flex gap-1';
+
+      const swatches = [];
+      palette.forEach((swatch) => {
+        const sBtn = document.createElement('button');
+        sBtn.type = 'button';
+        sBtn.title = `${titlePrefix}: ${swatch.label}`;
+        sBtn.style.backgroundColor = `#${swatch.hex.toString(16).padStart(6, '0')}`;
+        sBtn.addEventListener('click', () => onSelect(swatch.hex));
+        swatchGroup.appendChild(sBtn);
+        swatches.push({ hex: swatch.hex, btn: sBtn });
+      });
+
+      colorRow.appendChild(colorLabel);
+      colorRow.appendChild(swatchGroup);
+      return { row: colorRow, label: colorLabel, group: swatchGroup, swatches };
+    }
+
+    function styleColorSlot(slot, selectedHex, enabled) {
+      slot.label.className = enabled ? 'text-xs text-slate-600' : 'text-xs text-slate-300';
+      slot.group.className = enabled ? 'flex gap-1' : 'flex gap-1 opacity-30';
+
+      slot.swatches.forEach(({ hex, btn }) => {
+        btn.disabled = !enabled;
+        const isSelected = enabled && hex === selectedHex;
+        const ringClass = isSelected ? 'ring-2 ring-slate-900 ring-offset-1' : 'border border-slate-300/80';
+        const cursorClass = enabled ? 'cursor-pointer hover:scale-110' : 'cursor-not-allowed';
+        btn.className = `w-4 h-4 rounded-full transition ${ringClass} ${cursorClass}`;
+      });
+    }
+
+    function buildModelRow(labelText, modelsMap, onSelect) {
+      const modelRow = document.createElement('div');
+      modelRow.className = 'flex items-center justify-between gap-2';
+
+      const modelLabel = document.createElement('span');
+      modelLabel.className = 'text-xs text-slate-600';
+      modelLabel.textContent = labelText;
+
+      const modelGroup = document.createElement('div');
+      modelGroup.className = 'flex gap-1';
+
+      const buttons = {};
+      for (const [modelKey, modelCfg] of Object.entries(modelsMap)) {
+        const mBtn = document.createElement('button');
+        mBtn.type = 'button';
+        mBtn.textContent = modelCfg.label;
+        mBtn.title = `${labelText}: ${modelCfg.label}`;
+        mBtn.addEventListener('click', () => onSelect(modelKey));
+        modelGroup.appendChild(mBtn);
+        buttons[modelKey] = mBtn;
+      }
+
+      modelRow.appendChild(modelLabel);
+      modelRow.appendChild(modelGroup);
+      return { row: modelRow, buttons };
+    }
+
+    function buildBodyDimensionsBlock(mannequin) {
+      const wrapper = document.createElement('div');
+      wrapper.className = 'space-y-2';
+
+      const physiqueDims = [
+        { key: 'totalHeight',   label: 'Height' },
+        { key: 'hipRatio',      label: 'Hip / Height Ratio' },
+        { key: 'shoulderWidth', label: 'Shoulder Width' },
+        { key: 'pelvisWidth',   label: 'Pelvis Width' }
+      ];
+      const sizeChoices = ['S', 'M', 'L'];
+      const buttons = {};
+
+      const sync = () => {
+        for (const [dimKey, sizeButtons] of Object.entries(buttons)) {
+          const selectedSize = mannequin.physique[dimKey];
+          for (const [sz, btn] of Object.entries(sizeButtons)) {
+            styleToggleButton(btn, sz === selectedSize, 'w-6 py-0.5');
+          }
+        }
+      };
+
+      physiqueDims.forEach((dim) => {
+        const row = document.createElement('div');
+        row.className = 'flex items-center justify-between gap-2';
+
+        const dimLabel = document.createElement('span');
+        dimLabel.className = 'text-xs text-slate-600';
+        dimLabel.textContent = dim.label;
+
+        const sizeGroup = document.createElement('div');
+        sizeGroup.className = 'flex gap-1';
+
+        buttons[dim.key] = {};
+        sizeChoices.forEach((sz) => {
+          const sBtn = document.createElement('button');
+          sBtn.type = 'button';
+          sBtn.textContent = sz;
+          sBtn.title = `${dim.label}: ${sz}`;
+          sBtn.addEventListener('click', () => {
+            mannequin.setPhysiqueParameter(dim.key, sz);
+            sync();
+          });
+          sizeGroup.appendChild(sBtn);
+          buttons[dim.key][sz] = sBtn;
+        });
+
+        row.appendChild(dimLabel);
+        row.appendChild(sizeGroup);
+        wrapper.appendChild(row);
+      });
+
+      return { element: wrapper, buttons, sync };
+    }
+
+    function buildSportCharacteristicsSection(mannequin) {
+      const section = createControlSection('Sport Characteristics');
+      const footRow = document.createElement('div');
+      footRow.className = 'flex items-center justify-between gap-2';
+
+      const footLabel = document.createElement('span');
+      footLabel.className = 'text-xs text-slate-600';
+      footLabel.textContent = 'Preferred Foot';
+
+      const footGroup = document.createElement('div');
+      footGroup.className = 'flex gap-1';
+
+      const buttons = {};
+      const sync = () => {
+        for (const [value, btn] of Object.entries(buttons)) {
+          styleToggleButton(btn, value === mannequin.preferredFoot, 'px-2 py-0.5');
+        }
+      };
+
+      [
+        { value: 'left',  label: 'Left' },
+        { value: 'right', label: 'Right' }
+      ].forEach((opt) => {
+        const fBtn = document.createElement('button');
+        fBtn.type = 'button';
+        fBtn.textContent = opt.label;
+        fBtn.title = `${opt.label} Preferred Foot`;
+        fBtn.addEventListener('click', () => {
+          mannequin.setPreferredFoot(opt.value);
+          sync();
+        });
+        footGroup.appendChild(fBtn);
+        buttons[opt.value] = fBtn;
+      });
+
+      footRow.appendChild(footLabel);
+      footRow.appendChild(footGroup);
+      section.appendChild(footRow);
+
+      return { section, buttons, sync };
+    }
+
+    function buildPoseSelectionSection(mannequin, { poseKeys = Object.keys(Config.poses), getRequestOptions = null } = {}) {
+      const section = createControlSection('Pose');
+      const poseGroup = document.createElement('div');
+      poseGroup.className = 'flex flex-wrap gap-1';
+
+      const buttons = {};
+      poseKeys.forEach((poseKey) => {
+        const poseCfg = Config.poses[poseKey];
+        if (!poseCfg) return;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = poseCfg.label;
+        btn.title = poseCfg.title;
+        btn.className = 'min-w-[26px] px-1.5 py-0.5 text-[10px] font-semibold rounded transition cursor-pointer';
+        btn.addEventListener('click', () => {
+          const options = typeof getRequestOptions === 'function' ? getRequestOptions(poseKey) : undefined;
+          mannequin.poseController.requestPose(poseKey, options);
+        });
+        poseGroup.appendChild(btn);
+        buttons[poseKey] = btn;
+      });
+
+      section.appendChild(poseGroup);
+      return { section, buttons };
+    }
+
+    function updatePoseButtonStyles(poseButtons, mannequin, stateSummary) {
+      if (!poseButtons || !mannequin) return;
+
+      const baseClasses = 'min-w-[26px] px-1.5 py-0.5 text-[10px] font-semibold rounded transition';
+      const isTransitioning = stateSummary.status === 'transitioning';
+
+      for (const [poseName, btn] of Object.entries(poseButtons)) {
+        if (!isTransitioning) {
+          if (poseName === stateSummary.activePose) {
+            btn.disabled = false;
+            btn.className = `${baseClasses} bg-emerald-600 text-white shadow-xs cursor-pointer`;
+          } else if (mannequin.poseController.canTransitionTo(poseName)) {
+            btn.disabled = false;
+            btn.className = `${baseClasses} bg-slate-200/80 hover:bg-slate-300/80 text-slate-600 cursor-pointer`;
+          } else if (mannequin.poseController.canJumpInPlayground(poseName)) {
+            btn.disabled = false;
+            btn.className = `${baseClasses} bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200/70 cursor-pointer`;
+          } else {
+            btn.disabled = true;
+            btn.className = `${baseClasses} bg-slate-200/50 text-slate-400 opacity-45 cursor-not-allowed`;
+          }
+        } else {
+          btn.disabled = true;
+          if (poseName === stateSummary.fromPose) {
+            btn.className = `${baseClasses} bg-rose-600 text-white cursor-not-allowed`;
+          } else if (poseName === stateSummary.toPose) {
+            btn.className = `${baseClasses} bg-amber-400 text-slate-900 cursor-not-allowed`;
+          } else {
+            btn.className = `${baseClasses} bg-slate-200/70 text-slate-400 opacity-50 cursor-not-allowed`;
+          }
+        }
+      }
+    }
+
+    // === tabs/aesthetics-tab.js ===
+    /**
+     * Aesthetics tab: mannequin physical proportions, head features, appearance colors,
+     * sport characteristics, parametric kit controls, and quick pose triggers.
+     */
+    class AestheticsTab {
+      constructor({ mannequin }) {
+        this.id = 'aesthetics';
+        this.label = 'Aesthetics';
+        this.mannequin = mannequin;
+
+        this.rootEl = null;
+        this.dimensionsControl = null;
+        this.headFeatureButtons = null;
+        this.appearanceControls = null;
+        this.sportControl = null;
+        this.kitControls = null;
+        this.poseControl = null;
+      }
+
+      mount(container) {
+        if (!this.rootEl) {
+          this.rootEl = document.createElement('div');
+          this.rootEl.className = 'space-y-2.5';
+          this.#buildControls(this.rootEl);
+        }
+
+        container.appendChild(this.rootEl);
+        this.syncAll();
+      }
+
+      unmount() {
+        if (this.rootEl && this.rootEl.parentNode) {
+          this.rootEl.parentNode.removeChild(this.rootEl);
+        }
+      }
+
+      syncAll() {
+        if (!this.mannequin) return;
+        this.dimensionsControl?.sync();
+        this.#updateHeadFeatureStyles();
+        this.#updateAppearanceStyles();
+        this.sportControl?.sync();
+        this.#updateKitStyles();
+        this.onPoseStateChange(this.mannequin.poseController.getStateSummary());
+      }
+
+      onPoseStateChange(stateSummary) {
+        if (!this.poseControl || !this.mannequin) return;
+        updatePoseButtonStyles(this.poseControl.buttons, this.mannequin, stateSummary);
+      }
+
+      #buildControls(container) {
+        const mannequin = this.mannequin;
+        if (!mannequin) return;
+
+        // 1. Physical characteristics (dimensions + head features + skin/hair colors)
+        const physicalSection = createControlSection('Physical Characteristics');
+        this.dimensionsControl = buildBodyDimensionsBlock(mannequin);
+        physicalSection.appendChild(this.dimensionsControl.element);
+
+        const headFeatureDivider = document.createElement('div');
+        headFeatureDivider.className = 'pt-2 border-t border-slate-200/70 space-y-2';
+
+        const headFeaturesConfig = [
+          {
+            key: 'hair',
+            label: 'Hair',
+            options: [
+              { value: 'none',  label: 'None' },
+              { value: 'short', label: 'Short' },
+              { value: 'long',  label: 'Long' }
+            ]
+          },
+          {
+            key: 'beard',
+            label: 'Beard',
+            options: [
+              { value: 'none',     label: 'None' },
+              { value: 'mustache', label: 'Mustache' },
+              { value: 'short',    label: 'Short' },
+              { value: 'long',     label: 'Long' }
+            ]
+          },
+          {
+            key: 'nose',
+            label: 'Nose',
+            options: [
+              { value: 'small',  label: 'S' },
+              { value: 'medium', label: 'M' },
+              { value: 'large',  label: 'L' }
+            ]
+          }
+        ];
+
+        const headBtnMap = {};
+        headFeaturesConfig.forEach((feature) => {
+          const row = document.createElement('div');
+          row.className = 'flex items-center justify-between gap-2';
+
+          const fLabel = document.createElement('span');
+          fLabel.className = 'text-xs text-slate-600';
+          fLabel.textContent = feature.label;
+
+          const optGroup = document.createElement('div');
+          optGroup.className = 'flex gap-1';
+
+          headBtnMap[feature.key] = {};
+          feature.options.forEach((opt) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.textContent = opt.label;
+            btn.title = `${feature.label}: ${opt.label}`;
+            btn.addEventListener('click', () => {
+              mannequin.setHeadFeature(feature.key, opt.value);
+              this.#updateHeadFeatureStyles();
+            });
+            optGroup.appendChild(btn);
+            headBtnMap[feature.key][opt.value] = btn;
+          });
+
+          row.appendChild(fLabel);
+          row.appendChild(optGroup);
+          headFeatureDivider.appendChild(row);
+        });
+        this.headFeatureButtons = headBtnMap;
+
+        const skinColorSlot = buildSwatchRow('Skin', 'Skin Color', Config.skinPalette, (hex) => {
+          mannequin.setSkinColor(hex);
+          this.#updateAppearanceStyles();
+        });
+        const hairColorSlot = buildSwatchRow('Hair & Beard', 'Hair & Beard Color', Config.hairPalette, (hex) => {
+          mannequin.setHairColor(hex);
+          this.#updateAppearanceStyles();
+        });
+        headFeatureDivider.appendChild(skinColorSlot.row);
+        headFeatureDivider.appendChild(hairColorSlot.row);
+        this.appearanceControls = { skinColorSlot, hairColorSlot };
+
+        physicalSection.appendChild(headFeatureDivider);
+        container.appendChild(physicalSection);
+
+        // 2. Sport characteristics
+        this.sportControl = buildSportCharacteristicsSection(mannequin);
+        container.appendChild(this.sportControl.section);
+
+        // 3. Kit (Shirt, Shorts, and Socks)
+        const kitSection = createControlSection('Kit');
+
+        const shirtModelRow = buildModelRow('Shirt', Config.shirtModels, (modelKey) => {
+          mannequin.setShirtModel(modelKey);
+          this.#updateKitStyles();
+        });
+        kitSection.appendChild(shirtModelRow.row);
+
+        const shirtColorSlots = [];
+        for (let slotIndex = 0; slotIndex < 3; slotIndex++) {
+          const slot = buildSwatchRow(`Color ${slotIndex + 1}`, `Shirt Color ${slotIndex + 1}`, Config.kitPalette, (hex) => {
+            mannequin.setShirtColor(slotIndex, hex);
+            this.#updateKitStyles();
+          });
+          kitSection.appendChild(slot.row);
+          shirtColorSlots.push(slot);
+        }
+
+        const shortsBlock = document.createElement('div');
+        shortsBlock.className = 'pt-2 border-t border-slate-200/70 space-y-2';
+        const shortsModelRow = buildModelRow('Shorts', Config.shortsModels, (modelKey) => {
+          mannequin.setShortsModel(modelKey);
+          this.#updateKitStyles();
+        });
+        const shortsColorSlot = buildSwatchRow('Color', 'Shorts Color', Config.kitPalette, (hex) => {
+          mannequin.setShortsColor(hex);
+          this.#updateKitStyles();
+        });
+        shortsBlock.appendChild(shortsModelRow.row);
+        shortsBlock.appendChild(shortsColorSlot.row);
+        kitSection.appendChild(shortsBlock);
+
+        const socksBlock = document.createElement('div');
+        socksBlock.className = 'pt-2 border-t border-slate-200/70 space-y-2';
+        const socksModelRow = buildModelRow('Socks', Config.socksModels, (modelKey) => {
+          mannequin.setSocksModel(modelKey);
+          this.#updateKitStyles();
+        });
+        const socksColorSlot = buildSwatchRow('Color', 'Socks Color', Config.kitPalette, (hex) => {
+          mannequin.setSocksColor(hex);
+          this.#updateKitStyles();
+        });
+        socksBlock.appendChild(socksModelRow.row);
+        socksBlock.appendChild(socksColorSlot.row);
+        kitSection.appendChild(socksBlock);
+
+        this.kitControls = {
+          shirtModelButtons: shirtModelRow.buttons,
+          shirtColorSlots,
+          shortsModelButtons: shortsModelRow.buttons,
+          shortsColorSlot,
+          socksModelButtons: socksModelRow.buttons,
+          socksColorSlot
+        };
+        container.appendChild(kitSection);
+
+        // 4. Base pose selection (no ball poses in Aesthetics)
+        this.poseControl = buildPoseSelectionSection(mannequin, {
+          poseKeys: ['standing', 'walking', 'running', 'fallingBackward', 'groundBack']
+        });
+        container.appendChild(this.poseControl.section);
+      }
+
+      #updateHeadFeatureStyles() {
+        if (!this.headFeatureButtons) return;
+        for (const [featureKey, optionButtons] of Object.entries(this.headFeatureButtons)) {
+          const selectedValue = this.mannequin.headFeatures[featureKey];
+          const sizeClass = featureKey === 'nose' ? 'w-6 py-0.5' : 'px-1.5 py-0.5';
+          for (const [val, btn] of Object.entries(optionButtons)) {
+            styleToggleButton(btn, val === selectedValue, sizeClass);
+          }
+        }
+      }
+
+      #updateAppearanceStyles() {
+        if (!this.appearanceControls) return;
+        styleColorSlot(this.appearanceControls.skinColorSlot, this.mannequin.appearance.skinColor, true);
+        styleColorSlot(this.appearanceControls.hairColorSlot, this.mannequin.appearance.hairColor, true);
+      }
+
+      #updateKitStyles() {
+        if (!this.kitControls) return;
+        const { shirt, shorts, socks } = this.mannequin.kit;
+        const shirtModelCfg = Config.shirtModels[shirt.model] || Config.shirtModels.solid;
+
+        for (const [modelKey, btn] of Object.entries(this.kitControls.shirtModelButtons)) {
+          styleToggleButton(btn, modelKey === shirt.model, 'px-1.5 py-0.5');
+        }
+        this.kitControls.shirtColorSlots.forEach((slot, idx) => {
+          styleColorSlot(slot, shirt.colors[idx], idx < shirtModelCfg.colorCount);
+        });
+
+        for (const [modelKey, btn] of Object.entries(this.kitControls.shortsModelButtons)) {
+          styleToggleButton(btn, modelKey === shorts.model, 'px-2 py-0.5');
+        }
+        styleColorSlot(this.kitControls.shortsColorSlot, shorts.color, true);
+
+        for (const [modelKey, btn] of Object.entries(this.kitControls.socksModelButtons)) {
+          styleToggleButton(btn, modelKey === socks.model, 'px-2 py-0.5');
+        }
+        styleColorSlot(this.kitControls.socksColorSlot, socks.color, true);
+      }
+    }
+
+    // === tabs/poses-tab.js ===
+    /**
+     * Poses tab: body proportions, sport characteristics, pose/transition controls,
+     * and incoming ball trajectory settings (automatically choosing low/high traps).
+     */
+    class PosesTab {
+      constructor({ mannequin }) {
+        this.id = 'poses';
+        this.label = 'Poses';
+        this.mannequin = mannequin;
+
+        const defaults = Config.transitions['standing->standingBall']?.defaults || {};
+        this.ballSpeed = defaults.speed || 'M';
+        this.ballHeight = defaults.height || 'LM';
+        this.ballAngle = defaults.angle || 'center';
+
+        this.rootEl = null;
+        this.dimensionsControl = null;
+        this.sportControl = null;
+        this.poseControl = null;
+        this.trajectoryButtons = null;
+      }
+
+      mount(container) {
+        if (!this.rootEl) {
+          this.rootEl = document.createElement('div');
+          this.rootEl.className = 'space-y-2.5';
+          this.#buildControls(this.rootEl);
+        }
+
+        container.appendChild(this.rootEl);
+        this.syncAll();
+      }
+
+      unmount() {
+        if (this.rootEl && this.rootEl.parentNode) {
+          this.rootEl.parentNode.removeChild(this.rootEl);
+        }
+      }
+
+      syncAll() {
+        if (!this.mannequin) return;
+        this.dimensionsControl?.sync();
+        this.sportControl?.sync();
+        this.#updateTrajectoryStyles();
+        this.onPoseStateChange(this.mannequin.poseController.getStateSummary());
+      }
+
+      onPoseStateChange(stateSummary) {
+        if (!this.poseControl || !this.mannequin) return;
+        updatePoseButtonStyles(this.poseControl.buttons, this.mannequin, stateSummary);
+      }
+
+      #buildOptionRow(labelText, options, onSelect) {
+        const row = document.createElement('div');
+        row.className = 'flex items-center justify-between gap-2';
+
+        const label = document.createElement('span');
+        label.className = 'text-xs text-slate-600';
+        label.textContent = labelText;
+
+        const group = document.createElement('div');
+        group.className = 'flex gap-1';
+
+        const buttons = {};
+        options.forEach((opt) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = opt.label;
+          btn.title = opt.title || `${labelText}: ${opt.label}`;
+          btn.addEventListener('click', () => onSelect(opt.value));
+          group.appendChild(btn);
+          buttons[opt.value] = btn;
+        });
+
+        row.appendChild(label);
+        row.appendChild(group);
+        return { row, buttons };
+      }
+
+      #buildControls(container) {
+        if (!this.mannequin) return;
+
+        // 1. Physical characteristics (body dimensions only)
+        const physicalSection = createControlSection('Physical Characteristics');
+        this.dimensionsControl = buildBodyDimensionsBlock(this.mannequin);
+        physicalSection.appendChild(this.dimensionsControl.element);
+        container.appendChild(physicalSection);
+
+        // 2. Sport characteristics
+        this.sportControl = buildSportCharacteristicsSection(this.mannequin);
+        container.appendChild(this.sportControl.section);
+
+        // 3. Pose selection (trap transitions automatically resolve low/high from ball height)
+        this.poseControl = buildPoseSelectionSection(this.mannequin, {
+          getRequestOptions: (poseKey) => {
+            if (poseKey === 'standingBall' || poseKey === 'walkingBall' || poseKey === 'runningBall') {
+              return {
+                speed: this.ballSpeed,
+                height: this.ballHeight,
+                angle: this.ballAngle
+              };
+            }
+            return {};
+          }
+        });
+        container.appendChild(this.poseControl.section);
+
+        // 4. Ball Trajectory (speed, height L/LM/HM/H, angle)
+        const trajectorySection = createControlSection('Ball Trajectory');
+
+        const speedRow = this.#buildOptionRow(
+          'Speed',
+          [
+            { value: 'L', label: 'L', title: 'Low Speed' },
+            { value: 'M', label: 'M', title: 'Medium Speed' },
+            { value: 'H', label: 'H', title: 'High Speed' }
+          ],
+          (val) => {
+            this.ballSpeed = val;
+            this.#updateTrajectoryStyles();
+          }
+        );
+
+        const heightRow = this.#buildOptionRow(
+          'Height',
+          [
+            { value: 'L',  label: 'L',  title: 'Low (ground pass — foot trap)' },
+            { value: 'LM', label: 'LM', title: 'Low-Mid (below pelvis — foot trap)' },
+            { value: 'HM', label: 'HM', title: 'High-Mid (above pelvis — chest trap)' },
+            { value: 'H',  label: 'H',  title: 'High (lofted pass — chest trap)' }
+          ],
+          (val) => {
+            this.ballHeight = val;
+            this.#updateTrajectoryStyles();
+          }
+        );
+
+        const angleRow = this.#buildOptionRow(
+          'Angle',
+          [
+            { value: 'left',   label: 'Left',   title: '45° to player left' },
+            { value: 'center', label: 'Center', title: 'Frontal (0°)' },
+            { value: 'right',  label: 'Right',  title: '45° to player right' }
+          ],
+          (val) => {
+            this.ballAngle = val;
+            this.#updateTrajectoryStyles();
+          }
+        );
+
+        this.trajectoryButtons = {
+          speed: speedRow.buttons,
+          height: heightRow.buttons,
+          angle: angleRow.buttons
+        };
+
+        trajectorySection.appendChild(speedRow.row);
+        trajectorySection.appendChild(heightRow.row);
+        trajectorySection.appendChild(angleRow.row);
+        container.appendChild(trajectorySection);
+      }
+
+      #updateTrajectoryStyles() {
+        if (!this.trajectoryButtons) return;
+
+        for (const [val, btn] of Object.entries(this.trajectoryButtons.speed)) {
+          styleToggleButton(btn, val === this.ballSpeed, 'w-6 py-0.5');
+        }
+        for (const [val, btn] of Object.entries(this.trajectoryButtons.height)) {
+          styleToggleButton(btn, val === this.ballHeight, 'px-1.5 py-0.5');
+        }
+        for (const [val, btn] of Object.entries(this.trajectoryButtons.angle)) {
+          styleToggleButton(btn, val === this.ballAngle, 'px-1.5 py-0.5');
+        }
+      }
+    }
+
+    // === app.js ===
+    /**
+     * Application orchestrator for simulation loop, shared controls, and workspace tabs.
+     */
+    class SimulationApp {
+      constructor() {
+        this.physicsWorld = new PhysicsWorld();
+        const viewport = document.getElementById('viewport-container') || document.body;
+        this.sceneRenderer = new SceneRenderer(viewport);
+
+        this.tabs = [];
+        this.tabButtons = new Map();
+        this.activeTab = null;
+
+        this.mannequins = Config.mannequins.map((spawnCfg) => {
+          return new Mannequin(
+            this.sceneRenderer.scene,
+            this.physicsWorld,
+            spawnCfg,
+            (stateSummary) => this.#notifyPoseStateChange(stateSummary)
+          );
+        });
+
+        this.ball = new Ball(this.sceneRenderer.scene, this.physicsWorld);
+        this.ball.setOwner(this.mannequins[0]);
+
+        this.isPaused = false;
+        this.timeScale = 1.0;
+        this.lastFrameTime = performance.now();
+
+        this.#registerTabs();
+        this.#buildTabBar();
+        this.#bindSharedUI();
+
+        if (this.tabs.length > 0) {
+          this.activateTab(this.tabs[0].id);
+        }
+      }
+
+      #registerTabs() {
+        const context = {
+          mannequin: this.mannequins[0],
+          ball: this.ball,
+          sceneRenderer: this.sceneRenderer,
+          physicsWorld: this.physicsWorld
+        };
+
+        this.tabs = [
+          new AestheticsTab(context),
+          new PosesTab(context)
+        ];
+      }
+
+      #buildTabBar() {
+        const tabBar = document.getElementById('tab-bar');
+        if (!tabBar) return;
+        tabBar.innerHTML = '';
+
+        this.tabs.forEach((tab) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = tab.label;
+          btn.addEventListener('click', () => this.activateTab(tab.id));
+          tabBar.appendChild(btn);
+          this.tabButtons.set(tab.id, btn);
+        });
+      }
+
+      activateTab(tabId) {
+        const nextTab = this.tabs.find((t) => t.id === tabId);
+        if (!nextTab || nextTab === this.activeTab) return;
+
+        const panelContainer = document.getElementById('tab-panel-container');
+        if (!panelContainer) return;
+
+        if (this.activeTab) {
+          this.activeTab.onDeactivate?.();
+          this.activeTab.unmount();
+        }
+
+        this.activeTab = nextTab;
+        this.activeTab.mount(panelContainer);
+        this.activeTab.onActivate?.();
+        this.#updateTabBarStyles();
+      }
+
+      #updateTabBarStyles() {
+        for (const [tabId, btn] of this.tabButtons.entries()) {
+          const isActive = this.activeTab && this.activeTab.id === tabId;
+          btn.className = isActive
+            ? 'px-3 py-1 text-xs font-semibold rounded-md bg-slate-900 text-white transition cursor-pointer'
+            : 'px-3 py-1 text-xs font-medium rounded-md text-slate-600 hover:bg-slate-100 transition cursor-pointer';
+        }
+      }
+
+      #notifyPoseStateChange(stateSummary) {
+        this.activeTab?.onPoseStateChange?.(stateSummary);
+      }
+
+      #bindSharedUI() {
+        const toggleBtn = document.getElementById('btn-toggle');
+        const statusBadge = document.getElementById('status-badge');
+        const cameraBtn = document.getElementById('btn-camera');
+        const resetBtn = document.getElementById('btn-reset');
+        const speedBtns = document.querySelectorAll('.speed-btn');
+
+        toggleBtn.addEventListener('click', () => {
+          this.isPaused = !this.isPaused;
+          toggleBtn.textContent = this.isPaused ? 'Resume' : 'Pause';
+          statusBadge.textContent = this.isPaused ? 'Paused' : 'Active';
+          statusBadge.className = this.isPaused
+            ? 'text-[11px] font-medium px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 shrink-0'
+            : 'text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 shrink-0';
+        });
+
+        speedBtns.forEach((btn) => {
+          btn.addEventListener('click', () => {
+            this.timeScale = parseFloat(btn.dataset.speed);
+            speedBtns.forEach((b) => {
+              b.className = 'speed-btn px-2 py-1 text-xs rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer';
+            });
+            btn.className = 'speed-btn px-2 py-1 text-xs rounded-md bg-slate-900 text-white transition cursor-pointer';
+          });
+        });
+
+        cameraBtn.addEventListener('click', () => {
+          this.sceneRenderer.followTarget = !this.sceneRenderer.followTarget;
+          if (!this.sceneRenderer.followTarget) {
+            this.sceneRenderer.resetCameraView();
+            cameraBtn.textContent = '45° Field View';
+            cameraBtn.className = 'px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer';
+          } else {
+            cameraBtn.textContent = 'Follow P1';
+            cameraBtn.className = 'px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-900 text-white transition cursor-pointer';
+          }
+        });
+
+        resetBtn.addEventListener('click', () => {
+          this.mannequins.forEach((m) => m.reset());
+          this.ball.reset();
+          if (!this.sceneRenderer.followTarget) {
+            this.sceneRenderer.resetCameraView();
+          }
+          this.activeTab?.syncAll?.();
+        });
+      }
+
+      start() {
+        const animate = (now) => {
+          requestAnimationFrame(animate);
+
+          const rawDt = Math.min((now - this.lastFrameTime) / 1000, 0.05);
+          this.lastFrameTime = now;
+
+          if (!this.isPaused) {
+            const dt = rawDt * this.timeScale;
+            for (const mannequin of this.mannequins) {
+              mannequin.update(dt);
+            }
+            this.ball.update(dt);
+            this.physicsWorld.step(dt);
+            this.activeTab?.onUpdate?.(dt);
+          }
+
+          this.sceneRenderer.render(this.mannequins[0]?.rootPosition);
+        };
+
+        requestAnimationFrame(animate);
+      }
+    }
+
+    window.addEventListener('load', () => {
+      const app = new SimulationApp();
+      app.start();
+    });
+  </script>
+</body>
+</html>

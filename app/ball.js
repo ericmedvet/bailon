@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { TWO_PI, lerp, smoothstep } from './math.js';
-import { Config } from './config.js';
+import { Config, REFERENCE_LEG_LENGTH } from './config.js';
 
 /**
  * Generates a procedural classic soccer ball texture (pentagon panels & seams).
@@ -150,6 +150,99 @@ export class Ball {
   }
 
   /**
+   * Evaluates the prescribed ball trajectory for the S -> Sb trap transition ('low' or 'high').
+   */
+  #evaluateTrapTransitionBallLocalPos(tr, targetLocal) {
+    const rawT = tr.duration > 0 ? Math.min(1, tr.elapsed / tr.duration) : 1;
+    const variant = tr.variant || 'low';
+    const d = this.owner.dimensions;
+    const legScale = d.hipHeight / REFERENCE_LEG_LENGTH;
+    const footAnchorLocal = this.owner.getPreferredFootLocalAnchor();
+    const distance = tr.transitionConfig?.approachDistance ?? 5.0;
+    const angleRad = tr.angleRad ?? 0;
+    const heightCfg = tr.heightConfig || {};
+
+    const arrivalX = distance * Math.sin(angleRad);
+    const arrivalZ = distance * Math.cos(angleRad);
+
+    if (variant === 'high') {
+      const contactT = tr.contactT ?? 0.46;
+      const defaultArrivalY = typeof heightCfg.heightMult === 'number'
+        ? d.totalHeight * heightCfg.heightMult
+        : d.hipHeight * (heightCfg.hipMult ?? 1.12);
+      const arcHeight = heightCfg.arc ?? 0.55;
+
+      const arrival = tr.arrivalLocalPos
+        ? new THREE.Vector3(tr.arrivalLocalPos.x, tr.arrivalLocalPos.y, tr.arrivalLocalPos.z)
+        : new THREE.Vector3(arrivalX, Math.max(this.radius, defaultArrivalY), arrivalZ);
+      const chestContact = new THREE.Vector3(
+        0,
+        d.hipHeight + d.pelvisHeight * 0.65 + d.chestHeight * 0.68,
+        d.torsoDepth * 0.5 + this.radius + 0.05
+      );
+      const isRunningTarget = tr.toPose === 'runningBall';
+      const dropForward = isRunningTarget ? 0.48 : 0.24;
+      const dropPoint = new THREE.Vector3(
+        footAnchorLocal.x * 0.85,
+        this.radius,
+        footAnchorLocal.z + this.radius + dropForward * legScale
+      );
+
+      if (rawT <= contactT) {
+        const u = rawT / Math.max(0.001, contactT);
+        const pos = arrival.clone().lerp(chestContact, u);
+        pos.y += arcHeight * Math.sin(u * Math.PI);
+        return pos;
+      }
+
+      const afterContact = Math.max(0.001, 1 - contactT);
+      const dropEndT = contactT + afterContact * 0.70;
+      if (rawT <= dropEndT) {
+        const v = (rawT - contactT) / (dropEndT - contactT);
+        const horizT = 1 - Math.pow(1 - v, 1.45);
+        return new THREE.Vector3(
+          lerp(chestContact.x, dropPoint.x, smoothstep(v)),
+          lerp(chestContact.y, dropPoint.y, v * v) + 0.18 * Math.sin(v * Math.PI),
+          lerp(chestContact.z, dropPoint.z, horizT)
+        );
+      }
+
+      const w = (rawT - dropEndT) / Math.max(0.001, 1 - dropEndT);
+      const pos = dropPoint.clone().lerp(targetLocal, smoothstep(w));
+      pos.y = this.radius + 0.07 * Math.sin(w * Math.PI);
+      return pos;
+    }
+
+    // Low trap (below pelvis): incoming pass -> raised preferred foot -> smooth settle to Sb
+    const contactT = tr.contactT ?? 0.50;
+    const defaultArrivalY = Math.max(this.radius, d.hipHeight * (heightCfg.hipMult ?? 0.38));
+    const arcHeight = heightCfg.arc ?? 0.18;
+    const contactLift = heightCfg.contactLift ?? 0.22;
+
+    const arrival = tr.arrivalLocalPos
+      ? new THREE.Vector3(tr.arrivalLocalPos.x, tr.arrivalLocalPos.y, tr.arrivalLocalPos.z)
+      : new THREE.Vector3(arrivalX, defaultArrivalY, arrivalZ);
+    const footContact = new THREE.Vector3(
+      footAnchorLocal.x,
+      this.radius + contactLift * legScale,
+      footAnchorLocal.z + this.radius + 0.32 * legScale
+    );
+
+    if (rawT <= contactT) {
+      const u = rawT / Math.max(0.001, contactT);
+      const pos = arrival.clone().lerp(footContact, u);
+      pos.y += arcHeight * Math.sin(u * Math.PI);
+      return pos;
+    }
+
+    const v = (rawT - contactT) / Math.max(0.001, 1 - contactT);
+    const groundT = Math.min(1, v / 0.62);
+    const pos = footContact.clone().lerp(targetLocal, smoothstep(v));
+    pos.y = lerp(footContact.y, targetLocal.y, smoothstep(groundT));
+    return pos;
+  }
+
+  /**
    * Evaluates the current local ball position, smoothly interpolating from source
    * to destination pose whenever transitioning between poses with the ball.
    */
@@ -160,7 +253,12 @@ export class Ball {
 
     const tr = poseController.transition;
     const fromLocal = this.#evaluatePoseBallLocalPos(tr.fromPose, tr.fromPhase);
-    const toLocal = this.#evaluatePoseBallLocalPos(tr.toPose, tr.toPhase);
+    const toPhase = tr.customCurve === 'trapInMotion' ? tr.livePhase : tr.toPhase;
+    const toLocal = this.#evaluatePoseBallLocalPos(tr.toPose, toPhase);
+
+    if ((tr.customCurve === 'trapToStandingBall' || tr.customCurve === 'trapInMotion') && toLocal) {
+      return this.#evaluateTrapTransitionBallLocalPos(tr, toLocal);
+    }
 
     if (fromLocal && toLocal) {
       const alpha = smoothstep(tr.duration > 0 ? Math.min(1, tr.elapsed / tr.duration) : 1);

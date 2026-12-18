@@ -1,0 +1,243 @@
+import { Config } from './config.js';
+
+export function createControlSection(title) {
+  const section = document.createElement('section');
+  section.className = 'p-2.5 rounded-lg bg-slate-50/90 border border-slate-200/70 space-y-2';
+
+  const heading = document.createElement('h2');
+  heading.className = 'text-[10px] font-semibold uppercase tracking-wider text-slate-500';
+  heading.textContent = title;
+
+  section.appendChild(heading);
+  return section;
+}
+
+export function styleToggleButton(btn, isActive, sizeClass) {
+  btn.className = isActive
+    ? `${sizeClass} text-[11px] font-semibold rounded bg-slate-800 text-white transition cursor-pointer`
+    : `${sizeClass} text-[11px] font-medium rounded bg-slate-200/70 hover:bg-slate-300/70 text-slate-600 transition cursor-pointer`;
+}
+
+export function buildSwatchRow(labelText, titlePrefix, palette, onSelect) {
+  const colorRow = document.createElement('div');
+  colorRow.className = 'flex items-center justify-between gap-2';
+
+  const colorLabel = document.createElement('span');
+  colorLabel.className = 'text-xs text-slate-600';
+  colorLabel.textContent = labelText;
+
+  const swatchGroup = document.createElement('div');
+  swatchGroup.className = 'flex gap-1';
+
+  const swatches = [];
+  palette.forEach((swatch) => {
+    const sBtn = document.createElement('button');
+    sBtn.type = 'button';
+    sBtn.title = `${titlePrefix}: ${swatch.label}`;
+    sBtn.style.backgroundColor = `#${swatch.hex.toString(16).padStart(6, '0')}`;
+    sBtn.addEventListener('click', () => onSelect(swatch.hex));
+    swatchGroup.appendChild(sBtn);
+    swatches.push({ hex: swatch.hex, btn: sBtn });
+  });
+
+  colorRow.appendChild(colorLabel);
+  colorRow.appendChild(swatchGroup);
+  return { row: colorRow, label: colorLabel, group: swatchGroup, swatches };
+}
+
+export function styleColorSlot(slot, selectedHex, enabled) {
+  slot.label.className = enabled ? 'text-xs text-slate-600' : 'text-xs text-slate-300';
+  slot.group.className = enabled ? 'flex gap-1' : 'flex gap-1 opacity-30';
+
+  slot.swatches.forEach(({ hex, btn }) => {
+    btn.disabled = !enabled;
+    const isSelected = enabled && hex === selectedHex;
+    const ringClass = isSelected ? 'ring-2 ring-slate-900 ring-offset-1' : 'border border-slate-300/80';
+    const cursorClass = enabled ? 'cursor-pointer hover:scale-110' : 'cursor-not-allowed';
+    btn.className = `w-4 h-4 rounded-full transition ${ringClass} ${cursorClass}`;
+  });
+}
+
+export function buildModelRow(labelText, modelsMap, onSelect) {
+  const modelRow = document.createElement('div');
+  modelRow.className = 'flex items-center justify-between gap-2';
+
+  const modelLabel = document.createElement('span');
+  modelLabel.className = 'text-xs text-slate-600';
+  modelLabel.textContent = labelText;
+
+  const modelGroup = document.createElement('div');
+  modelGroup.className = 'flex gap-1';
+
+  const buttons = {};
+  for (const [modelKey, modelCfg] of Object.entries(modelsMap)) {
+    const mBtn = document.createElement('button');
+    mBtn.type = 'button';
+    mBtn.textContent = modelCfg.label;
+    mBtn.title = `${labelText}: ${modelCfg.label}`;
+    mBtn.addEventListener('click', () => onSelect(modelKey));
+    modelGroup.appendChild(mBtn);
+    buttons[modelKey] = mBtn;
+  }
+
+  modelRow.appendChild(modelLabel);
+  modelRow.appendChild(modelGroup);
+  return { row: modelRow, buttons };
+}
+
+export function buildBodyDimensionsBlock(mannequin) {
+  const wrapper = document.createElement('div');
+  wrapper.className = 'space-y-2';
+
+  const physiqueDims = [
+    { key: 'totalHeight',   label: 'Height' },
+    { key: 'hipRatio',      label: 'Hip / Height Ratio' },
+    { key: 'shoulderWidth', label: 'Shoulder Width' },
+    { key: 'pelvisWidth',   label: 'Pelvis Width' }
+  ];
+  const sizeChoices = ['S', 'M', 'L'];
+  const buttons = {};
+
+  const sync = () => {
+    for (const [dimKey, sizeButtons] of Object.entries(buttons)) {
+      const selectedSize = mannequin.physique[dimKey];
+      for (const [sz, btn] of Object.entries(sizeButtons)) {
+        styleToggleButton(btn, sz === selectedSize, 'w-6 py-0.5');
+      }
+    }
+  };
+
+  physiqueDims.forEach((dim) => {
+    const row = document.createElement('div');
+    row.className = 'flex items-center justify-between gap-2';
+
+    const dimLabel = document.createElement('span');
+    dimLabel.className = 'text-xs text-slate-600';
+    dimLabel.textContent = dim.label;
+
+    const sizeGroup = document.createElement('div');
+    sizeGroup.className = 'flex gap-1';
+
+    buttons[dim.key] = {};
+    sizeChoices.forEach((sz) => {
+      const sBtn = document.createElement('button');
+      sBtn.type = 'button';
+      sBtn.textContent = sz;
+      sBtn.title = `${dim.label}: ${sz}`;
+      sBtn.addEventListener('click', () => {
+        mannequin.setPhysiqueParameter(dim.key, sz);
+        sync();
+      });
+      sizeGroup.appendChild(sBtn);
+      buttons[dim.key][sz] = sBtn;
+    });
+
+    row.appendChild(dimLabel);
+    row.appendChild(sizeGroup);
+    wrapper.appendChild(row);
+  });
+
+  return { element: wrapper, buttons, sync };
+}
+
+export function buildSportCharacteristicsSection(mannequin) {
+  const section = createControlSection('Sport Characteristics');
+  const footRow = document.createElement('div');
+  footRow.className = 'flex items-center justify-between gap-2';
+
+  const footLabel = document.createElement('span');
+  footLabel.className = 'text-xs text-slate-600';
+  footLabel.textContent = 'Preferred Foot';
+
+  const footGroup = document.createElement('div');
+  footGroup.className = 'flex gap-1';
+
+  const buttons = {};
+  const sync = () => {
+    for (const [value, btn] of Object.entries(buttons)) {
+      styleToggleButton(btn, value === mannequin.preferredFoot, 'px-2 py-0.5');
+    }
+  };
+
+  [
+    { value: 'left',  label: 'Left' },
+    { value: 'right', label: 'Right' }
+  ].forEach((opt) => {
+    const fBtn = document.createElement('button');
+    fBtn.type = 'button';
+    fBtn.textContent = opt.label;
+    fBtn.title = `${opt.label} Preferred Foot`;
+    fBtn.addEventListener('click', () => {
+      mannequin.setPreferredFoot(opt.value);
+      sync();
+    });
+    footGroup.appendChild(fBtn);
+    buttons[opt.value] = fBtn;
+  });
+
+  footRow.appendChild(footLabel);
+  footRow.appendChild(footGroup);
+  section.appendChild(footRow);
+
+  return { section, buttons, sync };
+}
+
+export function buildPoseSelectionSection(mannequin, { poseKeys = Object.keys(Config.poses), getRequestOptions = null } = {}) {
+  const section = createControlSection('Pose');
+  const poseGroup = document.createElement('div');
+  poseGroup.className = 'flex flex-wrap gap-1';
+
+  const buttons = {};
+  poseKeys.forEach((poseKey) => {
+    const poseCfg = Config.poses[poseKey];
+    if (!poseCfg) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = poseCfg.label;
+    btn.title = poseCfg.title;
+    btn.className = 'min-w-[26px] px-1.5 py-0.5 text-[10px] font-semibold rounded transition cursor-pointer';
+    btn.addEventListener('click', () => {
+      const options = typeof getRequestOptions === 'function' ? getRequestOptions(poseKey) : undefined;
+      mannequin.poseController.requestPose(poseKey, options);
+    });
+    poseGroup.appendChild(btn);
+    buttons[poseKey] = btn;
+  });
+
+  section.appendChild(poseGroup);
+  return { section, buttons };
+}
+
+export function updatePoseButtonStyles(poseButtons, mannequin, stateSummary) {
+  if (!poseButtons || !mannequin) return;
+
+  const baseClasses = 'min-w-[26px] px-1.5 py-0.5 text-[10px] font-semibold rounded transition';
+  const isTransitioning = stateSummary.status === 'transitioning';
+
+  for (const [poseName, btn] of Object.entries(poseButtons)) {
+    if (!isTransitioning) {
+      if (poseName === stateSummary.activePose) {
+        btn.disabled = false;
+        btn.className = `${baseClasses} bg-emerald-600 text-white shadow-xs cursor-pointer`;
+      } else if (mannequin.poseController.canTransitionTo(poseName)) {
+        btn.disabled = false;
+        btn.className = `${baseClasses} bg-slate-200/80 hover:bg-slate-300/80 text-slate-600 cursor-pointer`;
+      } else if (mannequin.poseController.canJumpInPlayground(poseName)) {
+        btn.disabled = false;
+        btn.className = `${baseClasses} bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200/70 cursor-pointer`;
+      } else {
+        btn.disabled = true;
+        btn.className = `${baseClasses} bg-slate-200/50 text-slate-400 opacity-45 cursor-not-allowed`;
+      }
+    } else {
+      btn.disabled = true;
+      if (poseName === stateSummary.fromPose) {
+        btn.className = `${baseClasses} bg-rose-600 text-white cursor-not-allowed`;
+      } else if (poseName === stateSummary.toPose) {
+        btn.className = `${baseClasses} bg-amber-400 text-slate-900 cursor-not-allowed`;
+      } else {
+        btn.className = `${baseClasses} bg-slate-200/70 text-slate-400 opacity-50 cursor-not-allowed`;
+      }
+    }
+  }
+}
