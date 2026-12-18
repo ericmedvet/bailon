@@ -84,6 +84,7 @@ export class Mannequin {
 
     this.physique = { ...Config.defaultPhysique };
     this.headFeatures = { ...Config.defaultHeadFeatures, ...(spawnConfig.headFeatures || {}) };
+    this.appearance = this.#createInitialAppearance();
     this.kit = this.#createInitialKit();
     this.dimensions = computeBodyDimensions(this.physique);
 
@@ -98,9 +99,9 @@ export class Mannequin {
       short: new THREE.MeshStandardMaterial({ color: this.kit.shorts.color, roughness: 0.65 }),
       shortsThigh: createShortsThighMaterial(this.kit.shorts, this.dimensions),
       socksShin: createSocksShinMaterial(this.kit.socks, this.dimensions),
-      skin: new THREE.MeshStandardMaterial({ color: Config.colors.skin, roughness: 0.55 }),
-      hair: new THREE.MeshStandardMaterial({ color: Config.colors.hair, roughness: 0.78 }),
-      beard: new THREE.MeshStandardMaterial({ color: Config.colors.beard, roughness: 0.80 }),
+      skin: new THREE.MeshStandardMaterial({ color: this.appearance.skinColor, roughness: 0.55 }),
+      hair: new THREE.MeshStandardMaterial({ color: this.appearance.hairColor, roughness: 0.78 }),
+      beard: new THREE.MeshStandardMaterial({ color: this.appearance.hairColor, roughness: 0.80 }),
       joint: new THREE.MeshStandardMaterial({ color: Config.colors.joint, roughness: 0.5 }),
       shoe: new THREE.MeshStandardMaterial({ color: Config.colors.shoe, roughness: 0.45 }),
       bridge: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.58 })
@@ -137,6 +138,16 @@ export class Mannequin {
     if (!allowed || !allowed.includes(value)) return;
     this.headFeatures[featureKey] = value;
     this.#rebuildHeadFeatures();
+  }
+
+  setSkinColor(hex) {
+    this.appearance.skinColor = hex;
+    this.#syncAppearanceVisuals();
+  }
+
+  setHairColor(hex) {
+    this.appearance.hairColor = hex;
+    this.#syncAppearanceVisuals();
   }
 
   setShirtModel(modelKey) {
@@ -178,11 +189,30 @@ export class Mannequin {
     this.heading = this.spawnConfig.heading || 0;
     this.preferredFoot = this.spawnConfig.preferredFoot || 'right';
     this.headFeatures = { ...Config.defaultHeadFeatures, ...(this.spawnConfig.headFeatures || {}) };
+    this.appearance = this.#createInitialAppearance();
     this.kit = this.#createInitialKit();
     this.#rebuildHeadFeatures();
-    this.#syncKitVisuals();
+    this.#syncAppearanceVisuals();
     this.poseController.reset(this.spawnConfig.pose || 'standing');
     this.update(0);
+  }
+
+  #createInitialAppearance() {
+    return {
+      skinColor: typeof this.spawnConfig.skinColor === 'number'
+        ? this.spawnConfig.skinColor
+        : Config.defaultAppearance.skinColor,
+      hairColor: typeof this.spawnConfig.hairColor === 'number'
+        ? this.spawnConfig.hairColor
+        : Config.defaultAppearance.hairColor
+    };
+  }
+
+  #syncAppearanceVisuals() {
+    this.materials.skin.color.setHex(this.appearance.skinColor);
+    this.materials.hair.color.setHex(this.appearance.hairColor);
+    this.materials.beard.color.setHex(this.appearance.hairColor);
+    this.#syncKitVisuals();
   }
 
   #createInitialKit() {
@@ -210,7 +240,7 @@ export class Mannequin {
   }
 
   #syncKitVisuals() {
-    syncKitMaterials(this.materials, this.kit, this.dimensions);
+    syncKitMaterials(this.materials, this.kit, this.dimensions, this.appearance.skinColor);
     this.#updateBridgeColors();
   }
 
@@ -324,7 +354,6 @@ export class Mannequin {
 
   #buildJointBridges() {
     const d = this.dimensions;
-    const skinHex = Config.colors.skin;
 
     const bridges = [
       {
@@ -351,7 +380,7 @@ export class Mannequin {
           d.headRadius * 0.36,
           d.headRadius * 0.38
         ),
-        color: skinHex
+        colorRole: 'skin'
       }
     ];
 
@@ -406,7 +435,7 @@ export class Mannequin {
           ringA: this.#makeRectRing(0, d.forearmLength * 0.5, 0, d.forearmRadius * 1.025, d.forearmRadius * 1.075),
           partB: `${side}UpperArm`,
           ringB: this.#makeRectRing(0, -d.upperArmLength * 0.5, 0, d.upperArmRadius * 0.725, d.upperArmRadius * 0.775),
-          color: skinHex
+          colorRole: 'skin'
         },
         {
           partA: `${side}Thigh`,
@@ -426,7 +455,7 @@ export class Mannequin {
           ringA: this.#makeRectRing(0, d.shinLength * 0.5, 0, d.shinRadius * 1.025, d.shinRadius * 1.10),
           partB: `${side}Thigh`,
           ringB: this.#makeRectRing(0, -d.thighLength * 0.5, 0, d.thighRadius * 0.74, d.thighRadius * 0.775),
-          color: skinHex
+          colorRole: 'skin'
         },
         {
           partA: `${side}Foot`,
@@ -466,6 +495,7 @@ export class Mannequin {
     if (bridge.colorRole === 'sleeve') return getShirtSleeveColor(this.kit.shirt);
     if (bridge.colorRole === 'shorts') return this.kit.shorts.color;
     if (bridge.colorRole === 'socks') return this.kit.socks.color;
+    if (bridge.colorRole === 'skin') return this.appearance.skinColor;
     return bridge.color;
   }
 
@@ -557,8 +587,35 @@ export class Mannequin {
       topZOffset: (topZBack + topZFront) * 0.5
     }, m.skin);
 
-    // Beard (none, short boxed trim, long hipster) with rectangular mouth cutout
-    if (beard === 'short' || beard === 'long') {
+    // Beard (none, 70s thick mustache, short boxed trim, long hipster)
+    if (beard === 'mustache') {
+      // Thick 1970s chevron mustache right under the nose (y: -0.40r to -0.16r)
+      this.#addHeadSubPrism(headMesh, {
+        y: -0.28 * r,
+        bottomW: 0.90 * r,
+        topW: 0.64 * r,
+        height: 0.24 * r,
+        bottomD: 0.36 * r,
+        topD: 0.32 * r,
+        bottomZOffset: 0.89 * r,
+        topZOffset: 0.88 * r
+      }, m.beard);
+
+      // Slight drooping outer tips framing the mouth corners (y: -0.50r to -0.24r)
+      for (const sign of [1, -1]) {
+        this.#addHeadSubPrism(headMesh, {
+          x: sign * 0.42 * r,
+          y: -0.37 * r,
+          bottomW: 0.20 * r,
+          topW: 0.24 * r,
+          height: 0.26 * r,
+          bottomD: 0.26 * r,
+          topD: 0.32 * r,
+          bottomZOffset: 0.85 * r,
+          topZOffset: 0.87 * r
+        }, m.beard);
+      }
+    } else if (beard === 'short' || beard === 'long') {
       const frontProtrusion = beard === 'long' ? 0.14 * r : 0.10 * r;
 
       // Chin / lower jaw base below the mouth (y: -1.04r to -0.60r)

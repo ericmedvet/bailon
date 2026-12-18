@@ -58,13 +58,28 @@ export const Config = {
   },
   headFeaturePresets: {
     hair:  ['none', 'short', 'long'],
-    beard: ['none', 'short', 'long'],
+    beard: ['none', 'mustache', 'short', 'long'],
     nose:  ['small', 'medium', 'large']
   },
   defaultHeadFeatures: {
     hair: 'short',
     beard: 'none',
     nose: 'medium'
+  },
+  skinPalette: [
+    { id: 'light',  label: 'Light',  hex: 0xd9a78b },
+    { id: 'medium', label: 'Medium', hex: 0xb07552 },
+    { id: 'dark',   label: 'Dark',   hex: 0x5c3824 }
+  ],
+  hairPalette: [
+    { id: 'gray',       label: 'Gray',        hex: 0x94a3b8 },
+    { id: 'blonde',     label: 'Blonde',      hex: 0xdcb957 },
+    { id: 'lightBrown', label: 'Light Brown', hex: 0x7c4f2d },
+    { id: 'darkBrown',  label: 'Dark Brown',  hex: 0x332419 }
+  ],
+  defaultAppearance: {
+    skinColor: 0xd9a78b,
+    hairColor: 0x332419
   },
   kitPalette: [
     { id: 'blue',   label: 'Blue',     hex: 0x2563eb },

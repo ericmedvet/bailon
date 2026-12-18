@@ -15,6 +15,7 @@ export class SimulationApp {
     this.poseButtonsByPlayer = new Map();
     this.physiqueButtonsByPlayer = new Map();
     this.headFeatureButtonsByPlayer = new Map();
+    this.appearanceControlsByPlayer = new Map();
     this.kitControlsByPlayer = new Map();
     this.footButtonsByPlayer = new Map();
 
@@ -41,6 +42,7 @@ export class SimulationApp {
       this.#updatePoseButtonStyles(m.spawnConfig.id, m.poseController.getStateSummary());
       this.#updatePhysiqueButtonStyles(m.spawnConfig.id, m.physique);
       this.#updateHeadFeatureButtonStyles(m.spawnConfig.id, m.headFeatures);
+      this.#updateAppearanceButtonStyles(m.spawnConfig.id, m.appearance);
       this.#updateKitButtonStyles(m.spawnConfig.id, m.kit);
       this.#updateFootButtonStyles(m.spawnConfig.id, m.preferredFoot);
     });
@@ -56,6 +58,33 @@ export class SimulationApp {
 
     section.appendChild(heading);
     return section;
+  }
+
+  #buildSwatchRow(labelText, titlePrefix, palette, onSelect) {
+    const colorRow = document.createElement('div');
+    colorRow.className = 'flex items-center justify-between gap-2';
+
+    const colorLabel = document.createElement('span');
+    colorLabel.className = 'text-xs text-slate-600';
+    colorLabel.textContent = labelText;
+
+    const swatchGroup = document.createElement('div');
+    swatchGroup.className = 'flex gap-1';
+
+    const swatches = [];
+    palette.forEach((swatch) => {
+      const sBtn = document.createElement('button');
+      sBtn.type = 'button';
+      sBtn.title = `${titlePrefix}: ${swatch.label}`;
+      sBtn.style.backgroundColor = `#${swatch.hex.toString(16).padStart(6, '0')}`;
+      sBtn.addEventListener('click', () => onSelect(swatch.hex));
+      swatchGroup.appendChild(sBtn);
+      swatches.push({ hex: swatch.hex, btn: sBtn });
+    });
+
+    colorRow.appendChild(colorLabel);
+    colorRow.appendChild(swatchGroup);
+    return { row: colorRow, label: colorLabel, group: swatchGroup, swatches };
   }
 
   #buildPlayerControlCards() {
@@ -125,9 +154,10 @@ export class SimulationApp {
         key: 'beard',
         label: 'Beard',
         options: [
-          { value: 'none',  label: 'None' },
-          { value: 'short', label: 'Short' },
-          { value: 'long',  label: 'Long' }
+          { value: 'none',     label: 'None' },
+          { value: 'mustache', label: 'Mustache' },
+          { value: 'short',    label: 'Short' },
+          { value: 'long',     label: 'Long' }
         ]
       },
       {
@@ -172,6 +202,19 @@ export class SimulationApp {
       headFeatureDivider.appendChild(row);
     });
     this.headFeatureButtonsByPlayer.set(cfg.id, headBtnMap);
+
+    const skinColorSlot = this.#buildSwatchRow('Skin', 'Skin Color', Config.skinPalette, (hex) => {
+      mannequin.setSkinColor(hex);
+      this.#updateAppearanceButtonStyles(cfg.id, mannequin.appearance);
+    });
+    const hairColorSlot = this.#buildSwatchRow('Hair & Beard', 'Hair & Beard Color', Config.hairPalette, (hex) => {
+      mannequin.setHairColor(hex);
+      this.#updateAppearanceButtonStyles(cfg.id, mannequin.appearance);
+    });
+    headFeatureDivider.appendChild(skinColorSlot.row);
+    headFeatureDivider.appendChild(hairColorSlot.row);
+    this.appearanceControlsByPlayer.set(cfg.id, { skinColorSlot, hairColorSlot });
+
     physicalSection.appendChild(headFeatureDivider);
 
     container.appendChild(physicalSection);
@@ -214,32 +257,8 @@ export class SimulationApp {
     // 3. Kit (Shirt, Shorts, and Socks)
     const kitSection = this.#createControlSection('Kit');
 
-    const buildColorRow = (labelText, titlePrefix, onSelect) => {
-      const colorRow = document.createElement('div');
-      colorRow.className = 'flex items-center justify-between gap-2';
-
-      const colorLabel = document.createElement('span');
-      colorLabel.className = 'text-xs text-slate-600';
-      colorLabel.textContent = labelText;
-
-      const swatchGroup = document.createElement('div');
-      swatchGroup.className = 'flex gap-1';
-
-      const swatches = [];
-      Config.kitPalette.forEach((swatch) => {
-        const sBtn = document.createElement('button');
-        sBtn.type = 'button';
-        sBtn.title = `${titlePrefix}: ${swatch.label}`;
-        sBtn.style.backgroundColor = `#${swatch.hex.toString(16).padStart(6, '0')}`;
-        sBtn.addEventListener('click', () => onSelect(swatch.hex));
-        swatchGroup.appendChild(sBtn);
-        swatches.push({ hex: swatch.hex, btn: sBtn });
-      });
-
-      colorRow.appendChild(colorLabel);
-      colorRow.appendChild(swatchGroup);
-      return { row: colorRow, label: colorLabel, group: swatchGroup, swatches };
-    };
+    const buildColorRow = (labelText, titlePrefix, onSelect) =>
+      this.#buildSwatchRow(labelText, titlePrefix, Config.kitPalette, onSelect);
 
     const buildModelRow = (labelText, modelsMap, onSelect) => {
       const modelRow = document.createElement('div');
@@ -390,6 +409,14 @@ export class SimulationApp {
     }
   }
 
+  #updateAppearanceButtonStyles(playerId, appearanceState) {
+    const controls = this.appearanceControlsByPlayer.get(playerId);
+    if (!controls) return;
+
+    this.#styleColorSlot(controls.skinColorSlot, appearanceState.skinColor, true);
+    this.#styleColorSlot(controls.hairColorSlot, appearanceState.hairColor, true);
+  }
+
   #styleColorSlot(slot, selectedHex, enabled) {
     slot.label.className = enabled ? 'text-xs text-slate-600' : 'text-xs text-slate-300';
     slot.group.className = enabled ? 'flex gap-1' : 'flex gap-1 opacity-30';
@@ -507,6 +534,7 @@ export class SimulationApp {
         m.reset();
         this.#updateFootButtonStyles(m.spawnConfig.id, m.preferredFoot);
         this.#updateHeadFeatureButtonStyles(m.spawnConfig.id, m.headFeatures);
+        this.#updateAppearanceButtonStyles(m.spawnConfig.id, m.appearance);
         this.#updateKitButtonStyles(m.spawnConfig.id, m.kit);
       });
       this.ball.reset();

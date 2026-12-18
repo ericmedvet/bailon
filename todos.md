@@ -1,10 +1,14 @@
 # TODO List — 3D Soccer Game Development
 
-Current state: **`v0.5.4`** (13-rigid-body parametric mannequin, `20m × 12m` pitch, poses `S`, `W`, `R`, `Sb`, `Wb`, `Rb`, `FB`, `GB`, transitions `FB->GB`, `GB->S`, `Wb<->Rb`, `Sb<->[Wb,Rb]`, strong-foot selector `L/R`, and static/elastic `in-control` ball with smooth interpolation during transitions).
+Current state: **`v0.5.7`** (modular ES codebase under `app/` + Node single-file builder `build.mjs`, two-panel playground UI, 13-rigid-body flat-faced prism mannequin with single-buffer joint bridges and parametric head features, procedural GLSL vector kits for shirt/shorts/socks, green `20m × 12m` pitch, poses `S`, `W`, `R`, `Sb`, `Wb`, `Rb`, `FB`, `GB`, transitions `FB->GB`, `GB->S`, `Wb<->Rb`, `Sb<->[Wb,Rb]`, strong-foot selector `L/R`, and static/elastic `in-control` ball).
 
 ---
 
 ## Recently Completed (v0.5.x)
+- [x] **Modular ES structure & Node build (`app/` + `build.mjs`):** split single-file app into ES modules with zero-dependency Node bundler generating `snapshots/<version>.html` and updating `snapshots/latest.html`.
+- [x] **Two-panel playground UI:** dedicated left sidebar (Physical Characteristics, Sport Characteristics, Kit, Pose) and full-height 3D viewport on the right.
+- [x] **Athletic flat-faced prism mannequin & joint bridges (`v0.5.5`–`v0.5.6`):** tapered flat-faced prisms for head and limbs, single-buffer dynamic joint bridges (12 joints, no extra rigid bodies), parametric head features (hair, beard with mouth cutout, nose `S/M/L`, eyebrows), and green pitch.
+- [x] **Procedural vector kits (`v0.5.7`):** GLSL shader-based shirt models (`Solid`, `V-Stripes`, `H-Bands` with solid primary back panel and mid-upperArm sleeves), shorts (`Short`/`Long`), and socks (`Short`/`Long`) with 8-color palette and live UI selectors.
 - [x] **Ball-pose naming convention:** lowercase trailing `b` suffix (`Sb`, `Wb`, `Rb`).
 - [x] **`Sb` pose (Standing with Ball):** ball stationary in front of the preferred foot's toe.
 - [x] **Strong-foot selector (`L`/`R`) in UI:** `Sb`, `Wb`, `Rb` parameterized relative to the preferred foot.
@@ -27,7 +31,7 @@ Current state: **`v0.5.4`** (13-rigid-body parametric mannequin, `20m × 12m` pi
 - [ ] **Local 1v1 multiplayer (2 players):** second controllable mannequin with dedicated key bindings or gamepad.
 - [ ] **CPU intelligence (`CPUAgent`):** decision-making logic for the computer-controlled opponent.
 - [ ] **Minimalist match HUD:** score, timer, and optional status/possession indicators.
-- [ ] **Procedural kits for mannequins:** dynamic texture generation for jerseys and shorts (striped patterns, bands, team colors, and back numbers via `CanvasTexture`) with no external assets.
+- [ ] **Back squad numbers & extra kit details:** render player numbers on the reserved solid primary back panel (e.g., via `CanvasTexture` decal) and add any additional kit patterns/presets.
 
 ## Low Priority (Polish, Audio & Peripherals)
 - [ ] **Game controller support (Gamepad):** **W3C Gamepad API** integration (`gamepadconnected`, loop polling, deadzone handling, and smooth analog stick remapping to `PlayerIntent`).

@@ -283,7 +283,7 @@ uniform float uSocksCoverage;`
   return material;
 }
 
-export function syncKitMaterials(materials, kit, dimensions) {
+export function syncKitMaterials(materials, kit, dimensions, skinColor = Config.colors.skin) {
   const shirtModel = getShirtModelConfig(kit.shirt.model);
   const chestUniforms = materials.shirt?.userData?.kitUniforms;
   if (chestUniforms) {
@@ -301,6 +301,7 @@ export function syncKitMaterials(materials, kit, dimensions) {
   const sleeveUniforms = materials.sleeve?.userData?.kitUniforms;
   if (sleeveUniforms) {
     sleeveUniforms.uSleeveColor.value.setHex(getShirtSleeveColor(kit.shirt));
+    sleeveUniforms.uSkinColor.value.setHex(skinColor);
   }
 
   if (materials.short) {
@@ -311,6 +312,7 @@ export function syncKitMaterials(materials, kit, dimensions) {
   const thighUniforms = materials.shortsThigh?.userData?.kitUniforms;
   if (thighUniforms) {
     thighUniforms.uShortsColor.value.setHex(kit.shorts.color);
+    thighUniforms.uSkinColor.value.setHex(skinColor);
     thighUniforms.uShortsCoverage.value = shortsModel.coverage;
     if (dimensions) {
       thighUniforms.uThighLength.value = dimensions.thighLength;
@@ -321,6 +323,7 @@ export function syncKitMaterials(materials, kit, dimensions) {
   const shinUniforms = materials.socksShin?.userData?.kitUniforms;
   if (shinUniforms) {
     shinUniforms.uSocksColor.value.setHex(kit.socks.color);
+    shinUniforms.uSkinColor.value.setHex(skinColor);
     shinUniforms.uSocksCoverage.value = socksModel.coverage;
     if (dimensions) {
       shinUniforms.uShinLength.value = dimensions.shinLength;
