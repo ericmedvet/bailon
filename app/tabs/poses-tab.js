@@ -100,18 +100,13 @@ export class PosesTab {
     this.sportControl = buildSportCharacteristicsSection(this.mannequin);
     container.appendChild(this.sportControl.section);
 
-    // 3. Pose selection (trap transitions automatically resolve low/high from ball height)
+    // 3. Pose selection (trap & release transitions read Ball Trajectory automatically)
     this.poseControl = buildPoseSelectionSection(this.mannequin, {
-      getRequestOptions: (poseKey) => {
-        if (poseKey === 'standingBall' || poseKey === 'walkingBall' || poseKey === 'runningBall') {
-          return {
-            speed: this.ballSpeed,
-            height: this.ballHeight,
-            angle: this.ballAngle
-          };
-        }
-        return {};
-      }
+      getRequestOptions: () => ({
+        speed: this.ballSpeed,
+        height: this.ballHeight,
+        angle: this.ballAngle
+      })
     });
     container.appendChild(this.poseControl.section);
 
@@ -121,9 +116,9 @@ export class PosesTab {
     const speedRow = this.#buildOptionRow(
       'Speed',
       [
-        { value: 'L', label: 'L', title: 'Low Speed' },
-        { value: 'M', label: 'M', title: 'Medium Speed' },
-        { value: 'H', label: 'H', title: 'High Speed' }
+        { value: 'L', label: 'L', title: 'Low Speed (Release: Inside Pass)' },
+        { value: 'M', label: 'M', title: 'Medium Speed (Release: Soft Kick)' },
+        { value: 'H', label: 'H', title: 'High Speed (Release: Power Shot)' }
       ],
       (val) => {
         this.ballSpeed = val;

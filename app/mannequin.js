@@ -524,7 +524,18 @@ export class Mannequin {
 
   #createPrismPart(name, dimensions, material) {
     const { threeGeometry, cannonShape } = createTruncatedPyramidShapes(dimensions);
-    this.#createCustomPart(name, threeGeometry, cannonShape, material);
+    const bottomD = dimensions.bottomD;
+    const topD = dimensions.topD ?? bottomD;
+    const bounds = {
+      bw: dimensions.bottomW * 0.5,
+      tw: dimensions.topW * 0.5,
+      hh: dimensions.height * 0.5,
+      bd: bottomD * 0.5,
+      td: topD * 0.5,
+      bz: dimensions.bottomZOffset || 0,
+      tz: dimensions.topZOffset || 0
+    };
+    this.#createCustomPart(name, threeGeometry, cannonShape, material, bounds);
   }
 
   #disposeHeadFeatures() {
@@ -747,10 +758,11 @@ export class Mannequin {
       shape: new CANNON.Box(new CANNON.Vec3(w * 0.5, h * 0.5, d * 0.5))
     });
     this.physicsWorld.world.addBody(body);
-    this.parts[name] = { mesh, body };
+    const bounds = { bw: w * 0.5, tw: w * 0.5, hh: h * 0.5, bd: d * 0.5, td: d * 0.5, bz: 0, tz: 0 };
+    this.parts[name] = { mesh, body, bounds };
   }
 
-  #createCustomPart(name, threeGeometry, cannonShape, material) {
+  #createCustomPart(name, threeGeometry, cannonShape, material, bounds = null) {
     const mesh = new THREE.Mesh(threeGeometry, material);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
@@ -763,7 +775,7 @@ export class Mannequin {
       shape: cannonShape
     });
     this.physicsWorld.world.addBody(body);
-    this.parts[name] = { mesh, body };
+    this.parts[name] = { mesh, body, bounds };
   }
 
   update(dt) {
@@ -836,7 +848,7 @@ export class Mannequin {
     // Neck -> Head
     const neckJointPos = this.#localToWorld(chestPos, chestQuat, new THREE.Vector3(0, d.chestHeight * 0.5 + d.neckLength * 0.5, 0));
     const headQuat = chestQuat.clone().multiply(
-      new THREE.Quaternion().setFromEuler(new THREE.Euler(pose.headPitch, 0, 0, 'YXZ'))
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(pose.headPitch, pose.headYaw || 0, 0, 'YXZ'))
     );
     const headPos = this.#localToWorld(neckJointPos, headQuat, new THREE.Vector3(0, d.headRadius + d.neckLength * 0.5, 0));
     this.#setPartTransform('head', headPos, headQuat, dt);
@@ -849,7 +861,44 @@ export class Mannequin {
     this.#updateLeg('left', 1, pelvisPos, pelvisQuat, rootQuat, pose, dt);
     this.#updateLeg('right', -1, pelvisPos, pelvisQuat, rootQuat, pose, dt);
 
+    this.#enforceGroundClearance(dt);
     this.#updateJointBridges();
+  }
+
+  /**
+   * Ensures no mannequin rigid body penetrates below -Config.physics.groundPenetrationTolerance.
+   */
+  #enforceGroundClearance(dt) {
+    const tol = Config.physics.groundPenetrationTolerance ?? 0.02;
+    let minY = Infinity;
+
+    for (const part of Object.values(this.parts)) {
+      const b = part.bounds;
+      if (!b) continue;
+      const q = part.mesh.quaternion;
+      const py = part.mesh.position.y;
+      const m10 = 2 * (q.x * q.y + q.w * q.z);
+      const m11 = 1 - 2 * (q.x * q.x + q.z * q.z);
+      const m12 = 2 * (q.y * q.z - q.w * q.x);
+      const abs10 = Math.abs(m10);
+      const abs12 = Math.abs(m12);
+
+      const botMinY = py - m11 * b.hh + m12 * b.bz - abs10 * b.bw - abs12 * b.bd;
+      const topMinY = py + m11 * b.hh + m12 * b.tz - abs10 * b.tw - abs12 * b.td;
+      const partMinY = botMinY < topMinY ? botMinY : topMinY;
+      if (partMinY < minY) minY = partMinY;
+    }
+
+    if (minY < -tol) {
+      const liftY = -tol - minY;
+      for (const part of Object.values(this.parts)) {
+        part.mesh.position.y += liftY;
+        part.body.position.y += liftY;
+        if (dt > 0) {
+          part.body.velocity.y += liftY / dt;
+        }
+      }
+    }
   }
 
   #updateJointBridges() {
@@ -933,9 +982,12 @@ export class Mannequin {
   #updateLeg(side, sign, pelvisPos, pelvisQuat, rootQuat, pose, dt) {
     const d = this.dimensions;
     const hipPitch = pose[`${side}HipPitch`];
+    const hipYaw = pose[`${side}HipYaw`] || 0;
+    const hipSwingYaw = pose[`${side}HipSwingYaw`] || 0;
     const hipRoll = pose[`${side}HipRoll`];
     const kneePitch = pose[`${side}KneePitch`];
     const anklePitch = pose[`${side}AnklePitch`];
+    const ankleYaw = pose[`${side}AnkleYaw`] || 0;
     const ankleRoll = pose[`${side}AnkleRoll`];
 
     const hipJointPos = this.#localToWorld(
@@ -943,9 +995,16 @@ export class Mannequin {
       pelvisQuat,
       new THREE.Vector3(sign * d.hipOffset, -d.pelvisHeight * 0.5, 0)
     );
-    const thighQuat = pelvisQuat.clone().multiply(
-      new THREE.Quaternion().setFromEuler(new THREE.Euler(-hipPitch, 0, hipRoll, 'YXZ'))
-    );
+    let thighLocalQuat;
+    if (hipSwingYaw !== 0 || hipYaw !== 0) {
+      thighLocalQuat = new THREE.Quaternion()
+        .setFromAxisAngle(new THREE.Vector3(0, 1, 0), -hipSwingYaw)
+        .multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(-hipPitch, 0, hipRoll, 'YXZ')))
+        .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), hipSwingYaw + hipYaw));
+    } else {
+      thighLocalQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(-hipPitch, 0, hipRoll, 'YXZ'));
+    }
+    const thighQuat = pelvisQuat.clone().multiply(thighLocalQuat);
     const thighPos = this.#localToWorld(
       hipJointPos,
       thighQuat,
@@ -974,9 +1033,10 @@ export class Mannequin {
       new THREE.Vector3(0, -d.shinLength * 0.5, 0)
     );
     const articulatedFootQuat = shinQuat.clone().multiply(
-      new THREE.Quaternion().setFromEuler(new THREE.Euler(-anklePitch, 0, ankleRoll, 'YXZ'))
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(-anklePitch, ankleYaw, ankleRoll, 'YXZ'))
     );
-    const footQuat = articulatedFootQuat.clone().slerp(rootQuat, pose.flatFootBlend || 0);
+    const footFlatBlend = pose[`${side}FlatFootBlend`] ?? pose.flatFootBlend ?? 0;
+    const footQuat = articulatedFootQuat.clone().slerp(rootQuat, footFlatBlend);
 
     const footPos = this.#localToWorld(
       ankleJointPos,

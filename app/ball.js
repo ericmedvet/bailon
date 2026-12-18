@@ -70,6 +70,8 @@ export class Ball {
     this.owner = null;
     this.prevWorldPos = new THREE.Vector3();
     this.hasPrevPos = false;
+    this.releasedFlight = null;
+    this.lastLaunchedTransition = null;
 
     const geometry = new THREE.SphereGeometry(this.radius, 28, 22);
     const material = new THREE.MeshStandardMaterial({
@@ -100,6 +102,8 @@ export class Ball {
 
   reset() {
     this.hasPrevPos = false;
+    this.releasedFlight = null;
+    this.lastLaunchedTransition = null;
     if (this.owner) {
       this.update(0);
     }
@@ -243,6 +247,48 @@ export class Ball {
   }
 
   /**
+   * Launches a 5m world-space trajectory right when the foot strikes the ball during a release.
+   */
+  #launchReleasedFlight(tr, strikeLocalPos) {
+    const headingQuat = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(0, 1, 0),
+      this.owner.heading
+    );
+    const startWorldPos = strikeLocalPos.clone().applyQuaternion(headingQuat).add(this.owner.rootPosition);
+    const launchHeading = this.owner.heading + (tr.angleRad ?? 0);
+    const forwardDir = new THREE.Vector3(Math.sin(launchHeading), 0, Math.cos(launchHeading));
+
+    this.releasedFlight = {
+      startWorldPos,
+      forwardDir,
+      distance: tr.transitionConfig?.flightDistance ?? 5.0,
+      peakY: tr.heightConfig?.peakY ?? 0.0,
+      arcSpan: tr.heightConfig?.arcSpan ?? 1.0,
+      duration: Math.max(0.05, tr.flightDuration || 0.52),
+      elapsed: 0
+    };
+    this.lastLaunchedTransition = tr;
+  }
+
+  #evaluateReleasedFlightWorldPos(dt) {
+    if (!this.releasedFlight) return null;
+    const flight = this.releasedFlight;
+    flight.elapsed += dt;
+    if (flight.elapsed > flight.duration) {
+      this.releasedFlight = null;
+      return null;
+    }
+
+    const u = Math.min(1, flight.elapsed / flight.duration);
+    const horizDist = flight.distance * (u + 0.06 * u * (1 - u));
+    const worldPos = flight.startWorldPos.clone().addScaledVector(flight.forwardDir, horizDist);
+    worldPos.y = flight.peakY > 0
+      ? this.radius + flight.peakY * Math.sin(u * Math.PI * flight.arcSpan)
+      : this.radius;
+    return worldPos;
+  }
+
+  /**
    * Evaluates the current local ball position, smoothly interpolating from source
    * to destination pose whenever transitioning between poses with the ball.
    */
@@ -252,6 +298,24 @@ export class Ball {
     }
 
     const tr = poseController.transition;
+    if (tr.customCurve === 'releaseBall') {
+      const footAnchorLocal = this.owner.getPreferredFootLocalAnchor();
+      const strikeLocal = new THREE.Vector3(
+        footAnchorLocal.x,
+        this.radius,
+        footAnchorLocal.z + this.radius + 0.06
+      );
+      if (tr.elapsed < tr.windupDuration) {
+        const fromLocal = this.#evaluatePoseBallLocalPos(tr.fromPose, tr.fromPhase) || strikeLocal.clone();
+        const u = smoothstep(tr.windupDuration > 0 ? tr.elapsed / tr.windupDuration : 1);
+        return fromLocal.lerp(strikeLocal, u);
+      }
+      if (this.lastLaunchedTransition !== tr) {
+        this.#launchReleasedFlight(tr, strikeLocal);
+      }
+      return null;
+    }
+
     const fromLocal = this.#evaluatePoseBallLocalPos(tr.fromPose, tr.fromPhase);
     const toPhase = tr.customCurve === 'trapInMotion' ? tr.livePhase : tr.toPhase;
     const toLocal = this.#evaluatePoseBallLocalPos(tr.toPose, toPhase);
@@ -275,8 +339,22 @@ export class Ball {
       return;
     }
 
-    const ballLocal = this.#getCurrentBallLocalPos(this.owner.poseController);
-    if (!ballLocal) {
+    const poseController = this.owner.poseController;
+    const ballLocal = this.#getCurrentBallLocalPos(poseController);
+    let worldPos = null;
+
+    if (ballLocal) {
+      this.releasedFlight = null;
+      const headingQuat = new THREE.Quaternion().setFromAxisAngle(
+        new THREE.Vector3(0, 1, 0),
+        this.owner.heading
+      );
+      worldPos = ballLocal.applyQuaternion(headingQuat).add(this.owner.rootPosition);
+    } else if (this.releasedFlight) {
+      worldPos = this.#evaluateReleasedFlightWorldPos(dt);
+    }
+
+    if (!worldPos) {
       this.mesh.visible = false;
       this.body.collisionResponse = false;
       this.hasPrevPos = false;
@@ -285,12 +363,6 @@ export class Ball {
 
     this.mesh.visible = true;
     this.body.collisionResponse = true;
-
-    const headingQuat = new THREE.Quaternion().setFromAxisAngle(
-      new THREE.Vector3(0, 1, 0),
-      this.owner.heading
-    );
-    const worldPos = ballLocal.applyQuaternion(headingQuat).add(this.owner.rootPosition);
 
     if (this.hasPrevPos && dt > 0) {
       const displacement = worldPos.clone().sub(this.prevWorldPos);

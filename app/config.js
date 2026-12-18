@@ -46,6 +46,34 @@ const TRAP_IN_MOTION_TRANSITION = {
   }
 };
 
+const RELEASE_BALL_TRANSITION = {
+  duration: 0.64,
+  arcDip: 0.0,
+  customCurve: 'releaseBall',
+  flightDistance: 5.0,
+  defaults: {
+    speed: 'M',
+    height: 'L',
+    angle: 'center'
+  },
+  speeds: {
+    L: { label: 'L', kickType: 'pass',  windupDuration: 0.22, followThroughDuration: 0.28, flightDuration: 0.85 },
+    M: { label: 'M', kickType: 'soft',  windupDuration: 0.28, followThroughDuration: 0.36, flightDuration: 0.52 },
+    H: { label: 'H', kickType: 'power', windupDuration: 0.34, followThroughDuration: 0.44, flightDuration: 0.33 }
+  },
+  angles: {
+    left:   { label: 'Left',   rad: Math.PI / 4 },
+    center: { label: 'Center', rad: 0 },
+    right:  { label: 'Right',  rad: -Math.PI / 4 }
+  },
+  heights: {
+    L:  { label: 'L',  peakY: 0.0,  arcSpan: 1.0 },
+    LM: { label: 'LM', peakY: 0.55, arcSpan: 0.78 },
+    HM: { label: 'HM', peakY: 1.35, arcSpan: 0.72 },
+    H:  { label: 'H',  peakY: 2.55, arcSpan: 0.68 }
+  }
+};
+
 /**
  * Global simulation, field, ball, physique, pose, and transition configuration.
  */
@@ -53,7 +81,8 @@ export const Config = {
   physics: {
     gravity: -9.81,
     fixedTimeStep: 1 / 120,
-    maxSubSteps: 6
+    maxSubSteps: 6,
+    groundPenetrationTolerance: 0.02
   },
   field: {
     length: 20.0, // meters along X
@@ -212,25 +241,25 @@ export const Config = {
       type: 'periodic',
       label: 'R',
       title: 'Running (no ball)',
-      translationalSpeed: 4.15,
-      stepFrequency: 1.65,
-      thighSwingAmplitude: 0.82,
-      thighForwardBias: 0.14,
-      kneeSwingFlexion: 1.55,
+      translationalSpeed: 5.25,
+      stepFrequency: 1.85,
+      thighSwingAmplitude: 1.04,
+      thighForwardBias: 0.20,
+      kneeSwingFlexion: 1.78,
       kneeStanceFlexion: 0.18,
-      anklePushOffAmplitude: 0.36,
-      pelvisBobAmplitude: 0.065,
+      anklePushOffAmplitude: 0.46,
+      pelvisBobAmplitude: 0.075,
       pelvisBounceFrequencyMultiplier: 2,
-      pelvisLean: 0.21,
-      pelvisSwayAmplitude: 0.045,
-      pelvisYawAmplitude: 0.11,
-      chestLean: 0.21,
-      chestYawAmplitude: 0.15,
-      shoulderSwingAmplitude: 0.72,
-      shoulderAbduction: 0.18,
-      elbowBaseFlexion: 1.38,
-      elbowSwingAmplitude: 0.22,
-      headPitchCompensation: -0.26
+      pelvisLean: 0.30,
+      pelvisSwayAmplitude: 0.050,
+      pelvisYawAmplitude: 0.15,
+      chestLean: 0.30,
+      chestYawAmplitude: 0.22,
+      shoulderSwingAmplitude: 1.05,
+      shoulderAbduction: 0.22,
+      elbowBaseFlexion: 1.48,
+      elbowSwingAmplitude: 0.32,
+      headPitchCompensation: -0.44
     },
     standingBall: {
       type: 'periodic',
@@ -342,7 +371,7 @@ export const Config = {
     'walking->running':  { duration: 0.32, arcDip: 0.035 },
     'running->walking':  { duration: 0.38, arcDip: 0.030 },
     'standing->running': { duration: 0.44, arcDip: 0.045 },
-    'running->standing': { duration: 0.52, arcDip: 0.050 },
+    'running->standing': { duration: 0.58, arcDip: 0.0, customCurve: 'brakeRunToStand' },
 
     'standingBall->walkingBall': { duration: 0.36, arcDip: 0.025 },
     'walkingBall->standingBall': { duration: 0.42, arcDip: 0.030 },
@@ -360,6 +389,13 @@ export const Config = {
     'running->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,
     'walking->walkingBall':   TRAP_IN_MOTION_TRANSITION,
     'running->runningBall':   TRAP_IN_MOTION_TRANSITION,
+
+    'standingBall->standing': RELEASE_BALL_TRANSITION,
+    'walkingBall->walking':   RELEASE_BALL_TRANSITION,
+    'walkingBall->standing':  RELEASE_BALL_TRANSITION,
+    'runningBall->running':   RELEASE_BALL_TRANSITION,
+    'runningBall->walking':   RELEASE_BALL_TRANSITION,
+    'runningBall->standing':  RELEASE_BALL_TRANSITION,
 
     'fallingBackward->groundBack': { duration: 0.34, arcDip: 0.0, automatic: true },
     'groundBack->standing': { duration: 1.15, arcDip: 0.0, customCurve: 'standUpFromBack' }
