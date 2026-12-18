@@ -3,6 +3,14 @@ import * as CANNON from 'cannon-es';
 import { TWO_PI } from './math.js';
 import { Config, computeBodyDimensions } from './config.js';
 import { DynamicPoseController } from './poses.js';
+import {
+  createShirtChestMaterial,
+  createShirtSleeveMaterial,
+  createShortsThighMaterial,
+  createSocksShinMaterial,
+  getShirtSleeveColor,
+  syncKitMaterials
+} from './kit.js';
 
 /**
  * Builds a flat-faced frustum (truncated rectangular pyramid) for both Three.js and cannon-es.
@@ -76,6 +84,7 @@ export class Mannequin {
 
     this.physique = { ...Config.defaultPhysique };
     this.headFeatures = { ...Config.defaultHeadFeatures, ...(spawnConfig.headFeatures || {}) };
+    this.kit = this.#createInitialKit();
     this.dimensions = computeBodyDimensions(this.physique);
 
     this.rootPosition = new THREE.Vector3(spawnConfig.x, 0, spawnConfig.z);
@@ -84,8 +93,11 @@ export class Mannequin {
     this.poseController.setBodyDimensions(this.dimensions);
 
     this.materials = {
-      shirt: new THREE.MeshStandardMaterial({ color: spawnConfig.shirtColor, roughness: 0.6 }),
-      short: new THREE.MeshStandardMaterial({ color: spawnConfig.shortColor, roughness: 0.65 }),
+      shirt: createShirtChestMaterial(this.kit.shirt, this.dimensions),
+      sleeve: createShirtSleeveMaterial(this.kit.shirt),
+      short: new THREE.MeshStandardMaterial({ color: this.kit.shorts.color, roughness: 0.65 }),
+      shortsThigh: createShortsThighMaterial(this.kit.shorts, this.dimensions),
+      socksShin: createSocksShinMaterial(this.kit.socks, this.dimensions),
       skin: new THREE.MeshStandardMaterial({ color: Config.colors.skin, roughness: 0.55 }),
       hair: new THREE.MeshStandardMaterial({ color: Config.colors.hair, roughness: 0.78 }),
       beard: new THREE.MeshStandardMaterial({ color: Config.colors.beard, roughness: 0.80 }),
@@ -127,14 +139,79 @@ export class Mannequin {
     this.#rebuildHeadFeatures();
   }
 
+  setShirtModel(modelKey) {
+    if (!Config.shirtModels[modelKey]) return;
+    this.kit.shirt.model = modelKey;
+    this.#syncKitVisuals();
+  }
+
+  setShirtColor(colorIndex, hex) {
+    if (colorIndex < 0 || colorIndex >= 3) return;
+    this.kit.shirt.colors[colorIndex] = hex;
+    this.#syncKitVisuals();
+  }
+
+  setShortsModel(modelKey) {
+    if (!Config.shortsModels[modelKey]) return;
+    this.kit.shorts.model = modelKey;
+    this.#syncKitVisuals();
+  }
+
+  setShortsColor(hex) {
+    this.kit.shorts.color = hex;
+    this.#syncKitVisuals();
+  }
+
+  setSocksModel(modelKey) {
+    if (!Config.socksModels[modelKey]) return;
+    this.kit.socks.model = modelKey;
+    this.#syncKitVisuals();
+  }
+
+  setSocksColor(hex) {
+    this.kit.socks.color = hex;
+    this.#syncKitVisuals();
+  }
+
   reset() {
     this.rootPosition.set(this.spawnConfig.x, 0, this.spawnConfig.z);
     this.heading = this.spawnConfig.heading || 0;
     this.preferredFoot = this.spawnConfig.preferredFoot || 'right';
     this.headFeatures = { ...Config.defaultHeadFeatures, ...(this.spawnConfig.headFeatures || {}) };
+    this.kit = this.#createInitialKit();
     this.#rebuildHeadFeatures();
+    this.#syncKitVisuals();
     this.poseController.reset(this.spawnConfig.pose || 'standing');
     this.update(0);
+  }
+
+  #createInitialKit() {
+    const defaultShirt = Config.defaultKit.shirt;
+    const defaultShorts = Config.defaultKit.shorts;
+    const defaultSocks = Config.defaultKit.socks;
+    const colors = [...defaultShirt.colors];
+    if (typeof this.spawnConfig.shirtColor === 'number') {
+      colors[0] = this.spawnConfig.shirtColor;
+    }
+    return {
+      shirt: {
+        model: this.spawnConfig.shirtModel || defaultShirt.model,
+        colors
+      },
+      shorts: {
+        model: this.spawnConfig.shortsModel || defaultShorts.model,
+        color: typeof this.spawnConfig.shortsColor === 'number' ? this.spawnConfig.shortsColor : defaultShorts.color
+      },
+      socks: {
+        model: this.spawnConfig.socksModel || defaultSocks.model,
+        color: typeof this.spawnConfig.socksColor === 'number' ? this.spawnConfig.socksColor : defaultSocks.color
+      }
+    };
+  }
+
+  #syncKitVisuals() {
+    syncKitMaterials(this.materials, this.kit, this.dimensions);
+    this.#updateBridgeColors();
   }
 
   /**
@@ -195,7 +272,7 @@ export class Mannequin {
     }, m.skin);
     this.#rebuildHeadFeatures();
 
-    // 4-7. Left & Right Arms (athletic tapered prisms)
+    // 4-7. Left & Right Arms (athletic tapered prisms; sleeves end at mid-upperArm)
     for (const side of ['left', 'right']) {
       this.#createPrismPart(`${side}UpperArm`, {
         bottomW: d.upperArmRadius * 1.45,
@@ -203,7 +280,7 @@ export class Mannequin {
         height: d.upperArmLength,
         bottomD: d.upperArmRadius * 1.55,
         topD: d.upperArmRadius * 2.35
-      }, m.shirt);
+      }, m.sleeve);
       this.#createPrismPart(`${side}Forearm`, {
         bottomW: d.forearmRadius * 1.25,
         topW: d.forearmRadius * 2.05,
@@ -221,18 +298,19 @@ export class Mannequin {
         height: d.thighLength,
         bottomD: d.thighRadius * 1.55,
         topD: d.thighRadius * 2.35
-      }, m.short);
+      }, m.shortsThigh);
       this.#createPrismPart(`${side}Shin`, {
         bottomW: d.shinRadius * 1.22,
         topW: d.shinRadius * 2.05,
         height: d.shinLength,
         bottomD: d.shinRadius * 1.32,
         topD: d.shinRadius * 2.20
-      }, m.skin);
+      }, m.socksShin);
       this.#createBoxPart(`${side}Foot`, [d.footWidth, d.footHeight, d.footLength], m.shoe);
     }
 
     this.#buildJointBridges();
+    this.#syncKitVisuals();
   }
 
   #makeRectRing(x, y, z, halfW, halfD) {
@@ -246,8 +324,6 @@ export class Mannequin {
 
   #buildJointBridges() {
     const d = this.dimensions;
-    const shirtHex = this.spawnConfig.shirtColor;
-    const shortHex = this.spawnConfig.shortColor;
     const skinHex = Config.colors.skin;
 
     const bridges = [
@@ -256,7 +332,7 @@ export class Mannequin {
         ringA: this.#makeRectRing(0, d.pelvisHeight * 0.5, 0, d.pelvisWidth * 0.5, d.torsoDepth * 0.5),
         partB: 'chest',
         ringB: this.#makeRectRing(0, -d.chestHeight * 0.5, 0, d.chestBottomWidth * 0.5, d.torsoDepth * 0.5),
-        color: shirtHex
+        colorRole: 'waist'
       },
       {
         partA: 'chest',
@@ -323,7 +399,7 @@ export class Mannequin {
           ringA: shoulderRingA,
           partB: `${side}UpperArm`,
           ringB: shoulderRingB,
-          color: shirtHex
+          colorRole: 'sleeve'
         },
         {
           partA: `${side}Forearm`,
@@ -343,7 +419,7 @@ export class Mannequin {
             Math.min(d.pelvisWidth * 0.24, d.thighRadius * 1.05),
             Math.min(d.torsoDepth * 0.48, d.thighRadius * 1.12)
           ),
-          color: shortHex
+          colorRole: 'shorts'
         },
         {
           partA: `${side}Shin`,
@@ -363,7 +439,7 @@ export class Mannequin {
           ),
           partB: `${side}Shin`,
           ringB: this.#makeRectRing(0, -d.shinLength * 0.5, 0, d.shinRadius * 0.61, d.shinRadius * 0.66),
-          color: skinHex
+          colorRole: 'socks'
         }
       );
     }
@@ -371,28 +447,46 @@ export class Mannequin {
     const vertexCount = bridges.length * 4 * 6; // 12 bridges * 4 faces * 2 tris * 3 verts
     const positions = new Float32Array(vertexCount * 3);
     const colors = new Float32Array(vertexCount * 3);
-    const tmpColor = new THREE.Color();
-
-    bridges.forEach((bridge, bIdx) => {
-      tmpColor.setHex(bridge.color);
-      const baseOffset = bIdx * 24 * 3;
-      for (let v = 0; v < 24; v++) {
-        colors[baseOffset + v * 3] = tmpColor.r;
-        colors[baseOffset + v * 3 + 1] = tmpColor.g;
-        colors[baseOffset + v * 3 + 2] = tmpColor.b;
-      }
-    });
 
     this.jointBridges = bridges;
     this.jointBridgeGeometry = new THREE.BufferGeometry();
     this.jointBridgeGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     this.jointBridgeGeometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    this.#updateBridgeColors();
 
     this.jointBridgeMesh = new THREE.Mesh(this.jointBridgeGeometry, this.materials.bridge);
     this.jointBridgeMesh.castShadow = true;
     this.jointBridgeMesh.receiveShadow = true;
     this.jointBridgeMesh.frustumCulled = false;
     this.scene.add(this.jointBridgeMesh);
+  }
+
+  #resolveBridgeColor(bridge) {
+    if (bridge.colorRole === 'waist') return this.kit.shirt.colors[0];
+    if (bridge.colorRole === 'sleeve') return getShirtSleeveColor(this.kit.shirt);
+    if (bridge.colorRole === 'shorts') return this.kit.shorts.color;
+    if (bridge.colorRole === 'socks') return this.kit.socks.color;
+    return bridge.color;
+  }
+
+  #updateBridgeColors() {
+    if (!this.jointBridgeGeometry || this.jointBridges.length === 0) return;
+
+    const colorAttr = this.jointBridgeGeometry.getAttribute('color');
+    const arr = colorAttr.array;
+    const tmpColor = new THREE.Color();
+
+    this.jointBridges.forEach((bridge, bIdx) => {
+      tmpColor.setHex(this.#resolveBridgeColor(bridge));
+      const baseOffset = bIdx * 24 * 3;
+      for (let v = 0; v < 24; v++) {
+        arr[baseOffset + v * 3] = tmpColor.r;
+        arr[baseOffset + v * 3 + 1] = tmpColor.g;
+        arr[baseOffset + v * 3 + 2] = tmpColor.b;
+      }
+    });
+
+    colorAttr.needsUpdate = true;
   }
 
   #createPrismPart(name, dimensions, material) {

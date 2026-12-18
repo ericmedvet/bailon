@@ -66,6 +66,43 @@ export const Config = {
     beard: 'none',
     nose: 'medium'
   },
+  kitPalette: [
+    { id: 'blue',   label: 'Blue',     hex: 0x2563eb },
+    { id: 'red',    label: 'Red',      hex: 0xdc2626 },
+    { id: 'white',  label: 'White',    hex: 0xf8fafc },
+    { id: 'black',  label: 'Black',    hex: 0x18181b },
+    { id: 'yellow', label: 'Yellow',   hex: 0xfacc15 },
+    { id: 'sky',    label: 'Sky Blue', hex: 0x38bdf8 },
+    { id: 'orange', label: 'Orange',   hex: 0xf97316 },
+    { id: 'green',  label: 'Green',    hex: 0x166534 }
+  ],
+  shirtModels: {
+    solid:           { label: 'Solid',     colorCount: 1, sleeveColorIndex: 0, patternId: 0 },
+    verticalStripes: { label: 'V-Stripes', colorCount: 2, sleeveColorIndex: 0, patternId: 1 },
+    horizontalBands: { label: 'H-Bands',   colorCount: 2, sleeveColorIndex: 1, patternId: 2 }
+  },
+  shortsModels: {
+    short: { label: 'Short', coverage: 1 / 3 },
+    long:  { label: 'Long',  coverage: 2 / 3 }
+  },
+  socksModels: {
+    short: { label: 'Short', coverage: 1 / 4 },
+    long:  { label: 'Long',  coverage: 3 / 4 }
+  },
+  defaultKit: {
+    shirt: {
+      model: 'solid',
+      colors: [0x2563eb, 0xf8fafc, 0x18181b]
+    },
+    shorts: {
+      model: 'long',
+      color: 0x18181b
+    },
+    socks: {
+      model: 'long',
+      color: 0xf8fafc
+    }
+  },
   // Open-loop dynamic poses. Convention: poses with ball end with lowercase 'b' (Sb, Wb, Rb).
   poses: {
     standing: {

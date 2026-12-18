@@ -15,6 +15,7 @@ export class SimulationApp {
     this.poseButtonsByPlayer = new Map();
     this.physiqueButtonsByPlayer = new Map();
     this.headFeatureButtonsByPlayer = new Map();
+    this.kitControlsByPlayer = new Map();
     this.footButtonsByPlayer = new Map();
 
     this.mannequins = Config.mannequins.map((spawnCfg) => {
@@ -40,6 +41,7 @@ export class SimulationApp {
       this.#updatePoseButtonStyles(m.spawnConfig.id, m.poseController.getStateSummary());
       this.#updatePhysiqueButtonStyles(m.spawnConfig.id, m.physique);
       this.#updateHeadFeatureButtonStyles(m.spawnConfig.id, m.headFeatures);
+      this.#updateKitButtonStyles(m.spawnConfig.id, m.kit);
       this.#updateFootButtonStyles(m.spawnConfig.id, m.preferredFoot);
     });
   }
@@ -209,7 +211,121 @@ export class SimulationApp {
     sportSection.appendChild(footRow);
     container.appendChild(sportSection);
 
-    // 3. Pose selection
+    // 3. Kit (Shirt, Shorts, and Socks)
+    const kitSection = this.#createControlSection('Kit');
+
+    const buildColorRow = (labelText, titlePrefix, onSelect) => {
+      const colorRow = document.createElement('div');
+      colorRow.className = 'flex items-center justify-between gap-2';
+
+      const colorLabel = document.createElement('span');
+      colorLabel.className = 'text-xs text-slate-600';
+      colorLabel.textContent = labelText;
+
+      const swatchGroup = document.createElement('div');
+      swatchGroup.className = 'flex gap-1';
+
+      const swatches = [];
+      Config.kitPalette.forEach((swatch) => {
+        const sBtn = document.createElement('button');
+        sBtn.type = 'button';
+        sBtn.title = `${titlePrefix}: ${swatch.label}`;
+        sBtn.style.backgroundColor = `#${swatch.hex.toString(16).padStart(6, '0')}`;
+        sBtn.addEventListener('click', () => onSelect(swatch.hex));
+        swatchGroup.appendChild(sBtn);
+        swatches.push({ hex: swatch.hex, btn: sBtn });
+      });
+
+      colorRow.appendChild(colorLabel);
+      colorRow.appendChild(swatchGroup);
+      return { row: colorRow, label: colorLabel, group: swatchGroup, swatches };
+    };
+
+    const buildModelRow = (labelText, modelsMap, onSelect) => {
+      const modelRow = document.createElement('div');
+      modelRow.className = 'flex items-center justify-between gap-2';
+
+      const modelLabel = document.createElement('span');
+      modelLabel.className = 'text-xs text-slate-600';
+      modelLabel.textContent = labelText;
+
+      const modelGroup = document.createElement('div');
+      modelGroup.className = 'flex gap-1';
+
+      const buttons = {};
+      for (const [modelKey, modelCfg] of Object.entries(modelsMap)) {
+        const mBtn = document.createElement('button');
+        mBtn.type = 'button';
+        mBtn.textContent = modelCfg.label;
+        mBtn.title = `${labelText}: ${modelCfg.label}`;
+        mBtn.addEventListener('click', () => onSelect(modelKey));
+        modelGroup.appendChild(mBtn);
+        buttons[modelKey] = mBtn;
+      }
+
+      modelRow.appendChild(modelLabel);
+      modelRow.appendChild(modelGroup);
+      return { row: modelRow, buttons };
+    };
+
+    // Shirt
+    const shirtModelRow = buildModelRow('Shirt', Config.shirtModels, (modelKey) => {
+      mannequin.setShirtModel(modelKey);
+      this.#updateKitButtonStyles(cfg.id, mannequin.kit);
+    });
+    kitSection.appendChild(shirtModelRow.row);
+
+    const shirtColorSlots = [];
+    for (let slotIndex = 0; slotIndex < 3; slotIndex++) {
+      const slot = buildColorRow(`Color ${slotIndex + 1}`, `Shirt Color ${slotIndex + 1}`, (hex) => {
+        mannequin.setShirtColor(slotIndex, hex);
+        this.#updateKitButtonStyles(cfg.id, mannequin.kit);
+      });
+      kitSection.appendChild(slot.row);
+      shirtColorSlots.push(slot);
+    }
+
+    // Shorts
+    const shortsBlock = document.createElement('div');
+    shortsBlock.className = 'pt-2 border-t border-slate-200/70 space-y-2';
+    const shortsModelRow = buildModelRow('Shorts', Config.shortsModels, (modelKey) => {
+      mannequin.setShortsModel(modelKey);
+      this.#updateKitButtonStyles(cfg.id, mannequin.kit);
+    });
+    const shortsColorSlot = buildColorRow('Color', 'Shorts Color', (hex) => {
+      mannequin.setShortsColor(hex);
+      this.#updateKitButtonStyles(cfg.id, mannequin.kit);
+    });
+    shortsBlock.appendChild(shortsModelRow.row);
+    shortsBlock.appendChild(shortsColorSlot.row);
+    kitSection.appendChild(shortsBlock);
+
+    // Socks
+    const socksBlock = document.createElement('div');
+    socksBlock.className = 'pt-2 border-t border-slate-200/70 space-y-2';
+    const socksModelRow = buildModelRow('Socks', Config.socksModels, (modelKey) => {
+      mannequin.setSocksModel(modelKey);
+      this.#updateKitButtonStyles(cfg.id, mannequin.kit);
+    });
+    const socksColorSlot = buildColorRow('Color', 'Socks Color', (hex) => {
+      mannequin.setSocksColor(hex);
+      this.#updateKitButtonStyles(cfg.id, mannequin.kit);
+    });
+    socksBlock.appendChild(socksModelRow.row);
+    socksBlock.appendChild(socksColorSlot.row);
+    kitSection.appendChild(socksBlock);
+
+    this.kitControlsByPlayer.set(cfg.id, {
+      shirtModelButtons: shirtModelRow.buttons,
+      shirtColorSlots,
+      shortsModelButtons: shortsModelRow.buttons,
+      shortsColorSlot,
+      socksModelButtons: socksModelRow.buttons,
+      socksColorSlot
+    });
+    container.appendChild(kitSection);
+
+    // 4. Pose selection
     const poseSection = this.#createControlSection('Pose');
     const poseGroup = document.createElement('div');
     poseGroup.className = 'flex flex-wrap gap-1';
@@ -272,6 +388,44 @@ export class SimulationApp {
         this.#styleToggleButton(btn, val === selectedValue, sizeClass);
       }
     }
+  }
+
+  #styleColorSlot(slot, selectedHex, enabled) {
+    slot.label.className = enabled ? 'text-xs text-slate-600' : 'text-xs text-slate-300';
+    slot.group.className = enabled ? 'flex gap-1' : 'flex gap-1 opacity-30';
+
+    slot.swatches.forEach(({ hex, btn }) => {
+      btn.disabled = !enabled;
+      const isSelected = enabled && hex === selectedHex;
+      const ringClass = isSelected ? 'ring-2 ring-slate-900 ring-offset-1' : 'border border-slate-300/80';
+      const cursorClass = enabled ? 'cursor-pointer hover:scale-110' : 'cursor-not-allowed';
+      btn.className = `w-4 h-4 rounded-full transition ${ringClass} ${cursorClass}`;
+    });
+  }
+
+  #updateKitButtonStyles(playerId, kitState) {
+    const kitControls = this.kitControlsByPlayer.get(playerId);
+    if (!kitControls) return;
+
+    const { shirt, shorts, socks } = kitState;
+    const shirtModelCfg = Config.shirtModels[shirt.model] || Config.shirtModels.solid;
+
+    for (const [modelKey, btn] of Object.entries(kitControls.shirtModelButtons)) {
+      this.#styleToggleButton(btn, modelKey === shirt.model, 'px-1.5 py-0.5');
+    }
+    kitControls.shirtColorSlots.forEach((slot, idx) => {
+      this.#styleColorSlot(slot, shirt.colors[idx], idx < shirtModelCfg.colorCount);
+    });
+
+    for (const [modelKey, btn] of Object.entries(kitControls.shortsModelButtons)) {
+      this.#styleToggleButton(btn, modelKey === shorts.model, 'px-2 py-0.5');
+    }
+    this.#styleColorSlot(kitControls.shortsColorSlot, shorts.color, true);
+
+    for (const [modelKey, btn] of Object.entries(kitControls.socksModelButtons)) {
+      this.#styleToggleButton(btn, modelKey === socks.model, 'px-2 py-0.5');
+    }
+    this.#styleColorSlot(kitControls.socksColorSlot, socks.color, true);
   }
 
   #updatePoseButtonStyles(playerId, stateSummary) {
@@ -353,6 +507,7 @@ export class SimulationApp {
         m.reset();
         this.#updateFootButtonStyles(m.spawnConfig.id, m.preferredFoot);
         this.#updateHeadFeatureButtonStyles(m.spawnConfig.id, m.headFeatures);
+        this.#updateKitButtonStyles(m.spawnConfig.id, m.kit);
       });
       this.ball.reset();
       if (!this.sceneRenderer.followTarget) {
