@@ -1,0 +1,69 @@
+# Bailon — Game Structure & Architecture
+
+This document defines the structural concepts, formal notations, and companion tools of **Bailon**. It is maintained as a living reference alongside the codebase.
+
+---
+
+## 1. Mannequins, Poses, and Transitions
+
+### 1.1 Terminology
+- **Mannequin:** the 3D articulated body model and its kinematic/physical motion layer (geometry, appearance, kit, poses, and transitions), independent of *why* an action is performed.
+- **Player:** a mannequin embedded in game mechanics (controlled by a human or CPU agent, endowed with sport attributes, and interacting with match rules).
+
+### 1.2 Mannequin Structure & Parameterization
+A mannequin is an articulated kinematic rig of **13 rigid bodies** (pelvis, chest, head, upper arms, forearms, thighs, shins, feet) sculpted as flat-faced tapered prisms, visually joined by **12 dynamic prismatic joint bridges** rendered in a single vertex-colored mesh buffer (zero extra rigid bodies).
+
+Each mannequin is parameterized by four orthogonal configuration domains:
+- **Physique (morphological dimensions):** 4 categorical presets (`S`, `M`, `L`) for `totalHeight`, `hipRatio`, `shoulderWidth`, and `pelvisWidth`, from which all segment dimensions are derived analytically.
+- **Appearance & Head Features:** `skinColor` (3 tones), unified `hairColor` (4 tones), `hair` (`none`, `short`, `long`), `beard` (`none`, `mustache`, `short`, `long`), `nose` (`S`, `M`, `L`), and fixed eyebrows.
+- **Kit (procedural GLSL shaders):** `shirt` (`Solid`, `V-Stripes`, `H-Bands`, mid-upper-arm sleeves, solid primary back number panel), `shorts` (`Short`, `Long`), and `socks` (`Short`, `Long`), parameterized over an 8-color palette.
+- **Sport Handedness:** `preferredFoot ∈ {left, right}`, which mirrors all ball-handling and asymmetric leg kinematics.
+
+### 1.3 Pose–Transition Graph
+The motion space of a mannequin is modeled as a finite directed graph:
+
+$$G = (P, T)$$
+
+where:
+- **$P$ (Poses — nodes):** steady, open-loop **periodic** states in which a mannequin can remain indefinitely, parameterized by a cyclic phase $\phi \in [0, 2\pi)$ and a nominal forward speed $v_p \ge 0$.
+  - **Notation:** uppercase initials identify the posture/gait; a trailing lowercase **`b`** denotes an **`in-control` ball-carrying pose**.
+  - **Current node set $P$:**
+    - *No-ball locomotion:* `S` (Standing), `W` (Walking), `R` (Running).
+    - *With-ball locomotion:* `Sb` (Standing with Ball), `Wb` (Walking with Ball), `Rb` (Running with Ball).
+    - *Ground postures:* `GB` (Ground Back), `GF` (Ground Front).
+- **$T \subseteq P \times P$ (Transitions — directed edges):** finite-duration kinematic curves moving a mannequin from a source pose $p_1$ to a target pose $p_2$, denoted $p_1 \to p_2$.
+  - There are no one-shot poses or automatic chained transitions: every transient motion (falls, stand-ups, traps, kicks, gait shifts) is represented as a directed edge in $T$.
+  - **Variants:** an edge $e = (p_1 \to p_2) \in T$ may define a non-empty set of behavioral variants $V(e)$ (e.g., driven by ball height, speed, or impact direction). When $|V(e)| = 1$, the edge is unlabeled; when $|V(e)| \ge 2$, each variant $v \in V(e)$ is explicitly labeled.
+  - **Current edge families in $T$:**
+    - *Intra-group gait transitions* ($|V| = 1$): all directed pairs within $\{S, W, R\}$ and $\{Sb, Wb, Rb\}$, including low-slip launches (`S/Sb -> W/Wb/R/Rb`), continuous-phase gait shifts (`W/Wb -> R/Rb`), and hard braking (`R -> S`).
+    - *Fall & stand-up transitions* ($|V| = 1$, variant-ready): `S/W/R -> GB`, `S/W/R -> GF`, `GB -> S`, `GF -> S`.
+    - *Ball-trap transitions* ($|V| = 2$, $V = \{\text{low}, \text{high}\}$): `S/W/R -> Sb`, `W -> Wb`, `R -> Rb`, where incoming ball trajectory height automatically selects foot (`low`) vs. chest (`high`) control.
+    - *Ball-release transitions* ($|V| = 3$, $V = \{\text{pass}, \text{soft}, \text{power}\}$): `Sb -> S`, `Wb -> W/S`, `Rb -> R/W/S`, where release speed (`L`/`M`/`H`) selects the kick variant and launches a parametric post-strike ball flight.
+
+### 1.4 Execution Invariants
+- **Single-transition exclusivity:** at any instant, a mannequin is either in a steady pose $p \in P$ or executing one active transition $e \in T$ over normalized progress $t \in [0, 1]$.
+- **Ground-clearance invariant (runtime, every frame):** at runtime on every simulation frame, immediately after forward kinematics and before updating joint bridges, all 13 rigid bodies are analytically checked and lifted uniformly if needed so that no geometry vertex penetrates below $-\varepsilon_g$ (global tolerance `groundPenetrationTolerance = 0.02 m`).
+
+---
+
+## 2. Game Parts Tester UI
+
+The current browser application serves as the **Game Parts Tester** — an interactive visual workbench for designing, tuning, and visually verifying mannequin aesthetics, poses, transitions, and ball trajectories before full match gameplay is wired in.
+
+### 2.1 Shared Workspace Shell
+- **Top bar:** displays the app version, workspace tab switcher, a left-sidebar collapse/expand button (to dedicate the full viewport to the 3D scene), and a live simulation status badge (`Active` / `Paused`).
+- **Left control panel:** hosts the active tab's controls on top and a shared simulation bar at the bottom (**Pause/Resume**, **Time Scale** `0.5x` / `1.0x` / `1.5x`, **Camera** toggle between `45° Field View` and `Follow P1`, and **Reset Simulation**).
+- **3D Pitch Viewport:** renders the green pitch with free orbit/zoom camera controls and an overlaid light-green **measurement grid** (1 m primary lines, 20 cm secondary lines) to help judge stride length, foot slip, ground contact, and fall displacement.
+
+### 2.2 Tabs & Use Cases
+1. **`Aesthetics`** — *Visual design of a single mannequin.*
+   - Used to tune physical proportions (`S`/`M`/`L`), skin and hair colors, head features (hair, beard, nose), and procedural kit models/colors (shirt, shorts, socks), while previewing the mannequin across base non-ball poses (`S`, `W`, `R`, `GB`, `GF`).
+   - All aesthetics changes propagate to the other tabs automatically.
+2. **`Poses`** — *Interactive testing of poses, transitions, and ball trajectories.*
+   - Used to verify individual poses and every directed transition on a single mannequin under different body proportions and strong-foot settings (`L`/`R`).
+   - Replaces flat pose buttons with a clickable **Pose–Transition Graph** showing all nodes, directed edges, and multi-variant labels (`low`/`high`, `pass`/`soft`/`power`): clicking a node or outgoing edge triggers the transition with the current **Ball Trajectory** settings (`Speed`, `Height`, `Angle`), while clicking a specific variant label triggers that variant directly.
+3. **`Poses Show`** — *Visual regression bench (multi-mannequin showcase).*
+   - No tab-specific controls; extends the pitch to `26 m` and lines up **12 synchronized mannequins** inheriting the current `Aesthetics` configuration:
+     - 9 ball-interaction lanes (`3 S/Sb`, `3 W/Wb`, `3 R/Rb`, differentiated by `L`/`M`/`H` ball speed) continuously trapping and releasing balls.
+     - 3 fall/stand-up lanes (`S`, `W`, `R`) alternating between `GF` and `GB` falls, standing back up through `S` (pausing 1 s in `S` before resuming `W`/`R`).
+   - Used to inspect realism, synchronization, and regressions across the main pose and transition families at a glance.

@@ -13,6 +13,7 @@ The current directory is under Git version control and we work directly on the l
   1. First, show a **preview of the commit message** following the **Conventional Commits** convention (`feat:`, `fix:`, `docs:`, `refactor:`, `chore:`, etc.), along with the affected files.
   2. Only after your explicit confirmation, run `git commit` and `git push`.
 * **Version and snapshot tracking:** historical/frozen releases are stored in `snapshots/` (e.g., `snapshots/v0.5.4.html`), and every stable HTML build keeps an identifying version comment on its first line (e.g., `<!-- VERSION: v0.5.4 -->`).
+* **Living structure documentation:** keep `game-structure.md` automatically updated whenever changes affect the game's structure, architecture, terminology, or companion tools.
 
 ---
 
