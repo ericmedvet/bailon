@@ -33,3 +33,12 @@ For complex mechanics (such as ball control and CPU intelligence):
 1. **Spec sharing:** you describe the rules and controls you have in mind.
 2. **Quick alignment:** I summarize the proposed architecture / state machine in a few bullet points (without writing code yet).
 3. **Implementation:** only after your approval do we implement the changes incrementally and cleanly.
+
+---
+
+## 4. Routine Verification Checks (Poses & Transitions)
+Whenever a pose or transition is created or modified, run these routine checks before presenting the change:
+1. **Syntax & single-file bundle check:** verify modified JS modules (`node --check`) and confirm `node build.mjs <ver> --stdout` bundles into valid ESM with no top-level identifier collisions.
+2. **Finite-value check (`NaN`/`Inf`):** evaluate all poses and transition variants to ensure no joint or root parameter ever becomes `NaN` or non-finite.
+3. **Ground-clearance check:** verify across `S`, `M`, and `L` physiques that no mannequin segment violates the global ground penetration tolerance (`groundPenetrationTolerance = 0.02 m`).
+4. **Ball–mannequin interpenetration check:** verify across all ball poses and ball-involved transitions (and `S`, `M`, `L` physiques) that the ball never interpenetrates any mannequin rigid body by more than **`0.02 m` for longer than `0.10 s`** continuously.

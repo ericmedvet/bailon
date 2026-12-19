@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { TWO_PI, lerp, smoothstep } from './math.js';
-import { Config, REFERENCE_LEG_LENGTH } from './config.js';
+import { Config, REFERENCE_LEG_LENGTH, computeJugglingAnchor } from './config.js';
 
 /**
  * Generates a procedural classic soccer ball texture (pentagon panels & seams).
@@ -146,6 +146,26 @@ export class Ball {
   }
 
   /**
+   * Computes the exact forward-most toe Z of the preferred foot at its strike peak
+   * during moving ball poses (Wb, Rb), preventing foot-ball interpenetration across all physiques.
+   */
+  #getMovingContactFrontZ(poseName) {
+    const poseCfg = Config.poses[poseName];
+    const d = this.owner.dimensions;
+    const pelvisLean = poseCfg?.pelvisLean || 0;
+    const maxHipPitch = (poseCfg?.thighForwardBias || 0) + (poseCfg?.thighSwingAmplitude || 0);
+    const legForwardAngle = maxHipPitch - pelvisLean;
+    const footYawZ = d.hipOffset * Math.sin(poseCfg?.pelvisYawAmplitude || 0);
+    return (
+      footYawZ -
+      (d.pelvisHeight * 0.5) * Math.sin(pelvisLean) +
+      (d.thighLength + d.shinLength) * Math.sin(legForwardAngle) +
+      d.footLength * 0.72 * Math.cos(legForwardAngle) +
+      d.footHeight * 0.5 * Math.sin(Math.abs(legForwardAngle))
+    );
+  }
+
+  /**
    * Computes the ball position in mannequin local space for a given ball pose and phase.
    */
   #evaluatePoseBallLocalPos(poseName, phase) {
@@ -161,14 +181,31 @@ export class Ball {
       );
     }
 
+    const d = this.owner.dimensions;
+    const legScale = d.hipHeight / REFERENCE_LEG_LENGTH;
+
+    if (params.juggling) {
+      const u = ((phase % TWO_PI) + TWO_PI) % TWO_PI / TWO_PI;
+      const parabola = 4 * u * (1 - u); // exact ballistic arc: 0 at foot tap, 1 at hip-height apex
+      const anchor = computeJugglingAnchor(d);
+      const contactBallY = anchor.tapInstepTopY + this.radius + (params.tapClearance ?? 0.015);
+      const apexBallY = Math.max(contactBallY + 0.25 * legScale, d.hipHeight);
+      const ballY = lerp(contactBallY, apexBallY, parabola);
+
+      return new THREE.Vector3(footAnchorLocal.x, ballY, anchor.ballZ);
+    }
+
     const { extension: s, isPushing, outboundT } = this.#evaluateElasticExtension(phase, params);
-    const gap = lerp(params.minGap, params.maxGap, s);
+    const minGap = params.minGap;
+    const maxGap = params.maxGap * legScale;
+    const gap = lerp(minGap, maxGap, s);
     const bounceHeight = isPushing ? params.peakHeight * Math.sin(Math.PI * outboundT) : 0.0;
+    const contactFrontZ = this.#getMovingContactFrontZ(poseName);
 
     return new THREE.Vector3(
       footAnchorLocal.x,
       this.radius + bounceHeight,
-      footAnchorLocal.z + this.radius + gap
+      contactFrontZ + this.radius + gap
     );
   }
 
@@ -386,6 +423,71 @@ export class Ball {
 
     if ((tr.customCurve === 'trapToStandingBall' || tr.customCurve === 'trapInMotion') && toLocal) {
       return this.#evaluateTrapTransitionBallLocalPos(tr, toLocal);
+    }
+
+    if (tr.customCurve === 'scoopToJuggle' && fromLocal && toLocal) {
+      const rawT = tr.duration > 0 ? Math.min(1, tr.elapsed / tr.duration) : 1;
+      const d = this.owner.dimensions;
+      const anchor = computeJugglingAnchor(d);
+      const p1End = 0.36;
+      const scoopEnd = 0.68;
+
+      if (rawT <= p1End) {
+        // Phase 1: ball rests stationary on the turf while the foot steps back behind/under it
+        return fromLocal.clone();
+      }
+
+      // Phase 2a: ball rides cleanly on top of the toe moving up-and-forward at 45 degrees
+      const scoopLift = anchor.tapSoleY - 0.015;
+      const releaseY = this.radius + scoopLift + d.footHeight + 0.02;
+      const releaseZ = Math.min(anchor.ballZ, fromLocal.z + scoopLift);
+
+      if (rawT <= scoopEnd) {
+        const u = smoothstep((rawT - p1End) / (scoopEnd - p1End));
+        return new THREE.Vector3(
+          lerp(fromLocal.x, toLocal.x, u),
+          lerp(fromLocal.y, releaseY, Math.pow(u, 0.75)),
+          lerp(fromLocal.z, releaseZ, u)
+        );
+      }
+
+      // Phase 2b: ball arcs smoothly from the scooping foot up to the exact SJb(pi) hip-height apex
+      const v = (rawT - scoopEnd) / Math.max(0.001, 1 - scoopEnd);
+      const riseEase = 1 - Math.pow(1 - v, 2.0);
+      return new THREE.Vector3(
+        toLocal.x,
+        lerp(releaseY, toLocal.y, riseEase),
+        lerp(releaseZ, toLocal.z, smoothstep(v))
+      );
+    }
+
+    if (tr.customCurve === 'dropFromJuggle' && fromLocal && toLocal) {
+      const rawT = tr.duration > 0 ? Math.min(1, tr.elapsed / tr.duration) : 1;
+      const hitTurfT = 0.38;
+      const settleT = 0.56;
+
+      if (rawT <= hitTurfT) {
+        // Ball drops naturally under gravity toward the turf while rolling gently back toward SCb
+        const u = rawT / hitTurfT;
+        return new THREE.Vector3(
+          lerp(fromLocal.x, toLocal.x, u * 0.7),
+          lerp(fromLocal.y, this.radius, u * u),
+          lerp(fromLocal.z, toLocal.z, smoothstep(u) * 0.75)
+        );
+      }
+
+      if (rawT <= settleT) {
+        // One soft damped turf bounce as ball settles at SCb spot
+        const v = (rawT - hitTurfT) / (settleT - hitTurfT);
+        return new THREE.Vector3(
+          lerp(fromLocal.x, toLocal.x, 0.7 + 0.3 * v),
+          this.radius + 0.07 * Math.sin(v * Math.PI),
+          lerp(fromLocal.z, toLocal.z, 0.75 + 0.25 * smoothstep(v))
+        );
+      }
+
+      // Ball rests stationary on turf while strong foot steps onto top of it
+      return toLocal.clone();
     }
 
     if (fromLocal && toLocal) {

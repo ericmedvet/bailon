@@ -1,5 +1,5 @@
 import { TWO_PI, lerp, smoothstep, lerpPoseState } from './math.js';
-import { Config, REFERENCE_LEG_LENGTH, computeBodyDimensions } from './config.js';
+import { Config, REFERENCE_LEG_LENGTH, computeBodyDimensions, computeJugglingAnchor } from './config.js';
 
 /**
  * Evaluates open-loop periodic dynamic poses and parametric transitions between them.
@@ -165,6 +165,9 @@ export class DynamicPoseController {
     if (transitionConfig.customCurve === 'launchStandToMove') {
       // Align landing phase so the non-preferred leg finishes pushing off while the preferred leg completes the first forward stride
       toPhase = this.preferredFoot === 'left' ? Math.PI * 0.5 : Math.PI * 1.5;
+    } else if (transitionConfig.customCurve === 'scoopToJuggle') {
+      // Hand off to SJb right as the scooped ball reaches its hip-height apex (phi = pi)
+      toPhase = Math.PI;
     }
 
     this.transition = {
@@ -354,7 +357,11 @@ export class DynamicPoseController {
         tr.customCurve === 'fallToGroundFront' ||
         tr.customCurve === 'trapToStandingBall' ||
         tr.customCurve === 'brakeRunToStand' ||
-        tr.customCurve === 'launchStandToMove'
+        tr.customCurve === 'launchStandToMove' ||
+        tr.customCurve === 'stepBallControl' ||
+        tr.customCurve === 'scoopToJuggle' ||
+        tr.customCurve === 'dropFromJuggle' ||
+        tr.customCurve === 'stepWideStance'
       ) {
         let customBlended;
         if (tr.customCurve === 'standUpFromBack') {
@@ -369,6 +376,14 @@ export class DynamicPoseController {
           customBlended = this.#evaluateBrakeRunToStand(fromState, toState, rawT);
         } else if (tr.customCurve === 'launchStandToMove') {
           customBlended = this.#evaluateLaunchStandToMove(fromState, toState, rawT, tr);
+        } else if (tr.customCurve === 'stepBallControl') {
+          customBlended = this.#evaluateStepBallControl(fromState, toState, rawT);
+        } else if (tr.customCurve === 'scoopToJuggle') {
+          customBlended = this.#evaluateScoopToJuggle(fromState, toState, rawT);
+        } else if (tr.customCurve === 'dropFromJuggle') {
+          customBlended = this.#evaluateDropFromJuggle(fromState, toState, rawT);
+        } else if (tr.customCurve === 'stepWideStance') {
+          customBlended = this.#evaluateStepWideStance(fromState, toState, rawT);
         } else {
           customBlended = this.#evaluateTrapToStandingBall(fromState, toState, rawT, tr);
         }
@@ -991,6 +1006,275 @@ export class DynamicPoseController {
       rightElbowPitch: lerp(baseState.rightElbowPitch, isLeftPreferred ? oppArmElbowTarget : sameArmElbowTarget, armPoseBlend),
       flatFootBlend: baseState.flatFootBlend,
       translationalSpeed
+    };
+  }
+
+  #evaluateStepBallControl(fromState, toState, t) {
+    const isLeftPreferred = this.preferredFoot === 'left';
+    const prefSide = isLeftPreferred ? 'left' : 'right';
+    const prefHipKey = `${prefSide}HipPitch`;
+    const prefKneeKey = `${prefSide}KneePitch`;
+    const prefAnkleKey = `${prefSide}AnklePitch`;
+    const prefFlatKey = `${prefSide}FlatFootBlend`;
+
+    const alpha = smoothstep(t);
+    const liftArc = Math.sin(t * Math.PI);
+    const blended = lerpPoseState(fromState, toState, alpha);
+
+    // Lift the strong foot high enough above the crown of the ball before placing it on/off the ball
+    return {
+      ...blended,
+      [prefHipKey]: blended[prefHipKey] + 0.46 * liftArc,
+      [prefKneeKey]: blended[prefKneeKey] + 0.78 * liftArc,
+      [prefAnkleKey]: blended[prefAnkleKey] + 0.10 * liftArc,
+      [prefFlatKey]: lerp(fromState[prefFlatKey] ?? 1.0, toState[prefFlatKey] ?? 1.0, alpha) * (1 - 0.25 * liftArc)
+    };
+  }
+
+  #solveLegIK(pelvisWorldY, pelvisPitch, targetAnkleY, targetAnkleZ, spread) {
+    const d = this.bodyDimensions;
+    const hipY = pelvisWorldY - (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch);
+    const hipZ = -(d.pelvisHeight * 0.5) * Math.sin(pelvisPitch);
+    const cosSpread = Math.cos(spread);
+    const dy = (hipY - targetAnkleY) / cosSpread;
+    const dz = (targetAnkleZ - hipZ) / cosSpread;
+    const l1 = d.thighLength;
+    const l2 = d.shinLength;
+    const reach = Math.max(Math.abs(l1 - l2) + 0.02, Math.min(0.996 * (l1 + l2), Math.hypot(dy, dz)));
+    const cosKnee = Math.max(-1, Math.min(1, (l1 * l1 + l2 * l2 - reach * reach) / (2 * l1 * l2)));
+    const kneePitch = Math.PI - Math.acos(cosKnee);
+    const cosAlpha = Math.max(-1, Math.min(1, (l1 * l1 + reach * reach - l2 * l2) / (2 * l1 * reach)));
+    const thighForward = Math.atan2(dz, dy) + Math.acos(cosAlpha);
+    return { hipPitch: pelvisPitch + thighForward, kneePitch };
+  }
+
+  #evaluateScoopToJuggle(fromState, toState, t) {
+    const d = this.bodyDimensions;
+    const legScale = this.#getLegScale();
+    const standingPelvisHeight = d.thighLength + d.shinLength + d.footHeight + d.pelvisHeight * 0.5;
+    const isLeftPreferred = this.preferredFoot === 'left';
+    const prefSign = isLeftPreferred ? 1 : -1;
+    const prefSide = isLeftPreferred ? 'left' : 'right';
+    const standSide = isLeftPreferred ? 'right' : 'left';
+
+    const anchor = computeJugglingAnchor(d);
+    const ballR = Config.ball.radius;
+    const scbBallZ = d.footLength * 0.72 + ballR + (Config.ball.dribble.standingControlBall?.gap ?? 0.05);
+
+    // Phase 1 (0.00 -> 0.36): short crisp withdraw off top of ball, tucking toe right at base of ball
+    // Phase 2a (0.36 -> 0.68): lean torso slightly back, reach arms forward for balance,
+    //   and scoop flat foot up-and-forward along a 45-degree trajectory lifting the ball
+    // Phase 2b (0.68 -> 1.00): settle foot to SJb(pi) hover while scooped ball arcs to hip-height apex
+    const p1End = 0.36;
+    const scoopEnd = 0.68;
+
+    const base = lerpPoseState(fromState, toState, smoothstep(t));
+
+    // Phase 2 torso backward lean + forward-reaching balance arms
+    const leanEnv = smoothstep((t - 0.24) / 0.20) * (1 - smoothstep((t - 0.68) / 0.30));
+    const pelvisPitch = base.pelvisPitch - 0.12 * leanEnv;
+    const chestPitch = base.chestPitch - 0.16 * leanEnv;
+    const headPitch = base.headPitch + 0.32 * leanEnv;
+
+    const standSpread = Math.abs(base[`${standSide}HipRoll`] || 0.18);
+    const standHip = base[`${standSide}HipPitch`];
+    const standKnee = base[`${standSide}KneePitch`] + 0.08 * leanEnv;
+    const standThighPitch = pelvisPitch - standHip;
+    const standShinPitch = standThighPitch + standKnee;
+    const actualAnkleDrop =
+      (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch) +
+      d.thighLength * Math.cos(standThighPitch) * Math.cos(standSpread) +
+      d.shinLength * Math.cos(standShinPitch) * Math.cos(standSpread);
+    const nominalAnkleDrop = d.pelvisHeight * 0.5 + d.thighLength + d.shinLength;
+    const pelvisOffsetY = actualAnkleDrop - nominalAnkleDrop;
+    const pelvisWorldY = standingPelvisHeight + pelvisOffsetY;
+
+    // Key ankle waypoints for the strong foot (always parallel to the ground during scoop):
+    // A: SCb start (sole on top of ball)
+    const startAnkleY = ballR * 2 + d.footHeight;
+    const startAnkleZ = scbBallZ - d.footLength * 0.22;
+    // B: tucked behind/under ball with toe right next to ball's lower rear edge (no ball clipping)
+    const tuckAnkleY = 0.015 + d.footHeight;
+    const tuckAnkleZ = scbBallZ - ballR - d.footLength * 0.72 - 0.015;
+    // C: pure 45-degree scoop peak (equal forward dz and upward dy = scoopLift)
+    const scoopLift = anchor.tapSoleY - 0.015;
+    const scoopEndAnkleY = tuckAnkleY + scoopLift;
+    const scoopEndAnkleZ = Math.min(anchor.ankleZ, tuckAnkleZ + scoopLift);
+    // D: SJb(phi = pi) low hover directly below the ball's vertical juggling line
+    const endAnkleY = anchor.lowSoleY + d.footHeight;
+    const endAnkleZ = anchor.ankleZ;
+
+    let targetAnkleY, targetAnkleZ;
+    if (t <= p1End) {
+      // Short step back and down behind the ball, clearing the ball's rear shoulder
+      const u = t / p1End;
+      const sU = smoothstep(u);
+      const backFirst = smoothstep(Math.min(1, u / 0.65));
+      const dropAfter = smoothstep(Math.max(0, (u - 0.30) / 0.70));
+      targetAnkleZ = lerp(startAnkleZ, tuckAnkleZ, backFirst);
+      targetAnkleY = lerp(startAnkleY, tuckAnkleY, dropAfter) + 0.04 * legScale * Math.sin(u * Math.PI);
+    } else if (t <= scoopEnd) {
+      // 45-degree forward-and-upward scoop motion with foot strictly parallel to ground
+      const u = smoothstep((t - p1End) / (scoopEnd - p1End));
+      targetAnkleY = lerp(tuckAnkleY, scoopEndAnkleY, u);
+      targetAnkleZ = lerp(tuckAnkleZ, scoopEndAnkleZ, u);
+    } else {
+      // Settle smoothly to SJb(pi) hover while the scooped ball reaches apex
+      const u = smoothstep((t - scoopEnd) / (1 - scoopEnd));
+      targetAnkleY = lerp(scoopEndAnkleY, endAnkleY, u);
+      targetAnkleZ = lerp(scoopEndAnkleZ, endAnkleZ, u);
+    }
+
+    const prefSpread = Math.abs(base[`${prefSide}HipRoll`] || 0.02);
+    const { hipPitch: prefHip, kneePitch: prefKnee } = this.#solveLegIK(
+      pelvisWorldY,
+      pelvisPitch,
+      targetAnkleY,
+      targetAnkleZ,
+      prefSpread
+    );
+
+    // Arms reach forward for balance during the backward torso lean & scoop
+    const leftShoulderPitch = lerp(base.leftShoulderPitch, -0.62, leanEnv * 0.85);
+    const rightShoulderPitch = lerp(base.rightShoulderPitch, -0.62, leanEnv * 0.85);
+    const leftShoulderRoll = base.leftShoulderRoll + 0.14 * leanEnv;
+    const rightShoulderRoll = base.rightShoulderRoll - 0.14 * leanEnv;
+    const leftElbowPitch = lerp(base.leftElbowPitch, 0.44, leanEnv * 0.7);
+    const rightElbowPitch = lerp(base.rightElbowPitch, 0.44, leanEnv * 0.7);
+
+    return {
+      ...base,
+      pelvisOffsetY,
+      pelvisPitch,
+      chestPitch,
+      headPitch,
+      [`${standSide}HipPitch`]: standHip,
+      [`${standSide}KneePitch`]: standKnee,
+      [`${standSide}FlatFootBlend`]: 1.0,
+      [`${prefSide}HipPitch`]: prefHip,
+      [`${prefSide}HipRoll`]: prefSign * prefSpread,
+      [`${prefSide}KneePitch`]: prefKnee,
+      [`${prefSide}AnklePitch`]: 0,
+      [`${prefSide}AnkleRoll`]: 0,
+      [`${prefSide}FlatFootBlend`]: 1.0,
+      leftShoulderPitch,
+      leftShoulderRoll,
+      leftElbowPitch,
+      rightShoulderPitch,
+      rightShoulderRoll,
+      rightElbowPitch,
+      translationalSpeed: 0.0
+    };
+  }
+
+  #evaluateDropFromJuggle(fromState, toState, t) {
+    const d = this.bodyDimensions;
+    const standingPelvisHeight = d.thighLength + d.shinLength + d.footHeight + d.pelvisHeight * 0.5;
+    const isLeftPreferred = this.preferredFoot === 'left';
+    const prefSign = isLeftPreferred ? 1 : -1;
+    const prefSide = isLeftPreferred ? 'left' : 'right';
+    const standSide = isLeftPreferred ? 'right' : 'left';
+
+    // Phase 1 (0.00 -> 0.54): withdraw juggling foot cleanly behind the dropping ball as it falls to turf
+    // Phase 2 (0.54 -> 1.00): lift foot cleanly over the settled ball and place sole on top (SCb)
+    const dropEnd = 0.54;
+    const base = lerpPoseState(fromState, toState, smoothstep(t));
+
+    const pelvisPitch = base.pelvisPitch;
+    const standSpread = Math.abs(base[`${standSide}HipRoll`] || 0.18);
+    const standHip = base[`${standSide}HipPitch`];
+    const standKnee = base[`${standSide}KneePitch`];
+    const standThighPitch = pelvisPitch - standHip;
+    const standShinPitch = standThighPitch + standKnee;
+    const actualAnkleDrop =
+      (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch) +
+      d.thighLength * Math.cos(standThighPitch) * Math.cos(standSpread) +
+      d.shinLength * Math.cos(standShinPitch) * Math.cos(standSpread);
+    const nominalAnkleDrop = d.pelvisHeight * 0.5 + d.thighLength + d.shinLength;
+    const pelvisOffsetY = actualAnkleDrop - nominalAnkleDrop;
+    const pelvisWorldY = standingPelvisHeight + pelvisOffsetY;
+
+    const ballR = Config.ball.radius;
+    const scbBallZ = d.footLength * 0.72 + ballR + (Config.ball.dribble.standingControlBall?.gap ?? 0.05);
+    const endAnkleY = ballR * 2 + d.footHeight;
+    const endAnkleZ = scbBallZ - d.footLength * 0.22;
+
+    // Wait-stance ankle position safely behind the dropping ball
+    const waitAnkleY = d.footHeight + 0.02;
+    const waitAnkleZ = scbBallZ - ballR - d.footLength * 0.72 - 0.04;
+
+    const prefSpread = Math.abs(base[`${prefSide}HipRoll`] || 0.02);
+    const waitIK = this.#solveLegIK(pelvisWorldY, pelvisPitch, waitAnkleY, waitAnkleZ, prefSpread);
+
+    let prefHip, prefKnee;
+    if (t <= dropEnd) {
+      const u = smoothstep(t / dropEnd);
+      prefHip = lerp(fromState[`${prefSide}HipPitch`], waitIK.hipPitch, u);
+      prefKnee = lerp(fromState[`${prefSide}KneePitch`], waitIK.kneePitch, u);
+    } else {
+      const u = (t - dropEnd) / (1 - dropEnd);
+      const sU = smoothstep(u);
+      const liftArc = Math.sin(u * Math.PI);
+      // Lift foot cleanly high above the crown of the ball before placing sole down onto SCb
+      const stepAnkleY = lerp(waitAnkleY, endAnkleY, smoothstep(Math.min(1, u / 0.65))) + 0.14 * liftArc;
+      const stepAnkleZ = lerp(waitAnkleZ, endAnkleZ, smoothstep(Math.max(0, (u - 0.22) / 0.78)));
+      const stepIK = this.#solveLegIK(pelvisWorldY, pelvisPitch, stepAnkleY, stepAnkleZ, prefSpread);
+      prefHip = lerp(stepIK.hipPitch, toState[`${prefSide}HipPitch`], sU * sU);
+      prefKnee = lerp(stepIK.kneePitch, toState[`${prefSide}KneePitch`], sU * sU);
+    }
+
+    return {
+      ...base,
+      pelvisOffsetY,
+      [`${standSide}FlatFootBlend`]: 1.0,
+      [`${prefSide}HipPitch`]: prefHip,
+      [`${prefSide}HipRoll`]: prefSign * prefSpread,
+      [`${prefSide}KneePitch`]: prefKnee,
+      [`${prefSide}AnklePitch`]: 0,
+      [`${prefSide}AnkleRoll`]: 0,
+      [`${prefSide}FlatFootBlend`]: 1.0,
+      translationalSpeed: 0.0
+    };
+  }
+
+  #evaluateStepWideStance(fromState, toState, t) {
+    const d = this.bodyDimensions;
+    const isLeftPreferred = this.preferredFoot === 'left';
+    const prefSign = isLeftPreferred ? 1 : -1;
+    const prefSide = isLeftPreferred ? 'left' : 'right';
+    const standSide = isLeftPreferred ? 'right' : 'left';
+
+    const alpha = smoothstep(t);
+    const stepArc = Math.sin(t * Math.PI);
+    const blended = lerpPoseState(fromState, toState, alpha);
+
+    // Keep the non-preferred (standing) foot planted flat on y = 0 throughout the step
+    const pelvisPitch = blended.pelvisPitch;
+    const standSpread = Math.abs(blended[`${standSide}HipRoll`] || 0);
+    const standHip = blended[`${standSide}HipPitch`];
+    const standKnee = blended[`${standSide}KneePitch`];
+    const standThighPitch = pelvisPitch - standHip;
+    const standShinPitch = standThighPitch + standKnee;
+    const actualAnkleDrop =
+      (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch) +
+      d.thighLength * Math.cos(standThighPitch) * Math.cos(standSpread) +
+      d.shinLength * Math.cos(standShinPitch) * Math.cos(standSpread);
+    const nominalAnkleDrop = d.pelvisHeight * 0.5 + d.thighLength + d.shinLength;
+    const pelvisOffsetY = actualAnkleDrop - nominalAnkleDrop;
+
+    // Strong foot lifts slightly to step sideways out into / back from SW,
+    // with a gentle weight shift over the standing leg and smooth forward clearance for folding arms
+    return {
+      ...blended,
+      pelvisOffsetY,
+      pelvisOffsetX: blended.pelvisOffsetX - prefSign * 0.04 * stepArc,
+      [`${standSide}FlatFootBlend`]: 1.0,
+      [`${prefSide}HipPitch`]: blended[`${prefSide}HipPitch`] + 0.20 * stepArc,
+      [`${prefSide}KneePitch`]: blended[`${prefSide}KneePitch`] + 0.42 * stepArc,
+      [`${prefSide}FlatFootBlend`]: 1.0 - 0.35 * stepArc,
+      leftShoulderPitch: blended.leftShoulderPitch - 0.18 * stepArc,
+      rightShoulderPitch: blended.rightShoulderPitch - 0.18 * stepArc,
+      translationalSpeed: 0.0
     };
   }
 
@@ -1764,6 +2048,235 @@ export class DynamicPoseController {
         rightShoulderYaw: -shoulderYawAbs,
         rightShoulderRoll: shoulderRollDrop,
         rightElbowPitch: elbowPitch,
+        translationalSpeed: 0.0
+      };
+    }
+
+    if (poseName === 'standingJugglingBall') {
+      const tapWave = Math.cos(phi); // +1 at phi=0 (foot UP tapping ball), -1 at phi=pi (foot DOWN, ball at apex)
+      const lift = 0.5 + 0.5 * tapWave;
+      const u = ((phi % TWO_PI) + TWO_PI) % TWO_PI / TWO_PI;
+      const ballParabola = 4 * u * (1 - u); // 0 at foot tap, 1 at hip-height apex
+
+      const isLeftPreferred = this.preferredFoot === 'left';
+      const prefSign = isLeftPreferred ? 1 : -1;
+      const prefSide = isLeftPreferred ? 'left' : 'right';
+      const standSide = isLeftPreferred ? 'right' : 'left';
+      const oppSide = standSide;
+
+      // Standing leg stays bent with foot planted flat on y = 0
+      const standKnee = pose.kneeFlexion - pose.kneeBounceAmplitude * tapWave;
+      const standHip = pose.hipBaseFlexion - pose.kneeBounceAmplitude * 0.5 * tapWave;
+      const standSpread = pose.hipStanceSpread;
+      const prefSpread = pose.prefHipSpread ?? 0.02;
+      const pelvisPitch = pose.pelvisLean;
+      const chestPitch = pose.chestLean;
+      const chestYaw = -prefSign * pose.chestYawAmplitude * tapWave;
+
+      const standThighPitch = pelvisPitch - standHip;
+      const standShinPitch = standThighPitch + standKnee;
+      const actualAnkleDrop =
+        (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch) +
+        d.thighLength * Math.cos(standThighPitch) * Math.cos(standSpread) +
+        d.shinLength * Math.cos(standShinPitch) * Math.cos(standSpread);
+      const nominalAnkleDrop = d.pelvisHeight * 0.5 + d.thighLength + d.shinLength;
+      const pelvisOffsetY = actualAnkleDrop - nominalAnkleDrop;
+      const pelvisWorldY = standingPelvisHeight + pelvisOffsetY;
+
+      // Juggling leg: almost fully extended with foot strictly parallel to the ground;
+      // rises and dips smoothly while keeping the foot directly below the ball's vertical line
+      const anchor = computeJugglingAnchor(d);
+      const targetAnkleY = lerp(anchor.lowSoleY, anchor.tapSoleY, lift) + d.footHeight;
+      const targetAnkleZ = anchor.ankleZ;
+
+      const hipY = pelvisWorldY - (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch);
+      const hipZ = -(d.pelvisHeight * 0.5) * Math.sin(pelvisPitch);
+      const cosPrefSpread = Math.cos(prefSpread);
+      const dy = (hipY - targetAnkleY) / cosPrefSpread;
+      const dz = (targetAnkleZ - hipZ) / cosPrefSpread;
+
+      const l1 = d.thighLength;
+      const l2 = d.shinLength;
+      const reach = Math.max(Math.abs(l1 - l2) + 0.02, Math.min(0.996 * (l1 + l2), Math.hypot(dy, dz)));
+      const cosKnee = Math.max(-1, Math.min(1, (l1 * l1 + l2 * l2 - reach * reach) / (2 * l1 * l2)));
+      const prefKnee = Math.PI - Math.acos(cosKnee);
+      const cosAlpha = Math.max(-1, Math.min(1, (l1 * l1 + reach * reach - l2 * l2) / (2 * l1 * reach)));
+      const thighForward = Math.atan2(dz, dy) + Math.acos(cosAlpha);
+      const prefHip = pelvisPitch + thighForward;
+
+      // Arms alternate with the juggling rhythm (elbows slightly bent):
+      // when juggling foot is UP tapping the ball (tapWave = +1), opposite arm is FORWARD (pitch < 0)
+      const oppArmPitch = -pose.shoulderSwingAmplitude * tapWave;
+      const prefArmPitch = pose.shoulderSwingAmplitude * tapWave;
+      const oppElbow = pose.elbowBaseFlexion + pose.elbowSwingAmplitude * Math.max(0, tapWave);
+      const prefElbow = pose.elbowBaseFlexion + pose.elbowSwingAmplitude * Math.max(0, -tapWave);
+
+      return {
+        pelvisOffsetY,
+        pelvisOffsetX: -prefSign * 0.06,
+        pelvisOffsetZ: 0,
+        pelvisPitch,
+        pelvisYaw: -prefSign * 0.03,
+        pelvisRoll: prefSign * 0.04,
+        chestPitch,
+        chestYaw,
+        headPitch: pose.headLookDownPitch - pose.headTrackAmplitude * ballParabola,
+        headYaw: 0,
+        [`${standSide}HipPitch`]: standHip,
+        [`${standSide}HipRoll`]: -prefSign * standSpread,
+        [`${standSide}KneePitch`]: standKnee,
+        [`${standSide}AnklePitch`]: 0,
+        [`${standSide}AnkleRoll`]: 0,
+        [`${standSide}FlatFootBlend`]: 1.0,
+        [`${prefSide}HipPitch`]: prefHip,
+        [`${prefSide}HipRoll`]: prefSign * prefSpread,
+        [`${prefSide}KneePitch`]: prefKnee,
+        [`${prefSide}AnklePitch`]: 0,
+        [`${prefSide}AnkleRoll`]: 0,
+        [`${prefSide}FlatFootBlend`]: 1.0,
+        flatFootBlend: 1.0,
+        [`${oppSide}ShoulderPitch`]: oppArmPitch,
+        [`${oppSide}ShoulderYaw`]: 0,
+        [`${oppSide}ShoulderRoll`]: -prefSign * pose.shoulderAbduction,
+        [`${oppSide}ElbowPitch`]: oppElbow,
+        [`${prefSide}ShoulderPitch`]: prefArmPitch,
+        [`${prefSide}ShoulderYaw`]: 0,
+        [`${prefSide}ShoulderRoll`]: prefSign * pose.shoulderAbduction,
+        [`${prefSide}ElbowPitch`]: prefElbow,
+        translationalSpeed: 0.0
+      };
+    }
+
+    if (poseName === 'standingControlBall') {
+      const twist = Math.sin(phi);
+      const isLeftPreferred = this.preferredFoot === 'left';
+      const prefSign = isLeftPreferred ? 1 : -1;
+      const prefSide = isLeftPreferred ? 'left' : 'right';
+      const standSide = isLeftPreferred ? 'right' : 'left';
+
+      const standKnee = pose.kneeFlexion + pose.kneeOscillationAmplitude * twist;
+      const standHip = pose.hipBaseFlexion + pose.kneeOscillationAmplitude * 0.5 * twist;
+      const standSpread = pose.hipStanceSpread;
+      const prefSpread = pose.prefHipSpread ?? 0.10;
+      const pelvisPitch = pose.pelvisLean;
+      const chestPitch = pose.chestLean + pose.chestPitchAmplitude * twist;
+      const chestYaw = pose.chestYawAmplitude * twist;
+
+      // Keep standing foot firmly anchored on y = 0
+      const standThighPitch = pelvisPitch - standHip;
+      const standShinPitch = standThighPitch + standKnee;
+      const actualAnkleDrop =
+        (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch) +
+        d.thighLength * Math.cos(standThighPitch) * Math.cos(standSpread) +
+        d.shinLength * Math.cos(standShinPitch) * Math.cos(standSpread);
+      const nominalAnkleDrop = d.pelvisHeight * 0.5 + d.thighLength + d.shinLength;
+      const pelvisOffsetY = actualAnkleDrop - nominalAnkleDrop;
+      const pelvisWorldY = standingPelvisHeight + pelvisOffsetY;
+
+      // Analytical 2-link leg IK placing the strong foot sole squarely on top of the stationary ball
+      const ballRadius = Config.ball.radius;
+      const ballGap = Config.ball.dribble.standingControlBall?.gap ?? 0.05;
+      const ballZ = d.footLength * 0.72 + ballRadius + ballGap;
+      const targetAnkleY = ballRadius * 2 + d.footHeight;
+      const targetAnkleZ = ballZ - d.footLength * 0.22;
+
+      const hipY = pelvisWorldY - (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch);
+      const hipZ = -(d.pelvisHeight * 0.5) * Math.sin(pelvisPitch);
+      const cosPrefSpread = Math.cos(prefSpread);
+      const dy = (hipY - targetAnkleY) / cosPrefSpread;
+      const dz = (targetAnkleZ - hipZ) / cosPrefSpread;
+
+      const l1 = d.thighLength;
+      const l2 = d.shinLength;
+      const reach = Math.max(Math.abs(l1 - l2) + 0.02, Math.min(0.995 * (l1 + l2), Math.hypot(dy, dz)));
+      const cosKnee = Math.max(-1, Math.min(1, (l1 * l1 + l2 * l2 - reach * reach) / (2 * l1 * l2)));
+      const prefKnee = Math.PI - Math.acos(cosKnee);
+      const cosAlpha = Math.max(-1, Math.min(1, (l1 * l1 + reach * reach - l2 * l2) / (2 * l1 * reach)));
+      const thighForward = Math.atan2(dz, dy) + Math.acos(cosAlpha);
+      const prefHip = pelvisPitch + thighForward;
+
+      return {
+        pelvisOffsetY,
+        pelvisOffsetX: -prefSign * 0.045,
+        pelvisOffsetZ: 0,
+        pelvisPitch,
+        pelvisYaw: -prefSign * 0.04,
+        pelvisRoll: prefSign * 0.035,
+        chestPitch,
+        chestYaw,
+        headPitch: pose.headPitchCompensation - pose.chestPitchAmplitude * 0.5 * twist,
+        headYaw: 0,
+        [`${standSide}HipPitch`]: standHip,
+        [`${standSide}HipRoll`]: -prefSign * standSpread,
+        [`${standSide}KneePitch`]: standKnee,
+        [`${standSide}AnklePitch`]: 0,
+        [`${standSide}AnkleRoll`]: 0,
+        [`${standSide}FlatFootBlend`]: 1.0,
+        [`${prefSide}HipPitch`]: prefHip,
+        [`${prefSide}HipRoll`]: prefSign * prefSpread,
+        [`${prefSide}KneePitch`]: prefKnee,
+        [`${prefSide}AnklePitch`]: 0,
+        [`${prefSide}AnkleRoll`]: 0,
+        [`${prefSide}FlatFootBlend`]: 1.0,
+        flatFootBlend: 1.0,
+        leftShoulderPitch: pose.shoulderBasePitch + 0.09 * twist,
+        leftShoulderYaw: -pose.shoulderCounterYaw * twist,
+        leftShoulderRoll: pose.shoulderAbduction,
+        leftElbowPitch: pose.elbowFlexion + 0.05 * twist,
+        rightShoulderPitch: pose.shoulderBasePitch - 0.09 * twist,
+        rightShoulderYaw: -pose.shoulderCounterYaw * twist,
+        rightShoulderRoll: -pose.shoulderAbduction,
+        rightElbowPitch: pose.elbowFlexion - 0.05 * twist,
+        translationalSpeed: 0.0
+      };
+    }
+
+    if (poseName === 'standingWide') {
+      const nod = Math.sin(phi);
+      const pelvisPitch = pose.pelvisLean;
+      const hipFlex = pose.hipBaseFlexion;
+      const kneeFlex = pose.kneeFlexion;
+      const legSpread = pose.hipStanceSpread;
+
+      const thighWorldPitch = pelvisPitch - hipFlex;
+      const shinWorldPitch = thighWorldPitch + kneeFlex;
+      const actualAnkleDrop =
+        (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch) +
+        d.thighLength * Math.cos(thighWorldPitch) * Math.cos(legSpread) +
+        d.shinLength * Math.cos(shinWorldPitch) * Math.cos(legSpread);
+      const nominalAnkleDrop = d.pelvisHeight * 0.5 + d.thighLength + d.shinLength;
+
+      return {
+        pelvisOffsetY: actualAnkleDrop - nominalAnkleDrop,
+        pelvisOffsetX: 0,
+        pelvisOffsetZ: 0,
+        pelvisPitch,
+        pelvisYaw: 0,
+        pelvisRoll: 0,
+        chestPitch: pose.chestLean,
+        chestYaw: 0,
+        headPitch: pose.headBasePitch + pose.headNodAmplitude * nod,
+        headYaw: 0,
+        leftHipPitch: hipFlex,
+        leftHipRoll: legSpread,
+        leftKneePitch: kneeFlex,
+        leftAnklePitch: 0,
+        leftAnkleRoll: 0,
+        rightHipPitch: hipFlex,
+        rightHipRoll: -legSpread,
+        rightKneePitch: kneeFlex,
+        rightAnklePitch: 0,
+        rightAnkleRoll: 0,
+        flatFootBlend: 1.0,
+        // Crossed arms at chest height (left forearm slightly over right, clear of chest front face)
+        leftShoulderPitch: -0.44,
+        leftShoulderYaw: -1.18,
+        leftShoulderRoll: 0.34,
+        leftElbowPitch: 1.50,
+        rightShoulderPitch: -0.32,
+        rightShoulderYaw: 1.18,
+        rightShoulderRoll: -0.34,
+        rightElbowPitch: 1.38,
         translationalSpeed: 0.0
       };
     }

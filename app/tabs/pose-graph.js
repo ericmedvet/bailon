@@ -5,14 +5,17 @@ const POSE_GRAPH_VIEWBOX = { width: 286, height: 304 };
 const POSE_GRAPH_NODE_RADIUS = 13;
 
 const POSE_GRAPH_NODE_POSITIONS = {
-  groundFront:  { x: 26,  y: 62 },
-  groundBack:   { x: 26,  y: 172 },
-  standing:     { x: 100, y: 62 },
-  walking:      { x: 100, y: 152 },
-  running:      { x: 100, y: 242 },
-  standingBall: { x: 244, y: 62 },
-  walkingBall:  { x: 244, y: 152 },
-  runningBall:  { x: 244, y: 242 }
+  standingWide:         { x: 26,  y: 18 },
+  groundFront:          { x: 26,  y: 62 },
+  groundBack:          { x: 26,  y: 172 },
+  standing:            { x: 100, y: 62 },
+  walking:             { x: 100, y: 152 },
+  running:             { x: 100, y: 242 },
+  standingControlBall:  { x: 192, y: 18 },
+  standingJugglingBall: { x: 258, y: 18 },
+  standingBall:        { x: 244, y: 62 },
+  walkingBall:         { x: 244, y: 152 },
+  runningBall:         { x: 244, y: 242 }
 };
 
 function createSvgElement(tag, attrs = {}) {
@@ -417,7 +420,7 @@ export class PoseGraphView {
         y: '0.5',
         'text-anchor': 'middle',
         'dominant-baseline': 'central',
-        'font-size': '9',
+        'font-size': poseCfg.label.length >= 3 ? '7.5' : '9',
         'font-weight': '700',
         fill: '#334155'
       });

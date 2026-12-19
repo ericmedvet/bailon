@@ -239,9 +239,21 @@ export const Config = {
         static: true,
         gap: 0.04            // Stationary clearance in front of preferred foot toe (m)
       },
+      standingControlBall: {
+        static: true,
+        gap: 0.05            // Stationary ball under preferred foot sole (m)
+      },
+      standingJugglingBall: {
+        juggling: true,
+        tapClearance: 0.015, // Crisp close contact between instep top and ball bottom (m)
+        lowHoverHeight: 0.14,
+        tapHeight: 0.28,
+        footLongitudinalRatio: 0.80, // Ball center sits vertically above 80% from heel to toe
+        tapExtensionRatio: 0.985     // Nearly fully extended juggling leg at ball tap
+      },
       walkingBall: {
-        minGap: 0.02,        // Contact clearance in front of preferred foot toe (m)
-        maxGap: 0.44,        // Max elastic extension ahead of foot (m)
+        minGap: 0.015,       // Crisp close contact ahead of peak forward toe reach (m)
+        maxGap: 0.34,        // Realistic elastic push ahead of walking stride (m)
         peakHeight: 0.0,     // Ball stays strictly on ground (y = 0) while walking
         touchesPerCycle: 1,  // Elastic push-and-return cycles per gait period
         pushSplit: 0.26,     // Smoother forward push phase after foot strike
@@ -249,9 +261,9 @@ export const Config = {
         returnSharpness: 1.05
       },
       runningBall: {
-        minGap: 0.03,        // Contact clearance in front of preferred foot toe (m)
-        maxGap: 0.80,        // ~70% of previous max extension ahead while sprinting (m)
-        peakHeight: 0.22,    // Peak height (m) during outbound parabola only
+        minGap: 0.015,       // Crisp close contact ahead of peak forward toe reach (m)
+        maxGap: 0.62,        // Realistic sprint push ahead of running stride (m)
+        peakHeight: 0.20,    // Peak height (m) during outbound parabola only
         touchesPerCycle: 1,  // Elastic push-and-return cycles per stride period
         pushSplit: 0.20,     // Crisp forward kick phase before long elastic return
         pushSharpness: 4.0,  // Sharp initial burst followed by rapid deceleration
@@ -356,6 +368,21 @@ export const Config = {
       elbowFlexion: 0.68,
       headPitchCompensation: -0.24
     },
+    standingWide: {
+      type: 'periodic',
+      label: 'SW',
+      title: 'Standing Wide (Crossed Arms)',
+      translationalSpeed: 0.0,
+      cycleFrequency: 0.85,
+      // Angle matching a 175 cm person with 65 cm foot spacing (~16 deg per leg)
+      hipStanceSpread: 0.279,
+      hipBaseFlexion: 0.05,
+      kneeFlexion: 0.10,
+      pelvisLean: 0.02,
+      chestLean: 0.0,
+      headBasePitch: 0.02,
+      headNodAmplitude: 0.085
+    },
     walking: {
       type: 'periodic',
       label: 'W',
@@ -422,6 +449,50 @@ export const Config = {
       shoulderCounterYaw: 0.22,
       elbowFlexion: 0.68,
       headPitchCompensation: -0.24
+    },
+    standingControlBall: {
+      type: 'periodic',
+      label: 'SCb',
+      title: 'Standing Control with Ball (Foot on Ball)',
+      hasBall: true,
+      translationalSpeed: 0.0,
+      cycleFrequency: 0.78,
+      hipStanceSpread: 0.20,
+      prefHipSpread: 0.02,
+      hipBaseFlexion: 0.22,
+      kneeFlexion: 0.44,
+      kneeOscillationAmplitude: 0.07,
+      pelvisLean: 0.11,
+      chestLean: 0.16,
+      chestPitchAmplitude: 0.045,
+      chestYawAmplitude: 0.10,
+      shoulderAbduction: 0.30,
+      shoulderBasePitch: 0.12,
+      shoulderCounterYaw: 0.14,
+      elbowFlexion: 0.62,
+      headPitchCompensation: -0.06
+    },
+    standingJugglingBall: {
+      type: 'periodic',
+      label: 'SJb',
+      title: 'Standing Juggling with Ball',
+      hasBall: true,
+      translationalSpeed: 0.0,
+      cycleFrequency: 1.50,
+      hipStanceSpread: 0.16,
+      prefHipSpread: 0.02,
+      hipBaseFlexion: 0.24,
+      kneeFlexion: 0.46,
+      kneeBounceAmplitude: 0.07,
+      pelvisLean: 0.02,
+      chestLean: 0.02,
+      chestYawAmplitude: 0.08,
+      shoulderAbduction: 0.36,
+      shoulderSwingAmplitude: 0.34,
+      elbowBaseFlexion: 0.50,
+      elbowSwingAmplitude: 0.10,
+      headLookDownPitch: 0.48,
+      headTrackAmplitude: 0.14
     },
     walkingBall: {
       type: 'periodic',
@@ -508,6 +579,8 @@ export const Config = {
   transitions: {
     'standing->walking': { duration: 0.36, arcDip: 0.0, customCurve: 'launchStandToMove' },
     'walking->standing': { duration: 0.42, arcDip: 0.030 },
+    'standing->standingWide': { duration: 0.52, arcDip: 0.0, customCurve: 'stepWideStance' },
+    'standingWide->standing': { duration: 0.52, arcDip: 0.0, customCurve: 'stepWideStance' },
     'walking->running':  { duration: 0.36, arcDip: 0.0, customCurve: 'shiftGait' },
     'running->walking':  { duration: 0.38, arcDip: 0.030 },
     'standing->running': { duration: 0.42, arcDip: 0.0, customCurve: 'launchStandToMove' },
@@ -532,6 +605,11 @@ export const Config = {
     'running->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,
     'walking->walkingBall':   TRAP_IN_MOTION_TRANSITION,
     'running->runningBall':   TRAP_IN_MOTION_TRANSITION,
+
+    'standingBall->standingControlBall': { duration: 0.42, arcDip: 0.0, customCurve: 'stepBallControl' },
+    'standingControlBall->standingBall': { duration: 0.42, arcDip: 0.0, customCurve: 'stepBallControl' },
+    'standingControlBall->standingJugglingBall': { duration: 0.96, arcDip: 0.0, customCurve: 'scoopToJuggle' },
+    'standingJugglingBall->standingControlBall': { duration: 0.96, arcDip: 0.0, customCurve: 'dropFromJuggle' },
 
     'standing->standing':     FIRST_TOUCH_KICK_TRANSITION,
     'walking->walking':       FIRST_TOUCH_KICK_TRANSITION,
@@ -654,4 +732,47 @@ export function computeBodyDimensions(physique) {
     hipOffset,
     shoulderOffset
   };
+}
+
+/**
+ * Computes the synchronized juggling ankle Z and vertical ball Z (at 80% along the foot
+ * toward the toe) for SJb so the nearly-extended juggling leg never intersects the ball.
+ */
+export function computeJugglingAnchor(d) {
+  const pose = Config.poses.standingJugglingBall;
+  const dribble = Config.ball.dribble.standingJugglingBall;
+  const legScale = d.hipHeight / REFERENCE_LEG_LENGTH;
+
+  const pelvisPitch = pose.pelvisLean || 0;
+  const standSpread = pose.hipStanceSpread || 0.16;
+  const prefSpread = pose.prefHipSpread ?? 0.02;
+  const standKnee0 = pose.kneeFlexion - pose.kneeBounceAmplitude;
+  const standHip0 = pose.hipBaseFlexion - pose.kneeBounceAmplitude * 0.5;
+  const standThigh0 = pelvisPitch - standHip0;
+  const standShin0 = standThigh0 + standKnee0;
+
+  const pelvisWorldY0 =
+    (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch) +
+    d.thighLength * Math.cos(standThigh0) * Math.cos(standSpread) +
+    d.shinLength * Math.cos(standShin0) * Math.cos(standSpread) +
+    d.footHeight;
+
+  const hipY0 = pelvisWorldY0 - (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch);
+  const hipZ0 = -(d.pelvisHeight * 0.5) * Math.sin(pelvisPitch);
+  const tapSoleY = (dribble.tapHeight ?? 0.28) * legScale;
+  const lowSoleY = (dribble.lowHoverHeight ?? 0.14) * legScale;
+  const tapAnkleY = tapSoleY + d.footHeight;
+
+  const cosPrefSpread = Math.cos(prefSpread);
+  const maxReach = (d.thighLength + d.shinLength) * (dribble.tapExtensionRatio ?? 0.985);
+  const dy0 = Math.max(0, (hipY0 - tapAnkleY) / cosPrefSpread);
+  const dz0 = Math.sqrt(Math.max(0.04, maxReach * maxReach - dy0 * dy0));
+  const ankleZ = hipZ0 + dz0 * cosPrefSpread;
+
+  // Foot center is at ankleZ + 0.22*footLength, heel at ankleZ - 0.28*footLength
+  const ratio = dribble.footLongitudinalRatio ?? 0.80;
+  const ballZ = ankleZ + (ratio - 0.28) * d.footLength;
+  const tapInstepTopY = tapAnkleY;
+
+  return { ankleZ, ballZ, lowSoleY, tapSoleY, tapInstepTopY };
 }

@@ -11,8 +11,12 @@ export function smoothstep(t) {
 
 export function lerpPoseState(fromState, toState, alpha) {
   const result = {};
-  for (const key of Object.keys(fromState)) {
-    result[key] = lerp(fromState[key], toState[key], alpha);
+  const keys = new Set([...Object.keys(fromState), ...Object.keys(toState)]);
+  for (const key of keys) {
+    const isPerFootFlat = key === 'leftFlatFootBlend' || key === 'rightFlatFootBlend';
+    const a = fromState[key] !== undefined ? fromState[key] : (isPerFootFlat ? (fromState.flatFootBlend ?? 0) : 0);
+    const b = toState[key] !== undefined ? toState[key] : (isPerFootFlat ? (toState.flatFootBlend ?? 0) : 0);
+    result[key] = lerp(a, b, alpha);
   }
   return result;
 }

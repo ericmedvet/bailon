@@ -28,8 +28,8 @@ where:
 - **$P$ (Poses — nodes):** steady, open-loop **periodic** states in which a mannequin can remain indefinitely, parameterized by a cyclic phase $\phi \in [0, 2\pi)$ and a nominal forward speed $v_p \ge 0$.
   - **Notation:** uppercase initials identify the posture/gait; a trailing lowercase **`b`** denotes an **`in-control` ball-carrying pose**.
   - **Current node set $P$:**
-    - *No-ball locomotion:* `S` (Standing), `W` (Walking), `R` (Running).
-    - *With-ball locomotion:* `Sb` (Standing with Ball), `Wb` (Walking with Ball), `Rb` (Running with Ball).
+    - *No-ball locomotion:* `S` (Standing), `SW` (Standing Wide — wide stance with crossed arms and subtle head nod), `W` (Walking), `R` (Running).
+    - *With-ball locomotion:* `Sb` (Standing with Ball), `SCb` (Standing Control with Ball — strong-foot sole on top of the ball), `SJb` (Standing Juggling with Ball — upright keep-uppy on the strong foot up to hip height), `Wb` (Walking with Ball), `Rb` (Running with Ball).
     - *Ground postures:* `GB` (Ground Back), `GF` (Ground Front).
 - **$T \subseteq P \times P$ (Transitions — directed edges):** finite-duration kinematic curves moving a mannequin from a source pose $p_1$ to a target pose $p_2$, denoted $p_1 \to p_2$.
   - There are no one-shot poses or automatic chained transitions: every transient motion (falls, stand-ups, traps, kicks, gait shifts) is represented as a directed edge in $T$.
@@ -37,8 +37,9 @@ where:
     - **Stop (`S`):** `SL` (Stop Low — foot), `SH` (Stop High — chest).
     - **Kick (`K`):** `KPa` (Kick Pass), `KS` (Kick Soft), `KPo` (Kick Power).
   - **Current edge families in $T$:**
-    - *Intra-group gait transitions* ($|V| = 1$): all directed pairs within $\{S, W, R\}$ and $\{Sb, Wb, Rb\}$, including low-slip launches (`S/Sb -> W/Wb/R/Rb`), continuous-phase gait shifts (`W/Wb -> R/Rb`), and hard braking (`R -> S`).
+    - *Intra-group gait transitions* ($|V| = 1$): all directed pairs within $\{S, W, R\}$ and $\{Sb, Wb, Rb\}$, plus `S <-> SW` (stepping the strong foot out/in while folding/unfolding arms), including low-slip launches (`S/Sb -> W/Wb/R/Rb`), continuous-phase gait shifts (`W/Wb -> R/Rb`), and hard braking (`R -> S`).
     - *Fall & stand-up transitions* ($|V| = 1$, variant-ready): `S/W/R -> GB`, `S/W/R -> GF`, `GB -> S`, `GF -> S`.
+    - *Ball-control stance transitions* ($|V| = 1$): `Sb <-> SCb` (stepping onto/off the ball) and `SCb <-> SJb` (2-phase 45° scoop into juggling and drop-and-trap back to foot-on-ball).
     - *Ball-trap transitions* ($|V| = 2$, $V = \{\text{SL}, \text{SH}\}$): `S/W/R -> Sb`, `W -> Wb`, `R -> Rb`, where incoming ball trajectory height automatically selects foot (`SL`) vs. chest (`SH`) control.
     - *Ball-release transitions* ($|V| = 3$, $V = \{\text{KPa}, \text{KS}, \text{KPo}\}$): `Sb -> S`, `Wb -> W/S`, `Rb -> R/W/S`, where release speed (`L`/`M`/`H`) selects the kick variant and launches a parametric post-strike ball flight.
     - *First-touch kick self-transitions* ($|V| = 3$, $V = \{\text{KPa}, \text{KS}, \text{KPo}\}$): `S -> S`, `W -> W`, and airborne leap-kick `R -> R` (with knee-bend takeoff and jump height increasing across `KPa < KS < KPo`), where a low incoming ball arrives directly onto the kicking foot and is struck immediately onto a parametric outgoing flight without an intermediate stop.
@@ -46,6 +47,7 @@ where:
 ### 1.4 Execution Invariants
 - **Single-transition exclusivity:** at any instant, a mannequin is either in a steady pose $p \in P$ or executing one active transition $e \in T$ over normalized progress $t \in [0, 1]$.
 - **Ground-clearance invariant (runtime, every frame):** at runtime on every simulation frame, immediately after forward kinematics and before updating joint bridges, all 13 rigid bodies are analytically checked and lifted uniformly if needed so that no geometry vertex penetrates below $-\varepsilon_g$ (global tolerance `groundPenetrationTolerance = 0.02 m`).
+- **Ball–mannequin interpenetration bound (verified across poses & transitions):** across all ball poses and ball-involved transitions (and `S`/`M`/`L` physiques), ball penetration into any mannequin rigid body must never exceed **`0.02 m` continuously for more than `0.10 s`**.
 
 ---
 
@@ -60,7 +62,7 @@ The current browser application serves as the **Game Parts Tester** — an inter
 
 ### 2.2 Tabs & Use Cases
 1. **`Aesthetics`** — *Visual design of a single mannequin.*
-   - Used to tune physical proportions (`S`/`M`/`L`), skin and hair colors, head features (hair, beard, nose), and procedural kit models/colors (shirt, shorts, socks), while previewing the mannequin across base non-ball poses (`S`, `W`, `R`, `GB`, `GF`).
+   - Used to tune physical proportions (`S`/`M`/`L`), skin and hair colors, head features (hair, beard, nose), and procedural kit models/colors (shirt, shorts, socks), while previewing the mannequin across base non-ball poses (`S`, `SW`, `W`, `R`, `GB`, `GF`).
    - All aesthetics changes propagate to the other tabs automatically.
 2. **`Poses`** — *Interactive testing of poses, transitions, and ball trajectories.*
    - Used to verify individual poses and every directed transition on a single mannequin under different body proportions and strong-foot settings (`L`/`R`).
