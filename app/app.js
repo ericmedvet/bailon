@@ -149,9 +149,9 @@ export class SimulationApp {
       btn.addEventListener('click', () => {
         this.timeScale = parseFloat(btn.dataset.speed);
         speedBtns.forEach((b) => {
-          b.className = 'speed-btn px-2 py-1 text-xs rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer';
+          b.className = 'speed-btn px-1.5 py-1 text-xs rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer';
         });
-        btn.className = 'speed-btn px-2 py-1 text-xs rounded-md bg-slate-900 text-white transition cursor-pointer';
+        btn.className = 'speed-btn px-1.5 py-1 text-xs rounded-md bg-slate-900 text-white transition cursor-pointer';
       });
     });
 

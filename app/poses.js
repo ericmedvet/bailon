@@ -35,13 +35,14 @@ export class DynamicPoseController {
   requestPose(targetPoseName, options = {}) {
     if (this.transition !== null) return false;
     if (!Config.poses[targetPoseName]) return false;
-    if (targetPoseName === this.currentPose) return false;
 
     const key = `${this.currentPose}->${targetPoseName}`;
     const transitionConfig = Config.transitions[key];
     if (transitionConfig) {
       return this.#startTransition(targetPoseName, options);
     }
+
+    if (targetPoseName === this.currentPose) return false;
 
     // Playground shortcut: allow switching directly between ball/non-ball pose groups
     // until explicit cross-group transitions are added.
@@ -78,24 +79,49 @@ export class DynamicPoseController {
     let contactT = 0.5;
     let heightConfig = null;
     let angleRad = 0;
+    let incomingAngleRad = 0;
     let kickType = null;
+    let approachDuration = 0;
     let windupDuration = 0;
     let flightDuration = 0;
+    let jumpApex = 0;
 
-    if (transitionConfig.customCurve === 'releaseBall') {
+    if (
+      transitionConfig.customCurve === 'releaseBall' ||
+      transitionConfig.customCurve === 'firstTouchKick' ||
+      transitionConfig.customCurve === 'firstTouchRunKick'
+    ) {
       const defaults = transitionConfig.defaults || {};
-      const speedKey = transitionConfig.speeds?.[options.speed] ? options.speed : (defaults.speed || 'M');
+      const requestedKickSpeed = options.kickSpeed ?? options.speed;
+      const speedKey = transitionConfig.speeds?.[requestedKickSpeed] ? requestedKickSpeed : (defaults.speed || 'M');
       const speedCfg = transitionConfig.speeds[speedKey];
       kickType = speedCfg.kickType;
       windupDuration = speedCfg.windupDuration;
       flightDuration = speedCfg.flightDuration;
-      duration = speedCfg.windupDuration + speedCfg.followThroughDuration;
-      contactT = duration > 0 ? windupDuration / duration : 0.44;
+      jumpApex = speedCfg.jumpApex || 0;
+      if (transitionConfig.customCurve === 'firstTouchKick' || transitionConfig.customCurve === 'firstTouchRunKick') {
+        const requestedIncomingSpeed = options.incomingSpeed ?? options.speed;
+        const incomingSpeedKey = transitionConfig.incomingSpeeds?.[requestedIncomingSpeed]
+          ? requestedIncomingSpeed
+          : (defaults.incomingSpeed || 'M');
+        const incomingCfg = transitionConfig.incomingSpeeds?.[incomingSpeedKey];
+        approachDuration = Math.max(windupDuration, incomingCfg?.approachDuration ?? speedCfg.approachDuration ?? windupDuration);
+        duration = approachDuration + speedCfg.followThroughDuration;
+        contactT = duration > 0 ? approachDuration / duration : 0.55;
+
+        const requestedInAngle = options.incomingAngle ?? options.angle;
+        const inAngleKey = transitionConfig.angles?.[requestedInAngle] ? requestedInAngle : (defaults.angle || 'center');
+        incomingAngleRad = transitionConfig.angles[inAngleKey]?.rad ?? 0;
+      } else {
+        duration = speedCfg.windupDuration + speedCfg.followThroughDuration;
+        contactT = duration > 0 ? windupDuration / duration : 0.44;
+      }
 
       const heightKey = transitionConfig.heights?.[options.height] ? options.height : (defaults.height || 'L');
       heightConfig = transitionConfig.heights[heightKey];
 
-      const angleKey = transitionConfig.angles?.[options.angle] ? options.angle : (defaults.angle || 'center');
+      const requestedOutAngle = options.outgoingAngle ?? options.angle;
+      const angleKey = transitionConfig.angles?.[requestedOutAngle] ? requestedOutAngle : (defaults.angle || 'center');
       angleRad = transitionConfig.angles[angleKey]?.rad ?? 0;
     } else if (transitionConfig.customCurve === 'fallToGroundBack' || transitionConfig.customCurve === 'fallToGroundFront') {
       const defaults = transitionConfig.defaults || {};
@@ -121,15 +147,18 @@ export class DynamicPoseController {
       variant = transitionConfig.variants[resolvedVariant] ? resolvedVariant : 'low';
       variantConfig = transitionConfig.variants[variant];
 
-      const speedKey = transitionConfig.speeds?.[options.speed] ? options.speed : (defaults.speed || 'M');
+      const requestedInSpeed = options.incomingSpeed ?? options.speed;
+      const speedKey = transitionConfig.speeds?.[requestedInSpeed] ? requestedInSpeed : (defaults.speed || 'M');
       const speedCfg = transitionConfig.speeds?.[speedKey];
-      const approachDuration = speedCfg?.approachDuration ?? 0.52;
+      const approachDurationVal = speedCfg?.approachDuration ?? 0.52;
       const controlDuration = variantConfig?.controlDuration ?? 0.55;
-      duration = approachDuration + controlDuration;
-      contactT = duration > 0 ? approachDuration / duration : 0.5;
+      duration = approachDurationVal + controlDuration;
+      contactT = duration > 0 ? approachDurationVal / duration : 0.5;
 
-      const angleKey = transitionConfig.angles?.[options.angle] ? options.angle : (defaults.angle || 'center');
+      const requestedInAngle = options.incomingAngle ?? options.angle;
+      const angleKey = transitionConfig.angles?.[requestedInAngle] ? requestedInAngle : (defaults.angle || 'center');
       angleRad = transitionConfig.angles?.[angleKey]?.rad ?? 0;
+      incomingAngleRad = angleRad;
     }
 
     let toPhase = 0;
@@ -152,11 +181,14 @@ export class DynamicPoseController {
       variant,
       variantConfig,
       kickType,
+      approachDuration,
       windupDuration,
       flightDuration,
+      jumpApex,
       contactT,
       heightConfig,
       angleRad,
+      incomingAngleRad,
       arrivalLocalPos: options.arrivalLocalPos ? { ...options.arrivalLocalPos } : null
     };
 
@@ -166,7 +198,6 @@ export class DynamicPoseController {
 
   canTransitionTo(targetPoseName) {
     if (this.transition !== null) return false;
-    if (targetPoseName === this.currentPose) return false;
     return Boolean(Config.transitions[`${this.currentPose}->${targetPoseName}`]);
   }
 
@@ -197,31 +228,90 @@ export class DynamicPoseController {
       const toState = this.#evaluatePose(tr.toPose, tr.toPhase);
 
       const rawT = tr.duration > 0 ? Math.min(1, tr.elapsed / tr.duration) : 1;
-      if (tr.customCurve === 'releaseBall') {
+      if (
+        tr.customCurve === 'releaseBall' ||
+        tr.customCurve === 'firstTouchKick' ||
+        tr.customCurve === 'firstTouchRunKick'
+      ) {
+        const fromPoseCfg = Config.poses[tr.fromPose];
         const toPoseCfg = Config.poses[tr.toPose];
+        const isFirstTouch = tr.customCurve === 'firstTouchKick' || tr.customCurve === 'firstTouchRunKick';
+        const isAirborneRun = tr.customCurve === 'firstTouchRunKick';
+        const isSourceMoving = (fromPoseCfg.translationalSpeed || 0) > 0;
         const isTargetMoving = (toPoseCfg.translationalSpeed || 0) > 0;
-        const strikePeakT = (tr.contactT ?? 0.44) + (1 - (tr.contactT ?? 0.44)) * 0.34;
+        const kickStartTime = isFirstTouch
+          ? Math.max(0, (tr.approachDuration || 0) - (tr.windupDuration || 0))
+          : 0;
+        const kickSpan = Math.max(0.05, tr.duration - kickStartTime);
+        const kickT = isFirstTouch
+          ? Math.max(0, Math.min(1, (tr.elapsed - kickStartTime) / kickSpan))
+          : rawT;
+        const kickContactT = isFirstTouch
+          ? ((tr.windupDuration || 0) / kickSpan)
+          : (tr.contactT ?? 0.44);
+        const strikePeakT = kickContactT + (1 - kickContactT) * 0.34;
         const resumePhaseStart = this.preferredFoot === 'left' ? Math.PI * 0.5 : Math.PI * 1.5;
 
-        let targetState = toState;
-        if (isTargetMoving) {
-          const toFreq = toPoseCfg.stepFrequency || toPoseCfg.cycleFrequency || 1.0;
-          if (rawT <= strikePeakT) {
-            tr.livePhase = resumePhaseStart;
-          } else {
-            tr.livePhase = (tr.livePhase + TWO_PI * toFreq * dt) % TWO_PI;
+        let kickState;
+        if (isFirstTouch && tr.elapsed < kickStartTime) {
+          if (isSourceMoving) {
+            const fromFreq = fromPoseCfg.stepFrequency || fromPoseCfg.cycleFrequency || 1.0;
+            tr.livePhase = (tr.livePhase + TWO_PI * fromFreq * dt) % TWO_PI;
+            tr.kickFromPhase = tr.livePhase;
           }
-          targetState = this.#evaluatePose(tr.toPose, tr.livePhase);
+          const liveFrom = isSourceMoving ? this.#evaluatePose(tr.fromPose, tr.livePhase) : fromState;
+          const prepU = kickStartTime > 0 ? smoothstep(tr.elapsed / kickStartTime) : 1;
+          kickState = {
+            ...liveFrom,
+            chestPitch: liveFrom.chestPitch + 0.04 * prepU,
+            headPitch: liveFrom.headPitch + 0.14 * prepU
+          };
+          if (isSourceMoving) {
+            // Raise the opposite balance arm dynamically already while the incoming ball approaches
+            const isLeftPref = this.preferredFoot === 'left';
+            const oppSide = isLeftPref ? 'right' : 'left';
+            const oppSign = isLeftPref ? -1 : 1;
+            kickState[`${oppSide}ShoulderPitch`] = lerp(liveFrom[`${oppSide}ShoulderPitch`], -0.82, 0.78 * prepU);
+            kickState[`${oppSide}ShoulderRoll`] = liveFrom[`${oppSide}ShoulderRoll`] + oppSign * 0.44 * prepU;
+            kickState[`${oppSide}ElbowPitch`] = lerp(liveFrom[`${oppSide}ElbowPitch`], 0.56, 0.65 * prepU);
+          }
+          tr.kickEntryState = kickState;
+        } else {
+          const kickFromState = (isFirstTouch && tr.kickEntryState)
+            ? tr.kickEntryState
+            : (isFirstTouch && isSourceMoving && tr.kickFromPhase !== undefined)
+              ? this.#evaluatePose(tr.fromPose, tr.kickFromPhase)
+              : fromState;
+          let targetState = toState;
+          if (isTargetMoving) {
+            const toFreq = toPoseCfg.stepFrequency || toPoseCfg.cycleFrequency || 1.0;
+            const resumeThreshold = isAirborneRun ? 0.76 : strikePeakT;
+            if (kickT <= resumeThreshold) {
+              tr.livePhase = resumePhaseStart;
+            } else {
+              tr.livePhase = (tr.livePhase + TWO_PI * toFreq * dt) % TWO_PI;
+            }
+            targetState = this.#evaluatePose(tr.toPose, tr.livePhase);
+          }
+
+          if (isAirborneRun) {
+            const evalTr = { ...tr, contactT: kickContactT, duration: kickSpan };
+            kickState = this.#evaluateFirstTouchRunKick(kickFromState, targetState, kickT, evalTr);
+          } else {
+            const evalTr = isFirstTouch
+              ? { ...tr, contactT: kickContactT, duration: kickSpan, extraOppArmLift: isSourceMoving }
+              : tr;
+            kickState = this.#evaluateReleaseBall(kickFromState, targetState, kickT, evalTr, isTargetMoving);
+          }
         }
 
-        const releaseState = this.#evaluateReleaseBall(fromState, targetState, rawT, tr, isTargetMoving);
         if (rawT >= 1) {
           this.currentPose = tr.toPose;
           this.phase = isTargetMoving ? tr.livePhase : tr.toPhase;
           this.transition = null;
           this.#notifyStateChange();
         }
-        return releaseState;
+        return kickState;
       }
 
       if (tr.customCurve === 'trapInMotion') {
@@ -834,8 +924,11 @@ export class DynamicPoseController {
     const wBack = phaseSum > 1e-4 ? backEnv / phaseSum : 0;
     const wStrike = phaseSum > 1e-4 ? strikeEnv / phaseSum : 1;
 
+    const extraOppLift = tr.extraOppArmLift ? 1 : 0;
     const sameArmPitchTarget = (p.sameArmBackPitch ?? p.sameArmPitch) * wBack + p.sameArmPitch * wStrike;
-    const oppArmPitchTarget = (p.oppArmBackPitch ?? p.oppArmPitch) * wBack + p.oppArmPitch * wStrike;
+    const oppArmPitchTarget =
+      ((p.oppArmBackPitch ?? p.oppArmPitch) - 0.34 * extraOppLift) * wBack +
+      (p.oppArmPitch - 0.16 * extraOppLift) * wStrike;
     const sameArmElbowTarget = (p.sameArmBackElbow ?? p.sameArmElbow) * wBack + p.sameArmElbow * wStrike;
     const oppArmElbowTarget = (p.oppArmBackElbow ?? p.oppArmElbow) * wBack + p.oppArmElbow * wStrike;
 
@@ -848,14 +941,14 @@ export class DynamicPoseController {
       ? (p.sameArmBackRoll ?? p.sameArmRoll) * wBack + p.sameArmRoll * wStrike
       : undefined;
     const oppRollOut = p.oppArmRoll !== undefined
-      ? (p.oppArmBackRoll ?? p.oppArmRoll) * wBack + p.oppArmRoll * wStrike
+      ? (p.oppArmBackRoll ?? p.oppArmRoll) * wBack + p.oppArmRoll * wStrike + 0.18 * extraOppLift
       : undefined;
 
     const leftArmRollTarget = isLeftPreferred
       ? (sameRollOut !== undefined ? sameRollOut : baseState.leftShoulderRoll + p.armSpread)
-      : (oppRollOut !== undefined ? oppRollOut : baseState.leftShoulderRoll + p.armSpread);
+      : (oppRollOut !== undefined ? oppRollOut : baseState.leftShoulderRoll + p.armSpread + 0.18 * extraOppLift);
     const rightArmRollTarget = isLeftPreferred
-      ? -(oppRollOut !== undefined ? oppRollOut : Math.abs(baseState.rightShoulderRoll) + p.armSpread)
+      ? -(oppRollOut !== undefined ? oppRollOut : Math.abs(baseState.rightShoulderRoll) + p.armSpread + 0.18 * extraOppLift)
       : -(sameRollOut !== undefined ? sameRollOut : Math.abs(baseState.rightShoulderRoll) + p.armSpread);
 
     const headPitch = p.headHoldDrop !== undefined
@@ -897,6 +990,126 @@ export class DynamicPoseController {
       rightShoulderRoll: lerp(baseState.rightShoulderRoll, rightArmRollTarget, armPoseBlend),
       rightElbowPitch: lerp(baseState.rightElbowPitch, isLeftPreferred ? oppArmElbowTarget : sameArmElbowTarget, armPoseBlend),
       flatFootBlend: baseState.flatFootBlend,
+      translationalSpeed
+    };
+  }
+
+  #evaluateFirstTouchRunKick(fromState, targetState, t, tr) {
+    const d = this.bodyDimensions;
+    const legScale = this.#getLegScale();
+    const kickType = tr.kickType || 'soft';
+    const contactT = tr.contactT ?? 0.49;
+    const jumpApex = (tr.jumpApex ?? 0.36) * legScale;
+    const isLeftPreferred = this.preferredFoot === 'left';
+    const prefSign = isLeftPreferred ? 1 : -1;
+    const prefSide = isLeftPreferred ? 'left' : 'right';
+    const standSide = isLeftPreferred ? 'right' : 'left';
+
+    // Distinct 4-beat airborne volley timing over t in [0, 1] with strict C0 continuity across all boundaries:
+    // 1. Extended forward gather stride & knee-bend takeoff on non-kicking foot (0.00 -> takeoffT)
+    // 2. Airborne windup (takeoffT -> contactT)
+    // 3. Airborne strike & follow-through (contactT -> landT)
+    // 4. Landing absorption cushion & resume running (landT -> 1.00)
+    const takeoffT = 0.28;
+    const landT = 0.80;
+    const gatherU = Math.min(1, t / takeoffT);
+    const gatherEntry = smoothstep(Math.min(1, t / 0.16));
+    const gatherExit = 1 - smoothstep((t - takeoffT * 0.78) / 0.12);
+    const gatherBlend = gatherEntry * gatherExit;
+    const crouchEnv = t < takeoffT ? Math.sin(gatherU * Math.PI) : 0;
+    const airU = t <= takeoffT ? 0 : t >= landT ? 1 : (t - takeoffT) / (landT - takeoffT);
+    const airEnv = t > takeoffT && t < landT ? Math.sin(airU * Math.PI) : 0;
+    const landU = t <= landT ? 0 : Math.min(1, (t - landT) / (1 - landT));
+    const landCushionEnv = t > landT ? Math.sin(landU * Math.PI) : 0;
+
+    // Kick swing envelopes mapped cleanly from takeoff into landing
+    const kickStartT = takeoffT * 0.65;
+    const kickT = t <= kickStartT ? 0 : (t - kickStartT) / Math.max(0.05, 1 - kickStartT);
+    const mappedContactT = (contactT - kickStartT) / Math.max(0.05, 1 - kickStartT);
+    const baseKick = this.#evaluateReleaseBall(
+      fromState,
+      targetState,
+      kickT,
+      { ...tr, contactT: mappedContactT, extraOppArmLift: true },
+      true
+    );
+
+    const jumpScale = kickType === 'power' ? 1.0 : kickType === 'soft' ? 0.68 : 0.40;
+
+    const standHipKey = `${standSide}HipPitch`;
+    const standKneeKey = `${standSide}KneePitch`;
+    const standAnkleKey = `${standSide}AnklePitch`;
+    const standFlatKey = `${standSide}FlatFootBlend`;
+
+    const prefHipKey = `${prefSide}HipPitch`;
+    const prefKneeKey = `${prefSide}KneePitch`;
+
+    // Non-kicking leg (standSide): smooth continuous curve from fromState -> extended forward plant
+    // -> knee-bend load -> takeoff push-off -> mid-air tuck -> landing absorption -> targetState
+    const takeoffHip = 0.24;
+    const takeoffKnee = 0.28;
+    const takeoffAnkle = -0.32;
+
+    const gatherPlantHip = lerp(1.36 + 0.08 * jumpScale, takeoffHip, smoothstep((gatherU - 0.34) / 0.66));
+    const loadKneeBell = Math.sin(Math.max(0, Math.min(1, (gatherU - 0.30) / 0.66)) * Math.PI);
+    const gatherPlantKnee = lerp(0.14, takeoffKnee, gatherU) + (0.86 + 0.20 * jumpScale) * loadKneeBell;
+    const gatherPlantAnkle = lerp(0.18, takeoffAnkle, smoothstep((gatherU - 0.56) / 0.44));
+
+    const airTuckHip = kickType === 'power' ? 0.42 : kickType === 'soft' ? 0.28 : 0.20;
+    const airTuckKnee = kickType === 'power' ? 1.50 : kickType === 'soft' ? 1.24 : 0.96;
+
+    // Post-takeoff baseline starts at exact takeoff values (zero jump at t = takeoffT!) and blends to targetState by landing
+    const postTakeoffT = t <= takeoffT ? 0 : smoothstep((t - takeoffT) / (1 - takeoffT));
+    const standBaseHip = lerp(takeoffHip, targetState[standHipKey], postTakeoffT);
+    const standBaseKnee = lerp(takeoffKnee, targetState[standKneeKey], postTakeoffT);
+    const standBaseAnkle = lerp(takeoffAnkle, targetState[standAnkleKey], postTakeoffT);
+
+    const standHip = t < takeoffT
+      ? lerp(fromState[standHipKey], gatherPlantHip, gatherEntry)
+      : lerp(standBaseHip, airTuckHip, airEnv);
+    const standKnee = t < takeoffT
+      ? lerp(fromState[standKneeKey], gatherPlantKnee, gatherEntry)
+      : lerp(standBaseKnee, airTuckKnee, airEnv) + (0.42 + 0.16 * jumpScale) * landCushionEnv;
+    const standAnkle = t < takeoffT
+      ? lerp(fromState[standAnkleKey], gatherPlantAnkle, gatherEntry)
+      : lerp(standBaseAnkle, -0.34, airEnv);
+
+    // Kicking leg (prefSide): smoothly trails behind during gather stride, then runs the airborne kick
+    const gatherTrailHip = -0.52 - 0.14 * jumpScale;
+    const gatherTrailKnee = 1.02 + 0.16 * jumpScale;
+    const prefHip = lerp(baseKick[prefHipKey], gatherTrailHip, gatherBlend * 0.85);
+    const prefKnee = lerp(baseKick[prefKneeKey], gatherTrailKnee, gatherBlend * 0.85) + 0.24 * landCushionEnv;
+
+    const pelvisPitch = baseKick.pelvisPitch + (0.10 + 0.05 * jumpScale) * crouchEnv + 0.08 * landCushionEnv;
+    const chestPitch = baseKick.chestPitch + (0.12 + 0.05 * jumpScale) * crouchEnv + 0.08 * landCushionEnv;
+
+    // Smooth crouch dip (bounded so pelvis never drops abruptly) + parabolic jump lift + landing cushion
+    const airBaseY = lerp(fromState.pelvisOffsetY, targetState.pelvisOffsetY, smoothstep(t));
+    const crouchDip = (0.10 + 0.06 * jumpScale) * legScale * Math.sin(Math.max(0, Math.min(1, (gatherU - 0.22) / 0.72)) * Math.PI);
+    const landPelvisDrop = (0.07 + 0.05 * jumpScale) * legScale * landCushionEnv;
+    const pelvisOffsetY = airBaseY - crouchDip + jumpApex * airEnv - landPelvisDrop;
+
+    const oppSide = isLeftPreferred ? 'right' : 'left';
+    const oppSign = -prefSign;
+    const oppPitchKey = `${oppSide}ShoulderPitch`;
+    const oppRollKey = `${oppSide}ShoulderRoll`;
+
+    const runSpeed = targetState.translationalSpeed || fromState.translationalSpeed || 5.0 * legScale;
+    const translationalSpeed = runSpeed * (0.94 - 0.10 * crouchEnv - 0.10 * landCushionEnv);
+
+    return {
+      ...baseKick,
+      pelvisOffsetY,
+      pelvisPitch,
+      chestPitch,
+      [standHipKey]: standHip,
+      [standKneeKey]: standKnee,
+      [standAnkleKey]: standAnkle,
+      [standFlatKey]: crouchEnv * 0.75 + landCushionEnv * 0.7,
+      [prefHipKey]: prefHip,
+      [prefKneeKey]: prefKnee,
+      [oppPitchKey]: lerp(baseKick[oppPitchKey], -0.88, crouchEnv * 0.45),
+      [oppRollKey]: baseKick[oppRollKey] + oppSign * 0.22 * crouchEnv,
       translationalSpeed
     };
   }

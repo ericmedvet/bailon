@@ -301,9 +301,10 @@ export class Ball {
     const u = Math.min(1, flight.elapsed / flight.duration);
     const horizDist = flight.distance * (u + 0.06 * u * (1 - u));
     const worldPos = flight.startWorldPos.clone().addScaledVector(flight.forwardDir, horizDist);
+    const baseLineY = lerp(flight.startWorldPos.y, this.radius, Math.min(1, u / 0.35));
     worldPos.y = flight.peakY > 0
-      ? this.radius + flight.peakY * Math.sin(u * Math.PI * flight.arcSpan)
-      : this.radius;
+      ? baseLineY + flight.peakY * Math.sin(u * Math.PI * flight.arcSpan)
+      : baseLineY;
     return worldPos;
   }
 
@@ -317,6 +318,49 @@ export class Ball {
     }
 
     const tr = poseController.transition;
+    if (tr.customCurve === 'firstTouchKick' || tr.customCurve === 'firstTouchRunKick') {
+      const footAnchorLocal = this.owner.getPreferredFootLocalAnchor();
+      const d = this.owner.dimensions;
+      const legScale = d.hipHeight / REFERENCE_LEG_LENGTH;
+      // For airborne R -> R volleys, meet the kicking foot at its mid-air jump height
+      let strikeLiftY = 0;
+      if (tr.customCurve === 'firstTouchRunKick' && tr.jumpApex > 0) {
+        const kickStartTime = Math.max(0, (tr.approachDuration || 0) - (tr.windupDuration || 0));
+        const kickSpan = Math.max(0.05, tr.duration - kickStartTime);
+        const contactU = (tr.windupDuration || 0) / kickSpan;
+        const takeoffU = 0.28;
+        const landU = 0.80;
+        const airU = Math.max(0, Math.min(1, (contactU - takeoffU) / (landU - takeoffU)));
+        strikeLiftY = tr.jumpApex * legScale * Math.sin(airU * Math.PI) * 0.86;
+      }
+      const strikeLocal = new THREE.Vector3(
+        footAnchorLocal.x,
+        this.radius + strikeLiftY,
+        footAnchorLocal.z + this.radius + 0.06
+      );
+      const approachDuration = Math.max(0.05, tr.approachDuration || tr.windupDuration || 0.45);
+      if (tr.elapsed < approachDuration) {
+        const distance = tr.transitionConfig?.approachDistance ?? 5.0;
+        const incomingRad = tr.incomingAngleRad ?? 0;
+        const arrival = tr.arrivalLocalPos
+          ? new THREE.Vector3(tr.arrivalLocalPos.x, Math.max(this.radius, tr.arrivalLocalPos.y), tr.arrivalLocalPos.z)
+          : new THREE.Vector3(
+              footAnchorLocal.x * 0.35 + distance * Math.sin(incomingRad),
+              this.radius,
+              distance * Math.cos(incomingRad)
+            );
+        const u = Math.min(1, tr.elapsed / approachDuration);
+        const approachPeakY = tr.heightConfig?.approachPeakY ?? 0.08;
+        const pos = arrival.clone().lerp(strikeLocal, u);
+        pos.y = Math.max(this.radius, lerp(arrival.y, strikeLocal.y, u) + approachPeakY * Math.sin(u * Math.PI));
+        return pos;
+      }
+      if (this.lastLaunchedTransition !== tr) {
+        this.#launchReleasedFlight(tr, strikeLocal);
+      }
+      return null;
+    }
+
     if (tr.customCurve === 'releaseBall') {
       const footAnchorLocal = this.owner.getPreferredFootLocalAnchor();
       const strikeLocal = new THREE.Vector3(

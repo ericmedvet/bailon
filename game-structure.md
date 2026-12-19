@@ -33,12 +33,15 @@ where:
     - *Ground postures:* `GB` (Ground Back), `GF` (Ground Front).
 - **$T \subseteq P \times P$ (Transitions — directed edges):** finite-duration kinematic curves moving a mannequin from a source pose $p_1$ to a target pose $p_2$, denoted $p_1 \to p_2$.
   - There are no one-shot poses or automatic chained transitions: every transient motion (falls, stand-ups, traps, kicks, gait shifts) is represented as a directed edge in $T$.
-  - **Variants:** an edge $e = (p_1 \to p_2) \in T$ may define a non-empty set of behavioral variants $V(e)$ (e.g., driven by ball height, speed, or impact direction). When $|V(e)| = 1$, the edge is unlabeled; when $|V(e)| \ge 2$, each variant $v \in V(e)$ is explicitly labeled.
+  - **Variants & compact naming rule:** an edge $e = (p_1 \to p_2) \in T$ may define a non-empty set of behavioral variants $V(e)$ (e.g., driven by ball height, speed, or impact direction). When $|V(e)| = 1$, the edge carries no variant label; when $|V(e)| \ge 2$, each variant $v \in V(e)$ is labeled with a compact code formed by an uppercase action prefix plus a disambiguating capitalized suffix:
+    - **Stop (`S`):** `SL` (Stop Low — foot), `SH` (Stop High — chest).
+    - **Kick (`K`):** `KPa` (Kick Pass), `KS` (Kick Soft), `KPo` (Kick Power).
   - **Current edge families in $T$:**
     - *Intra-group gait transitions* ($|V| = 1$): all directed pairs within $\{S, W, R\}$ and $\{Sb, Wb, Rb\}$, including low-slip launches (`S/Sb -> W/Wb/R/Rb`), continuous-phase gait shifts (`W/Wb -> R/Rb`), and hard braking (`R -> S`).
     - *Fall & stand-up transitions* ($|V| = 1$, variant-ready): `S/W/R -> GB`, `S/W/R -> GF`, `GB -> S`, `GF -> S`.
-    - *Ball-trap transitions* ($|V| = 2$, $V = \{\text{low}, \text{high}\}$): `S/W/R -> Sb`, `W -> Wb`, `R -> Rb`, where incoming ball trajectory height automatically selects foot (`low`) vs. chest (`high`) control.
-    - *Ball-release transitions* ($|V| = 3$, $V = \{\text{pass}, \text{soft}, \text{power}\}$): `Sb -> S`, `Wb -> W/S`, `Rb -> R/W/S`, where release speed (`L`/`M`/`H`) selects the kick variant and launches a parametric post-strike ball flight.
+    - *Ball-trap transitions* ($|V| = 2$, $V = \{\text{SL}, \text{SH}\}$): `S/W/R -> Sb`, `W -> Wb`, `R -> Rb`, where incoming ball trajectory height automatically selects foot (`SL`) vs. chest (`SH`) control.
+    - *Ball-release transitions* ($|V| = 3$, $V = \{\text{KPa}, \text{KS}, \text{KPo}\}$): `Sb -> S`, `Wb -> W/S`, `Rb -> R/W/S`, where release speed (`L`/`M`/`H`) selects the kick variant and launches a parametric post-strike ball flight.
+    - *First-touch kick self-transitions* ($|V| = 3$, $V = \{\text{KPa}, \text{KS}, \text{KPo}\}$): `S -> S`, `W -> W`, and airborne leap-kick `R -> R` (with knee-bend takeoff and jump height increasing across `KPa < KS < KPo`), where a low incoming ball arrives directly onto the kicking foot and is struck immediately onto a parametric outgoing flight without an intermediate stop.
 
 ### 1.4 Execution Invariants
 - **Single-transition exclusivity:** at any instant, a mannequin is either in a steady pose $p \in P$ or executing one active transition $e \in T$ over normalized progress $t \in [0, 1]$.
@@ -52,7 +55,7 @@ The current browser application serves as the **Game Parts Tester** — an inter
 
 ### 2.1 Shared Workspace Shell
 - **Top bar:** displays the app version, workspace tab switcher, a left-sidebar collapse/expand button (to dedicate the full viewport to the 3D scene), and a live simulation status badge (`Active` / `Paused`).
-- **Left control panel:** hosts the active tab's controls on top and a shared simulation bar at the bottom (**Pause/Resume**, **Time Scale** `0.5x` / `1.0x` / `1.5x`, **Camera** toggle between `45° Field View` and `Follow P1`, and **Reset Simulation**).
+- **Left control panel:** hosts the active tab's controls on top and a shared simulation bar at the bottom (**Pause/Resume**, **Time Scale** `0.25x` / `0.5x` / `1.0x` / `1.5x`, **Camera** toggle between `45° Field View` and `Follow P1`, and **Reset Simulation**).
 - **3D Pitch Viewport:** renders the green pitch with free orbit/zoom camera controls and an overlaid light-green **measurement grid** (1 m primary lines, 20 cm secondary lines) to help judge stride length, foot slip, ground contact, and fall displacement.
 
 ### 2.2 Tabs & Use Cases
@@ -61,7 +64,7 @@ The current browser application serves as the **Game Parts Tester** — an inter
    - All aesthetics changes propagate to the other tabs automatically.
 2. **`Poses`** — *Interactive testing of poses, transitions, and ball trajectories.*
    - Used to verify individual poses and every directed transition on a single mannequin under different body proportions and strong-foot settings (`L`/`R`).
-   - Replaces flat pose buttons with a clickable **Pose–Transition Graph** showing all nodes, directed edges, and multi-variant labels (`low`/`high`, `pass`/`soft`/`power`): clicking a node or outgoing edge triggers the transition with the current **Ball Trajectory** settings (`Speed`, `Height`, `Angle`), while clicking a specific variant label triggers that variant directly.
+   - Replaces flat pose buttons with a clickable **Pose–Transition Graph** showing all nodes, directed edges, and multi-variant codes (`SL`/`SH`, `KPa`/`KS`/`KPo`): clicking a specific variant label triggers that variant directly, while clicking a destination node or edge selects the default medium variant (`KS` for speed-based kicks) using the **Ball Trajectory** grid (**Angle** In/Out, **Height** In/Out, **Speed** In).
 3. **`Poses Show`** — *Visual regression bench (multi-mannequin showcase).*
    - No tab-specific controls; extends the pitch to `26 m` and lines up **12 synchronized mannequins** inheriting the current `Aesthetics` configuration:
      - 9 ball-interaction lanes (`3 S/Sb`, `3 W/Wb`, `3 R/Rb`, differentiated by `L`/`M`/`H` ball speed) continuously trapping and releasing balls.

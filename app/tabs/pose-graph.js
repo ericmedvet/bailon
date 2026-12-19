@@ -1,18 +1,18 @@
 import { Config } from '../config.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const POSE_GRAPH_VIEWBOX = { width: 286, height: 266 };
+const POSE_GRAPH_VIEWBOX = { width: 286, height: 304 };
 const POSE_GRAPH_NODE_RADIUS = 13;
 
 const POSE_GRAPH_NODE_POSITIONS = {
-  groundFront:  { x: 26,  y: 44 },
-  groundBack:   { x: 26,  y: 154 },
-  standing:     { x: 100, y: 44 },
-  walking:      { x: 100, y: 134 },
-  running:      { x: 100, y: 224 },
-  standingBall: { x: 244, y: 44 },
-  walkingBall:  { x: 244, y: 134 },
-  runningBall:  { x: 244, y: 224 }
+  groundFront:  { x: 26,  y: 62 },
+  groundBack:   { x: 26,  y: 172 },
+  standing:     { x: 100, y: 62 },
+  walking:      { x: 100, y: 152 },
+  running:      { x: 100, y: 242 },
+  standingBall: { x: 244, y: 62 },
+  walkingBall:  { x: 244, y: 152 },
+  runningBall:  { x: 244, y: 242 }
 };
 
 function createSvgElement(tag, attrs = {}) {
@@ -26,7 +26,12 @@ function createSvgElement(tag, attrs = {}) {
 function getTransitionVariants(transitionConfig) {
   if (!transitionConfig) return [];
 
-  if (transitionConfig.customCurve === 'releaseBall' && transitionConfig.speeds) {
+  if (
+    (transitionConfig.customCurve === 'releaseBall' ||
+      transitionConfig.customCurve === 'firstTouchKick' ||
+      transitionConfig.customCurve === 'firstTouchRunKick') &&
+    transitionConfig.speeds
+  ) {
     const seen = new Set();
     const result = [];
     for (const [speedKey, speedCfg] of Object.entries(transitionConfig.speeds)) {
@@ -35,17 +40,19 @@ function getTransitionVariants(transitionConfig) {
       seen.add(kickType);
       result.push({
         id: kickType,
-        label: kickType,
-        options: { speed: speedKey }
+        label: speedCfg.code || kickType,
+        title: speedCfg.title || kickType,
+        options: { kickSpeed: speedKey }
       });
     }
     return result;
   }
 
   if (transitionConfig.variants) {
-    return Object.entries(transitionConfig.variants).map(([variantKey]) => ({
+    return Object.entries(transitionConfig.variants).map(([variantKey, variantCfg]) => ({
       id: variantKey,
-      label: variantKey,
+      label: variantCfg?.code || variantKey,
+      title: variantCfg?.label || variantKey,
       options: { variant: variantKey }
     }));
   }
@@ -58,6 +65,16 @@ function evalQuadBezier(p0, ctrl, p1, t) {
   return {
     x: u * u * p0.x + 2 * u * t * ctrl.x + t * t * p1.x,
     y: u * u * p0.y + 2 * u * t * ctrl.y + t * t * p1.y
+  };
+}
+
+function evalCubicBezier(p0, c1, c2, p1, t) {
+  const u = 1 - t;
+  const u2 = u * u;
+  const t2 = t * t;
+  return {
+    x: u2 * u * p0.x + 3 * u2 * t * c1.x + 3 * u * t2 * c2.x + t2 * t * p1.x,
+    y: u2 * u * p0.y + 3 * u2 * t * c1.y + 3 * u * t2 * c2.y + t2 * t * p1.y
   };
 }
 
@@ -147,6 +164,37 @@ export class PoseGraphView {
   #computeEdgeGeometry(fromKey, toKey, hasReverse) {
     const p1 = this.nodePositions[fromKey];
     const p2 = this.nodePositions[toKey];
+
+    // Self-loops (S -> S above S; W -> W lower-left of W; R -> R below R)
+    if (fromKey === toKey) {
+      const r = POSE_GRAPH_NODE_RADIUS;
+      let start, end, c1, c2;
+      if (fromKey === 'walking') {
+        start = { x: p1.x - r * 0.94, y: p1.y + r * 0.35 };
+        end = { x: p1.x - r * 0.35, y: p1.y + r * 1.08 };
+        c1 = { x: p1.x - 66, y: p1.y + 22 };
+        c2 = { x: p1.x - 32, y: p1.y + 76 };
+      } else if (fromKey === 'running') {
+        start = { x: p1.x - r * 0.62, y: p1.y + r * 0.85 };
+        end = { x: p1.x + r * 0.62, y: p1.y + r * 1.02 };
+        c1 = { x: p1.x - 52, y: p1.y + 56 };
+        c2 = { x: p1.x + 52, y: p1.y + 56 };
+      } else {
+        start = { x: p1.x - r * 0.62, y: p1.y - r * 0.85 };
+        end = { x: p1.x + r * 0.62, y: p1.y - r * 1.02 };
+        c1 = { x: p1.x - 52, y: p1.y - 56 };
+        c2 = { x: p1.x + 52, y: p1.y - 56 };
+      }
+      return {
+        isCubic: true,
+        start,
+        c1,
+        c2,
+        end,
+        dStr: `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} C ${c1.x.toFixed(1)} ${c1.y.toFixed(1)}, ${c2.x.toFixed(1)} ${c2.y.toFixed(1)}, ${end.x.toFixed(1)} ${end.y.toFixed(1)}`
+      };
+    }
+
     const dx = p2.x - p1.x;
     const dy = p2.y - p1.y;
     const dist = Math.hypot(dx, dy) || 1;
@@ -206,10 +254,20 @@ export class PoseGraphView {
       y: p2.y - (endDy / endLen) * (POSE_GRAPH_NODE_RADIUS + 3.5)
     };
 
-    return { start, ctrl, end };
+    return {
+      isCubic: false,
+      start,
+      ctrl,
+      end,
+      dStr: `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} Q ${ctrl.x.toFixed(1)} ${ctrl.y.toFixed(1)} ${end.x.toFixed(1)} ${end.y.toFixed(1)}`
+    };
   }
 
   #getVariantLabelTs(fromKey, toKey, count) {
+    if (fromKey === toKey && count === 3) {
+      if (fromKey === 'walking') return [0.22, 0.50, 0.78];
+      return [0.22, 0.50, 0.78];
+    }
     if (count === 2) {
       if (fromKey === 'walking' && toKey === 'standingBall') return [0.24, 0.42];
       if (fromKey === 'running' && toKey === 'standingBall') return [0.20, 0.35];
@@ -237,7 +295,7 @@ export class PoseGraphView {
       const showVariantLabels = variants.length >= 2;
 
       const group = createSvgElement('g', { 'data-edge': key });
-      const dStr = `M ${geom.start.x.toFixed(1)} ${geom.start.y.toFixed(1)} Q ${geom.ctrl.x.toFixed(1)} ${geom.ctrl.y.toFixed(1)} ${geom.end.x.toFixed(1)} ${geom.end.y.toFixed(1)}`;
+      const dStr = geom.dStr;
 
       // Invisible wider hit path for easier clicking on outgoing edges
       const hitPath = createSvgElement('path', {
@@ -271,15 +329,17 @@ export class PoseGraphView {
       if (showVariantLabels) {
         const ts = this.#getVariantLabelTs(fromKey, toKey, variants.length);
         variants.forEach((variant, idx) => {
-          const pt = evalQuadBezier(geom.start, geom.ctrl, geom.end, ts[idx]);
-          const pillW = Math.max(18, variant.label.length * 4.3 + 5);
+          const pt = geom.isCubic
+            ? evalCubicBezier(geom.start, geom.c1, geom.c2, geom.end, ts[idx])
+            : evalQuadBezier(geom.start, geom.ctrl, geom.end, ts[idx]);
+          const pillW = Math.max(15, variant.label.length * 4.5 + 4.5);
           const pillH = 10.5;
 
           const vGroup = createSvgElement('g', {
             transform: `translate(${pt.x.toFixed(1)}, ${pt.y.toFixed(1)})`
           });
           const vTitle = createSvgElement('title');
-          vTitle.textContent = `${Config.poses[fromKey]?.label || fromKey} → ${Config.poses[toKey]?.label || toKey} (${variant.label})`;
+          vTitle.textContent = `${Config.poses[fromKey]?.label || fromKey} → ${Config.poses[toKey]?.label || toKey} (${variant.label}: ${variant.title || variant.id})`;
           vGroup.appendChild(vTitle);
 
           const bg = createSvgElement('rect', {
@@ -474,7 +534,13 @@ export class PoseGraphView {
         }
       } else {
         node.group.style.cursor = 'not-allowed';
-        if (poseKey === stateSummary.fromPose) {
+        if (poseKey === stateSummary.fromPose && poseKey === stateSummary.toPose) {
+          node.circle.setAttribute('fill', '#e11d48');
+          node.circle.setAttribute('stroke', '#fbbf24');
+          node.circle.setAttribute('stroke-width', '2.2');
+          node.text.setAttribute('fill', '#ffffff');
+          node.group.setAttribute('opacity', '1');
+        } else if (poseKey === stateSummary.fromPose) {
           node.circle.setAttribute('fill', '#e11d48');
           node.circle.setAttribute('stroke', '#be123c');
           node.circle.setAttribute('stroke-width', '1.8');

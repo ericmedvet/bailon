@@ -182,7 +182,10 @@ export function buildSportCharacteristicsSection(mannequin) {
   return { section, buttons, sync };
 }
 
-export function buildPoseSelectionSection(mannequin, { poseKeys = Object.keys(Config.poses), getRequestOptions = null } = {}) {
+export function buildPoseSelectionSection(
+  mannequin,
+  { poseKeys = Object.keys(Config.poses), getRequestOptions = null, allowSelfTransition = false } = {}
+) {
   const section = createControlSection('Pose');
   const poseGroup = document.createElement('div');
   poseGroup.className = 'flex flex-wrap gap-1';
@@ -197,6 +200,7 @@ export function buildPoseSelectionSection(mannequin, { poseKeys = Object.keys(Co
     btn.title = poseCfg.title;
     btn.className = 'min-w-[26px] px-1.5 py-0.5 text-[10px] font-semibold rounded transition cursor-pointer';
     btn.addEventListener('click', () => {
+      if (!allowSelfTransition && poseKey === mannequin.poseController.currentPose) return;
       const options = typeof getRequestOptions === 'function' ? getRequestOptions(poseKey) : undefined;
       mannequin.poseController.requestPose(poseKey, options);
     });

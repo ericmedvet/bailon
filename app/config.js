@@ -31,8 +31,8 @@ const TRAP_TO_STANDING_BALL_TRANSITION = {
   duration: 1.04,
   customCurve: 'trapToStandingBall',
   variants: {
-    low:  { label: 'Low (Foot)',   controlDuration: 0.52 },
-    high: { label: 'High (Chest)', controlDuration: 0.70 }
+    low:  { code: 'SL', label: 'Stop Low (Foot)',   controlDuration: 0.52 },
+    high: { code: 'SH', label: 'Stop High (Chest)', controlDuration: 0.70 }
   }
 };
 
@@ -41,8 +41,8 @@ const TRAP_IN_MOTION_TRANSITION = {
   duration: 1.00,
   customCurve: 'trapInMotion',
   variants: {
-    low:  { label: 'Low (Foot)',   controlDuration: 0.48 },
-    high: { label: 'High (Chest)', controlDuration: 0.66 }
+    low:  { code: 'SL', label: 'Stop Low (Foot)',   controlDuration: 0.48 },
+    high: { code: 'SH', label: 'Stop High (Chest)', controlDuration: 0.66 }
   }
 };
 
@@ -57,9 +57,9 @@ const RELEASE_BALL_TRANSITION = {
     angle: 'center'
   },
   speeds: {
-    L: { label: 'L', kickType: 'pass',  windupDuration: 0.22, followThroughDuration: 0.28, flightDuration: 0.85 },
-    M: { label: 'M', kickType: 'soft',  windupDuration: 0.28, followThroughDuration: 0.36, flightDuration: 0.52 },
-    H: { label: 'H', kickType: 'power', windupDuration: 0.34, followThroughDuration: 0.44, flightDuration: 0.33 }
+    L: { label: 'L', code: 'KPa', title: 'Kick Pass',  kickType: 'pass',  windupDuration: 0.22, followThroughDuration: 0.28, flightDuration: 0.85 },
+    M: { label: 'M', code: 'KS',  title: 'Kick Soft',  kickType: 'soft',  windupDuration: 0.28, followThroughDuration: 0.36, flightDuration: 0.52 },
+    H: { label: 'H', code: 'KPo', title: 'Kick Power', kickType: 'power', windupDuration: 0.34, followThroughDuration: 0.44, flightDuration: 0.33 }
   },
   angles: {
     left:   { label: 'Left',   rad: Math.PI / 4 },
@@ -71,6 +71,76 @@ const RELEASE_BALL_TRANSITION = {
     LM: { label: 'LM', peakY: 0.55, arcSpan: 0.78 },
     HM: { label: 'HM', peakY: 1.35, arcSpan: 0.72 },
     H:  { label: 'H',  peakY: 2.55, arcSpan: 0.68 }
+  }
+};
+
+const FIRST_TOUCH_KICK_TRANSITION = {
+  duration: 0.88,
+  arcDip: 0.0,
+  customCurve: 'firstTouchKick',
+  approachDistance: 5.0,
+  flightDistance: 5.0,
+  defaults: {
+    incomingSpeed: 'M',
+    speed: 'M',
+    height: 'L',
+    angle: 'center'
+  },
+  incomingSpeeds: {
+    L: { label: 'L', approachDuration: 0.85 },
+    M: { label: 'M', approachDuration: 0.52 },
+    H: { label: 'H', approachDuration: 0.38 }
+  },
+  speeds: {
+    L: { label: 'L', code: 'KPa', title: 'First-Touch Kick Pass',  kickType: 'pass',  windupDuration: 0.24, followThroughDuration: 0.30, flightDuration: 0.85 },
+    M: { label: 'M', code: 'KS',  title: 'First-Touch Kick Soft',  kickType: 'soft',  windupDuration: 0.28, followThroughDuration: 0.36, flightDuration: 0.52 },
+    H: { label: 'H', code: 'KPo', title: 'First-Touch Kick Power', kickType: 'power', windupDuration: 0.34, followThroughDuration: 0.44, flightDuration: 0.33 }
+  },
+  angles: {
+    left:   { label: 'Left',   rad: Math.PI / 4 },
+    center: { label: 'Center', rad: 0 },
+    right:  { label: 'Right',  rad: -Math.PI / 4 }
+  },
+  heights: {
+    L:  { label: 'L',  approachPeakY: 0.04, peakY: 0.0,  arcSpan: 1.0 },
+    LM: { label: 'LM', approachPeakY: 0.16, peakY: 0.55, arcSpan: 0.78 },
+    HM: { label: 'HM', approachPeakY: 0.16, peakY: 1.35, arcSpan: 0.72 },
+    H:  { label: 'H',  approachPeakY: 0.16, peakY: 2.55, arcSpan: 0.68 }
+  }
+};
+
+const FIRST_TOUCH_RUN_KICK_TRANSITION = {
+  duration: 1.18,
+  arcDip: 0.0,
+  customCurve: 'firstTouchRunKick',
+  approachDistance: 5.0,
+  flightDistance: 5.0,
+  defaults: {
+    incomingSpeed: 'M',
+    speed: 'M',
+    height: 'L',
+    angle: 'center'
+  },
+  incomingSpeeds: {
+    L: { label: 'L', approachDuration: 1.00 },
+    M: { label: 'M', approachDuration: 0.72 },
+    H: { label: 'H', approachDuration: 0.54 }
+  },
+  speeds: {
+    L: { label: 'L', code: 'KPa', title: 'Airborne Run Kick Pass',  kickType: 'pass',  windupDuration: 0.44, followThroughDuration: 0.44, flightDuration: 0.85, jumpApex: 0.22 },
+    M: { label: 'M', code: 'KS',  title: 'Airborne Run Kick Soft',  kickType: 'soft',  windupDuration: 0.48, followThroughDuration: 0.50, flightDuration: 0.52, jumpApex: 0.36 },
+    H: { label: 'H', code: 'KPo', title: 'Airborne Run Kick Power', kickType: 'power', windupDuration: 0.54, followThroughDuration: 0.58, flightDuration: 0.33, jumpApex: 0.52 }
+  },
+  angles: {
+    left:   { label: 'Left',   rad: Math.PI / 4 },
+    center: { label: 'Center', rad: 0 },
+    right:  { label: 'Right',  rad: -Math.PI / 4 }
+  },
+  heights: {
+    L:  { label: 'L',  approachPeakY: 0.10, peakY: 0.0,  arcSpan: 1.0 },
+    LM: { label: 'LM', approachPeakY: 0.24, peakY: 0.55, arcSpan: 0.78 },
+    HM: { label: 'HM', approachPeakY: 0.24, peakY: 1.35, arcSpan: 0.72 },
+    H:  { label: 'H',  approachPeakY: 0.24, peakY: 2.55, arcSpan: 0.68 }
   }
 };
 
@@ -462,6 +532,10 @@ export const Config = {
     'running->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,
     'walking->walkingBall':   TRAP_IN_MOTION_TRANSITION,
     'running->runningBall':   TRAP_IN_MOTION_TRANSITION,
+
+    'standing->standing':     FIRST_TOUCH_KICK_TRANSITION,
+    'walking->walking':       FIRST_TOUCH_KICK_TRANSITION,
+    'running->running':       FIRST_TOUCH_RUN_KICK_TRANSITION,
 
     'standingBall->standing': RELEASE_BALL_TRANSITION,
     'walkingBall->walking':   RELEASE_BALL_TRANSITION,
