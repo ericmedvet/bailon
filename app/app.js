@@ -112,6 +112,28 @@ export class SimulationApp {
     const cameraBtn = document.getElementById('btn-camera');
     const resetBtn = document.getElementById('btn-reset');
     const speedBtns = document.querySelectorAll('.speed-btn');
+    const sidebar = document.getElementById('ui-sidebar');
+    const sidebarToggleBtn = document.getElementById('btn-sidebar-toggle');
+    const sidebarToggleChevron = document.getElementById('sidebar-toggle-chevron');
+
+    if (sidebar && sidebarToggleBtn) {
+      this.isSidebarCollapsed = false;
+      sidebarToggleBtn.addEventListener('click', () => {
+        this.isSidebarCollapsed = !this.isSidebarCollapsed;
+        sidebar.classList.toggle('hidden', this.isSidebarCollapsed);
+        sidebar.classList.toggle('flex', !this.isSidebarCollapsed);
+        sidebarToggleBtn.setAttribute('aria-expanded', String(!this.isSidebarCollapsed));
+        const label = this.isSidebarCollapsed ? 'Expand controls panel' : 'Collapse controls panel';
+        sidebarToggleBtn.title = label;
+        sidebarToggleBtn.setAttribute('aria-label', label);
+        if (sidebarToggleChevron) {
+          sidebarToggleChevron.setAttribute(
+            'points',
+            this.isSidebarCollapsed ? '10.5 7.5 13 10 10.5 12.5' : '12.5 7.5 10 10 12.5 12.5'
+          );
+        }
+      });
+    }
 
     toggleBtn.addEventListener('click', () => {
       this.isPaused = !this.isPaused;

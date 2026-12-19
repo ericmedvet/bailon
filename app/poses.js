@@ -532,13 +532,15 @@ export class DynamicPoseController {
         anklePitch: -0.44, ankleRoll: 0.0,
         pelvisBackPitch: 0.28, chestBackPitch: 0.30,
         pelvisStrikePitch: 0.04, chestStrikePitch: 0.56,
-        pelvisRoll: 0.14, pelvisBackYaw: 0.34, chestBackYaw: -0.28,
+        pelvisRoll: 0.14, pelvisBackYaw: 0.24, chestBackYaw: -0.78,
         pelvisStrikeYaw: -0.22, chestStrikeYaw: 0.82,
         armSpread: 0.22,
-        oppArmPitch: -1.38, oppArmYaw: 0.0, oppArmRoll: 0.06, oppArmElbow: 0.08,
-        sameArmPitch: 0.95, sameArmYaw: 0.0, sameArmRoll: 0.20, sameArmElbow: 1.15,
-        headDrop: 0.0,
-        levelHeadTrack: true
+        sameArmBackPitch: -0.68, sameArmBackYawInward: 0.96, sameArmBackRoll: 0.26, sameArmBackElbow: 1.38,
+        oppArmBackPitch: -0.10, oppArmBackYawInward: 0.0, oppArmBackRoll: 0.28, oppArmBackElbow: 0.72,
+        oppArmPitch: -2.42, oppArmYawInward: 0.0, oppArmRoll: 0.22, oppArmElbow: 0.12,
+        sameArmPitch: 0.95, sameArmYawInward: 0.0, sameArmRoll: 0.20, sameArmElbow: 1.15,
+        headDrop: 0.24,
+        headHoldDrop: 0.32
       }
     };
 
@@ -629,23 +631,38 @@ export class DynamicPoseController {
     }
 
     const armPoseBlend = Math.min(1, actionEnv * 1.15);
-    const sameArmPitchTarget = p.sameArmPitch;
-    const oppArmPitchTarget = p.oppArmPitch;
-    const oppArmYawTarget = -prefSign * (p.oppArmYaw || 0) * strikeEnv;
-    const sameArmYawTarget = prefSign * (p.sameArmYaw || 0) * strikeEnv;
-    const leftArmRollTarget = isLeftPreferred
-      ? (p.sameArmRoll !== undefined ? p.sameArmRoll : baseState.leftShoulderRoll + p.armSpread)
-      : (p.oppArmRoll !== undefined ? p.oppArmRoll : baseState.leftShoulderRoll + p.armSpread);
-    const rightArmRollTarget = isLeftPreferred
-      ? -(p.oppArmRoll !== undefined ? p.oppArmRoll : Math.abs(baseState.rightShoulderRoll) + p.armSpread)
-      : -(p.sameArmRoll !== undefined ? p.sameArmRoll : Math.abs(baseState.rightShoulderRoll) + p.armSpread);
+    const phaseSum = backEnv + strikeEnv;
+    const wBack = phaseSum > 1e-4 ? backEnv / phaseSum : 0;
+    const wStrike = phaseSum > 1e-4 ? strikeEnv / phaseSum : 1;
 
-    const headPitch = p.levelHeadTrack
-      ? lerp(baseState.headPitch, -(pelvisPitch + chestPitch) - 0.06, armPoseBlend)
+    const sameArmPitchTarget = (p.sameArmBackPitch ?? p.sameArmPitch) * wBack + p.sameArmPitch * wStrike;
+    const oppArmPitchTarget = (p.oppArmBackPitch ?? p.oppArmPitch) * wBack + p.oppArmPitch * wStrike;
+    const sameArmElbowTarget = (p.sameArmBackElbow ?? p.sameArmElbow) * wBack + p.sameArmElbow * wStrike;
+    const oppArmElbowTarget = (p.oppArmBackElbow ?? p.oppArmElbow) * wBack + p.oppArmElbow * wStrike;
+
+    const sameYawInward = (p.sameArmBackYawInward ?? 0) * wBack + (p.sameArmYawInward ?? 0) * wStrike;
+    const oppYawInward = (p.oppArmBackYawInward ?? 0) * wBack + (p.oppArmYawInward ?? 0) * wStrike;
+    const sameArmYawTarget = -prefSign * sameYawInward;
+    const oppArmYawTarget = prefSign * oppYawInward;
+
+    const sameRollOut = p.sameArmRoll !== undefined
+      ? (p.sameArmBackRoll ?? p.sameArmRoll) * wBack + p.sameArmRoll * wStrike
+      : undefined;
+    const oppRollOut = p.oppArmRoll !== undefined
+      ? (p.oppArmBackRoll ?? p.oppArmRoll) * wBack + p.oppArmRoll * wStrike
+      : undefined;
+
+    const leftArmRollTarget = isLeftPreferred
+      ? (sameRollOut !== undefined ? sameRollOut : baseState.leftShoulderRoll + p.armSpread)
+      : (oppRollOut !== undefined ? oppRollOut : baseState.leftShoulderRoll + p.armSpread);
+    const rightArmRollTarget = isLeftPreferred
+      ? -(oppRollOut !== undefined ? oppRollOut : Math.abs(baseState.rightShoulderRoll) + p.armSpread)
+      : -(sameRollOut !== undefined ? sameRollOut : Math.abs(baseState.rightShoulderRoll) + p.armSpread);
+
+    const headPitch = p.headHoldDrop !== undefined
+      ? baseState.headPitch + p.headHoldDrop * plantEnv
       : baseState.headPitch + p.headDrop * backEnv - 0.14 * p.chestBackPitch * backEnv + 0.06 * strikeEnv;
-    const headYaw = p.levelHeadTrack
-      ? -(pelvisYaw + chestYaw) * armPoseBlend
-      : 0;
+    const headYaw = 0;
 
     return {
       ...baseState,
@@ -675,11 +692,11 @@ export class DynamicPoseController {
       leftShoulderPitch: lerp(baseState.leftShoulderPitch, isLeftPreferred ? sameArmPitchTarget : oppArmPitchTarget, armPoseBlend),
       leftShoulderYaw: lerp(baseState.leftShoulderYaw, isLeftPreferred ? sameArmYawTarget : oppArmYawTarget, armPoseBlend),
       leftShoulderRoll: lerp(baseState.leftShoulderRoll, leftArmRollTarget, armPoseBlend),
-      leftElbowPitch: lerp(baseState.leftElbowPitch, isLeftPreferred ? p.sameArmElbow : p.oppArmElbow, armPoseBlend),
+      leftElbowPitch: lerp(baseState.leftElbowPitch, isLeftPreferred ? sameArmElbowTarget : oppArmElbowTarget, armPoseBlend),
       rightShoulderPitch: lerp(baseState.rightShoulderPitch, isLeftPreferred ? oppArmPitchTarget : sameArmPitchTarget, armPoseBlend),
       rightShoulderYaw: lerp(baseState.rightShoulderYaw, isLeftPreferred ? oppArmYawTarget : sameArmYawTarget, armPoseBlend),
       rightShoulderRoll: lerp(baseState.rightShoulderRoll, rightArmRollTarget, armPoseBlend),
-      rightElbowPitch: lerp(baseState.rightElbowPitch, isLeftPreferred ? p.oppArmElbow : p.sameArmElbow, armPoseBlend),
+      rightElbowPitch: lerp(baseState.rightElbowPitch, isLeftPreferred ? oppArmElbowTarget : sameArmElbowTarget, armPoseBlend),
       flatFootBlend: baseState.flatFootBlend,
       translationalSpeed
     };
