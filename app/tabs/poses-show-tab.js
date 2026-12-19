@@ -2,18 +2,26 @@ import { Config } from '../config.js';
 import { Mannequin } from '../mannequin.js';
 import { Ball } from '../ball.js';
 
+const SHOW_FIELD_LENGTH = 26.0;
+
 const LANE_SPECS = [
-  { id: 'SHOW_S_L', group: 'S', basePose: 'standing', ballPose: 'standingBall', speed: 'L', x: -8.2 },
-  { id: 'SHOW_S_M', group: 'S', basePose: 'standing', ballPose: 'standingBall', speed: 'M', x: -6.15 },
-  { id: 'SHOW_S_H', group: 'S', basePose: 'standing', ballPose: 'standingBall', speed: 'H', x: -4.1 },
+  // Ball-interaction lanes (3 S/Sb, 3 W/Wb, 3 R/Rb across L/M/H speeds)
+  { id: 'SHOW_S_L', mode: 'ball', group: 'S', basePose: 'standing', ballPose: 'standingBall', speed: 'L', x: -11.275 },
+  { id: 'SHOW_S_M', mode: 'ball', group: 'S', basePose: 'standing', ballPose: 'standingBall', speed: 'M', x: -9.225 },
+  { id: 'SHOW_S_H', mode: 'ball', group: 'S', basePose: 'standing', ballPose: 'standingBall', speed: 'H', x: -7.175 },
 
-  { id: 'SHOW_W_L', group: 'W', basePose: 'walking',  ballPose: 'walkingBall',  speed: 'L', x: -2.05 },
-  { id: 'SHOW_W_M', group: 'W', basePose: 'walking',  ballPose: 'walkingBall',  speed: 'M', x: 0.0 },
-  { id: 'SHOW_W_H', group: 'W', basePose: 'walking',  ballPose: 'walkingBall',  speed: 'H', x: 2.05 },
+  { id: 'SHOW_W_L', mode: 'ball', group: 'W', basePose: 'walking',  ballPose: 'walkingBall',  speed: 'L', x: -5.125 },
+  { id: 'SHOW_W_M', mode: 'ball', group: 'W', basePose: 'walking',  ballPose: 'walkingBall',  speed: 'M', x: -3.075 },
+  { id: 'SHOW_W_H', mode: 'ball', group: 'W', basePose: 'walking',  ballPose: 'walkingBall',  speed: 'H', x: -1.025 },
 
-  { id: 'SHOW_R_L', group: 'R', basePose: 'running',  ballPose: 'runningBall',  speed: 'L', x: 4.1 },
-  { id: 'SHOW_R_M', group: 'R', basePose: 'running',  ballPose: 'runningBall',  speed: 'M', x: 6.15 },
-  { id: 'SHOW_R_H', group: 'R', basePose: 'running',  ballPose: 'runningBall',  speed: 'H', x: 8.2 }
+  { id: 'SHOW_R_L', mode: 'ball', group: 'R', basePose: 'running',  ballPose: 'runningBall',  speed: 'L', x: 1.025 },
+  { id: 'SHOW_R_M', mode: 'ball', group: 'R', basePose: 'running',  ballPose: 'runningBall',  speed: 'M', x: 3.075 },
+  { id: 'SHOW_R_H', mode: 'ball', group: 'R', basePose: 'running',  ballPose: 'runningBall',  speed: 'H', x: 5.125 },
+
+  // Fall & stand-up lanes (1 S, 1 W, 1 R alternating GF and GB)
+  { id: 'SHOW_FALL_S', mode: 'fall', group: 'S', basePose: 'standing', x: 7.175 },
+  { id: 'SHOW_FALL_W', mode: 'fall', group: 'W', basePose: 'walking',  x: 9.225 },
+  { id: 'SHOW_FALL_R', mode: 'fall', group: 'R', basePose: 'running',  x: 11.275 }
 ];
 
 const Z_MIN = -4.8;
@@ -26,9 +34,12 @@ const STANDING_TIMINGS = {
   H: { holdDuration: 0.55, waitDuration: 0.25 }
 };
 
+const FALL_GROUND_HOLD = 0.85;
+const FALL_STAND_HOLD = 1.0;
+
 /**
- * Poses Show tab: visual unit-test showcase with 9 synchronized mannequins
- * (3 S/Sb, 3 W/Wb, 3 R/Rb across L/M/H ball speeds) inheriting Aesthetics settings.
+ * Poses Show tab: visual unit-test showcase with 12 synchronized mannequins
+ * (9 ball-interaction lanes + 3 fall/stand-up lanes) inheriting Aesthetics settings.
  */
 export class PosesShowTab {
   constructor({ mannequin, ball, sceneRenderer, physicsWorld }) {
@@ -53,6 +64,7 @@ export class PosesShowTab {
   onActivate() {
     this.primaryMannequin.setVisible(false);
     this.primaryBall.setEnabled(false);
+    this.sceneRenderer.setFieldLength(SHOW_FIELD_LENGTH);
 
     if (this.actors.length === 0) {
       this.#createShowcaseActors();
@@ -60,7 +72,7 @@ export class PosesShowTab {
 
     for (const actor of this.actors) {
       actor.mannequin.setVisible(true);
-      actor.ball.setEnabled(true);
+      actor.ball?.setEnabled(true);
       actor.mannequin.syncAestheticsFrom(this.primaryMannequin);
     }
 
@@ -70,9 +82,10 @@ export class PosesShowTab {
   onDeactivate() {
     for (const actor of this.actors) {
       actor.mannequin.setVisible(false);
-      actor.ball.setEnabled(false);
+      actor.ball?.setEnabled(false);
     }
 
+    this.sceneRenderer.setFieldLength(Config.field.length);
     this.primaryMannequin.setVisible(true);
     this.primaryBall.setEnabled(true);
     this.primaryBall.update(0);
@@ -86,28 +99,35 @@ export class PosesShowTab {
       mannequin.heading = 0;
       mannequin.poseController.reset(spec.basePose);
       mannequin.update(0);
-      ball.reset();
+      ball?.reset();
 
       actor.phase = 'outbound';
       actor.actionDoneOnLap = false;
       actor.trapToggle = 0;
+      actor.fallToggle = 0;
       actor.timer = 0;
     }
   }
 
   getCameraTarget() {
-    return this.actors[4]?.mannequin.rootPosition || null;
+    return this.actors[5]?.mannequin.rootPosition || null;
   }
 
   onUpdate(dt) {
     for (const actor of this.actors) {
-      if (actor.spec.group === 'S') {
+      if (actor.spec.mode === 'fall') {
+        if (actor.spec.group === 'S') {
+          this.#updateStandingFallLane(actor, dt);
+        } else {
+          this.#updateMovingFallLane(actor, dt);
+        }
+      } else if (actor.spec.group === 'S') {
         this.#updateStandingLane(actor, dt);
       } else {
         this.#updateMovingLane(actor, dt);
       }
       actor.mannequin.update(dt);
-      actor.ball.update(dt);
+      actor.ball?.update(dt);
     }
   }
 
@@ -122,12 +142,16 @@ export class PosesShowTab {
         z: Z_MIN,
         heading: 0,
         pose: spec.basePose,
-        autoTurnAtBounds: false
+        autoTurnAtBounds: false,
+        fieldLength: SHOW_FIELD_LENGTH
       };
 
       const mannequin = new Mannequin(this.sceneRenderer.scene, this.physicsWorld, spawnCfg);
-      const ball = new Ball(this.sceneRenderer.scene, this.physicsWorld);
-      ball.setOwner(mannequin);
+      let ball = null;
+      if (spec.mode === 'ball') {
+        ball = new Ball(this.sceneRenderer.scene, this.physicsWorld);
+        ball.setOwner(mannequin);
+      }
 
       return {
         spec,
@@ -136,6 +160,7 @@ export class PosesShowTab {
         phase: 'outbound',
         actionDoneOnLap: false,
         trapToggle: 0,
+        fallToggle: 0,
         timer: 0
       };
     });
@@ -179,6 +204,87 @@ export class PosesShowTab {
     }
   }
 
+  #updateStandingFallLane(actor, dt) {
+    const { mannequin } = actor;
+    const ctrl = mannequin.poseController;
+    if (ctrl.isTransitioning()) {
+      actor.timer = 0;
+      return;
+    }
+
+    if (ctrl.currentPose === 'standing') {
+      actor.timer += dt;
+      if (actor.timer >= FALL_STAND_HOLD) {
+        const nextGround = actor.fallToggle % 2 === 0 ? 'groundFront' : 'groundBack';
+        actor.fallToggle++;
+        actor.timer = 0;
+        ctrl.requestPose(nextGround);
+      }
+    } else if (ctrl.currentPose === 'groundFront' || ctrl.currentPose === 'groundBack') {
+      actor.timer += dt;
+      if (actor.timer >= FALL_GROUND_HOLD) {
+        actor.timer = 0;
+        ctrl.requestPose('standing');
+      }
+    }
+  }
+
+  #updateMovingFallLane(actor, dt) {
+    const { spec, mannequin } = actor;
+    const ctrl = mannequin.poseController;
+
+    if (actor.phase === 'outbound') {
+      mannequin.heading = 0;
+      mannequin.rootPosition.x = spec.x;
+
+      if (ctrl.isTransitioning()) {
+        actor.timer = 0;
+        return;
+      }
+
+      // Grounded after fall: pause briefly, then stand up to S
+      if (ctrl.currentPose === 'groundFront' || ctrl.currentPose === 'groundBack') {
+        actor.timer += dt;
+        if (actor.timer >= FALL_GROUND_HOLD) {
+          actor.timer = 0;
+          ctrl.requestPose('standing');
+        }
+        return;
+      }
+
+      // Back in S after standing up: hold 1.0s before resuming natural W or R
+      if (ctrl.currentPose === 'standing') {
+        actor.timer += dt;
+        if (actor.timer >= FALL_STAND_HOLD) {
+          actor.timer = 0;
+          ctrl.requestPose(spec.basePose);
+        }
+        return;
+      }
+
+      // Trigger alternating GF / GB fall once per outbound lap
+      if (!actor.actionDoneOnLap && ctrl.currentPose === spec.basePose) {
+        const triggerZ = spec.group === 'R' ? -3.6 : -2.4;
+        if (mannequin.rootPosition.z >= triggerZ) {
+          const nextGround = actor.fallToggle % 2 === 0 ? 'groundFront' : 'groundBack';
+          actor.fallToggle++;
+          actor.actionDoneOnLap = true;
+          actor.timer = 0;
+          ctrl.requestPose(nextGround);
+          return;
+        }
+      }
+
+      if (mannequin.rootPosition.z >= Z_MAX) {
+        mannequin.rootPosition.z = Z_MAX;
+        actor.phase = 'turningToReturn';
+      }
+      return;
+    }
+
+    this.#updateShuttleTurnAndReturn(actor, dt);
+  }
+
   #updateMovingLane(actor, dt) {
     const { spec, mannequin } = actor;
     const ctrl = mannequin.poseController;
@@ -220,6 +326,13 @@ export class PosesShowTab {
       return;
     }
 
+    this.#updateShuttleTurnAndReturn(actor, dt);
+  }
+
+  #updateShuttleTurnAndReturn(actor, dt) {
+    const { spec, mannequin } = actor;
+    const ctrl = mannequin.poseController;
+
     if (actor.phase === 'turningToReturn') {
       mannequin.heading = Math.min(Math.PI, mannequin.heading + TURN_RATE * dt);
       mannequin.rootPosition.x = spec.x;
@@ -248,7 +361,7 @@ export class PosesShowTab {
       if (mannequin.rootPosition.z < Z_MIN) mannequin.rootPosition.z = Z_MIN;
       if (mannequin.heading >= Math.PI * 2 - 0.001) {
         mannequin.heading = 0;
-        mannequin.rootPosition.set(spec.x, 0, Z_MIN);
+        mannequin.rootPosition.x = spec.x;
         actor.actionDoneOnLap = false;
         actor.phase = 'outbound';
       }

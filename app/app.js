@@ -90,6 +90,7 @@ export class SimulationApp {
     this.activeTab = nextTab;
     this.activeTab.mount(panelContainer);
     this.activeTab.onActivate?.();
+    this.sceneRenderer.setMeasurementGridVisible(this.activeTab.showMeasurementGrid !== false);
     this.#updateTabBarStyles();
   }
 

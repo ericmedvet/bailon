@@ -117,6 +117,34 @@ const FALL_TO_GROUND_FRONT_TRANSITION = {
   }
 };
 
+const FALL_WALK_TO_GROUND_FRONT_TRANSITION = {
+  ...FALL_TO_GROUND_FRONT_TRANSITION,
+  duration: 0.90,
+  variants: {
+    pushBack: {
+      label: 'Push From Behind',
+      fallDuration: 0.56,
+      settleDuration: 0.34,
+      forwardImpulseDistance: 0.80,
+      speedCarryScale: 0.95
+    }
+  }
+};
+
+const FALL_RUN_TO_GROUND_FRONT_TRANSITION = {
+  ...FALL_TO_GROUND_FRONT_TRANSITION,
+  duration: 1.06,
+  variants: {
+    pushBack: {
+      label: 'Push From Behind',
+      fallDuration: 0.64,
+      settleDuration: 0.42,
+      forwardImpulseDistance: 0.84,
+      speedCarryScale: 0.84
+    }
+  }
+};
+
 /**
  * Global simulation, field, ball, physique, pose, and transition configuration.
  */
@@ -408,24 +436,26 @@ export const Config = {
   },
   // Directed transitions between poses (durations in seconds)
   transitions: {
-    'standing->walking': { duration: 0.36, arcDip: 0.025 },
+    'standing->walking': { duration: 0.36, arcDip: 0.0, customCurve: 'launchStandToMove' },
     'walking->standing': { duration: 0.42, arcDip: 0.030 },
-    'walking->running':  { duration: 0.32, arcDip: 0.035 },
+    'walking->running':  { duration: 0.36, arcDip: 0.0, customCurve: 'shiftGait' },
     'running->walking':  { duration: 0.38, arcDip: 0.030 },
-    'standing->running': { duration: 0.44, arcDip: 0.045 },
+    'standing->running': { duration: 0.42, arcDip: 0.0, customCurve: 'launchStandToMove' },
     'running->standing': { duration: 0.58, arcDip: 0.0, customCurve: 'brakeRunToStand' },
 
-    'standingBall->walkingBall': { duration: 0.36, arcDip: 0.025 },
+    'standingBall->walkingBall': { duration: 0.36, arcDip: 0.0, customCurve: 'launchStandToMove' },
     'walkingBall->standingBall': { duration: 0.42, arcDip: 0.030 },
-    'standingBall->runningBall': { duration: 0.44, arcDip: 0.045 },
+    'standingBall->runningBall': { duration: 0.42, arcDip: 0.0, customCurve: 'launchStandToMove' },
     'runningBall->standingBall': { duration: 0.52, arcDip: 0.050 },
-    'walkingBall->runningBall':  { duration: 0.32, arcDip: 0.035 },
+    'walkingBall->runningBall':  { duration: 0.36, arcDip: 0.0, customCurve: 'shiftGait' },
     'runningBall->walkingBall':  { duration: 0.38, arcDip: 0.030 },
 
     'standing->groundBack': FALL_TO_GROUND_BACK_TRANSITION,
     'walking->groundBack':  FALL_TO_GROUND_BACK_TRANSITION,
     'running->groundBack':  FALL_TO_GROUND_BACK_TRANSITION,
     'standing->groundFront': FALL_TO_GROUND_FRONT_TRANSITION,
+    'walking->groundFront':  FALL_WALK_TO_GROUND_FRONT_TRANSITION,
+    'running->groundFront':  FALL_RUN_TO_GROUND_FRONT_TRANSITION,
 
     'standing->standingBall': TRAP_TO_STANDING_BALL_TRANSITION,
     'walking->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,
@@ -471,6 +501,8 @@ export const Config = {
     background: 0xe8eaed,
     fieldSurface: 0x4ea358,
     fieldBorder: 0x357a3e,
+    fieldGridPrimary: 0x9ae6a5,
+    fieldGridSecondary: 0x86d993,
     fieldLine: 0xf1f5f9,
     skin: 0xd9a78b,
     hair: 0x332419,

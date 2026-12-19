@@ -91,6 +91,7 @@ export class Mannequin {
     this.rootPosition = new THREE.Vector3(spawnConfig.x, 0, spawnConfig.z);
     this.heading = spawnConfig.heading || 0;
     this.autoTurnAtBounds = spawnConfig.autoTurnAtBounds !== false;
+    this.fieldLength = spawnConfig.fieldLength ?? Config.field.length;
     this.visible = true;
     this.poseController = new DynamicPoseController(spawnConfig.pose || 'standing', onPoseStateChange);
     this.poseController.setBodyDimensions(this.dimensions);
@@ -860,7 +861,7 @@ export class Mannequin {
     this.rootPosition.x += Math.sin(this.heading) * translationalSpeed * dt;
     this.rootPosition.z += Math.cos(this.heading) * translationalSpeed * dt;
 
-    const hardLimitX = Config.field.length * 0.5 - 0.35;
+    const hardLimitX = this.fieldLength * 0.5 - 0.35;
     const hardLimitZ = Config.field.width * 0.5 - 0.35;
     this.rootPosition.x = Math.max(-hardLimitX, Math.min(hardLimitX, this.rootPosition.x));
     this.rootPosition.z = Math.max(-hardLimitZ, Math.min(hardLimitZ, this.rootPosition.z));

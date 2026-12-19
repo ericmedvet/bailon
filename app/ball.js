@@ -335,8 +335,9 @@ export class Ball {
       return null;
     }
 
-    const fromLocal = this.#evaluatePoseBallLocalPos(tr.fromPose, tr.fromPhase);
-    const toPhase = tr.customCurve === 'trapInMotion' ? tr.livePhase : tr.toPhase;
+    const fromPhase = tr.customCurve === 'shiftGait' ? tr.livePhase : tr.fromPhase;
+    const fromLocal = this.#evaluatePoseBallLocalPos(tr.fromPose, fromPhase);
+    const toPhase = (tr.customCurve === 'trapInMotion' || tr.customCurve === 'shiftGait') ? tr.livePhase : tr.toPhase;
     const toLocal = this.#evaluatePoseBallLocalPos(tr.toPose, toPhase);
 
     if ((tr.customCurve === 'trapToStandingBall' || tr.customCurve === 'trapInMotion') && toLocal) {
