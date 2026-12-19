@@ -17,7 +17,7 @@ Each mannequin is parameterized by four orthogonal configuration domains:
 - **Physique (morphological dimensions):** 4 categorical presets (`S`, `M`, `L`) for `totalHeight`, `hipRatio`, `shoulderWidth`, and `pelvisWidth`, from which all segment dimensions are derived analytically.
 - **Appearance & Head Features:** `skinColor` (3 tones), unified `hairColor` (4 tones), `hair` (`none`, `short`, `long`), `beard` (`none`, `mustache`, `short`, `long`), `nose` (`S`, `M`, `L`), and fixed eyebrows.
 - **Kit (procedural GLSL shaders):** `shirt` (`Solid`, `V-Stripes`, `H-Bands`, mid-upper-arm sleeves, solid primary back number panel), `shorts` (`Short`, `Long`), and `socks` (`Short`, `Long`), parameterized over an 8-color palette.
-- **Sport Handedness:** `preferredFoot ∈ {left, right}`, which mirrors all ball-handling and asymmetric leg kinematics.
+- **Sport Characteristics:** `preferredFoot ∈ {left, right}` (mirrors all ball-handling and asymmetric leg kinematics), `strength ∈ {1..5}` (5-star physical strength scaling mannequin collision impulse transfer and stability), and `technique ∈ {1..5}` (5-star ball-control rating governing free-ball pickup outside the frontal cone).
 
 ### 1.3 Pose–Transition Graph
 The motion space of a mannequin is modeled as a finite directed graph:
@@ -48,6 +48,9 @@ where:
 - **Single-transition exclusivity:** at any instant, a mannequin is either in a steady pose $p \in P$ or executing one active transition $e \in T$ over normalized progress $t \in [0, 1]$.
 - **Ground-clearance invariant (runtime, every frame):** at runtime on every simulation frame, immediately after forward kinematics and before updating joint bridges, all 13 rigid bodies are analytically checked and lifted uniformly if needed so that no geometry vertex penetrates below $-\varepsilon_g$ (global tolerance `groundPenetrationTolerance = 0.02 m`).
 - **Ball–mannequin interpenetration bound (verified across poses & transitions):** across all ball poses and ball-involved transitions (and `S`/`M`/`L` physiques), ball penetration into any mannequin rigid body must never exceed **`0.02 m` continuously for more than `0.10 s`**.
+- **Root-level collision layer & free ball physics (`app/collisions.js`, `app/ball.js`):** collisions never alter pose or transition kinematics directly. Each mannequin is represented by a smooth vertical capsule proxy (`radius` from torso/pelvis dimensions, `yMin..yMax` from live posture height, plus live 13-part AABB for zero-overlap post-impact clearance).
+  - *Mannequin–mannequin:* resolves via positional separation, exponentially damped root-level knockback, smooth heading deflection, post-impact clearance, and regime-based pose transitions (`W vs W -> S`, shallow `R vs R <= 45°` billiard tangent deflection, head-on `R vs R >= 135° -> GB`, and strength-weighted `R vs S/W` braking/falls into `GB` or `GF`).
+  - *Free ball & ball–mannequin:* independent `free` ball physics (gravity, light air drag, damped turf bounces, rolling friction, 3D spin, and optional invisible boundary wall rebounds). On contact with an upright mannequin, relative arrival angle $\alpha \le 45^\circ$ always triggers ball control (`S->Sb`, `W->Wb`, `R->Rb` starting smoothly at contact); $\alpha > 150^\circ$ with high ball ($y \ge \text{hipHeight}$) never controls; intermediate cases are gated by `technique` (`1–5 ★`) vs. arrival angle, relative speed, and height. Non-controlled hits produce a heavily damped rebound off the smooth capsule proxy with minimal mannequin recoil.
 
 ---
 
@@ -56,8 +59,8 @@ where:
 The current browser application serves as the **Game Parts Tester** — an interactive visual workbench for designing, tuning, and visually verifying mannequin aesthetics, poses, transitions, and ball trajectories before full match gameplay is wired in.
 
 ### 2.1 Shared Workspace Shell
-- **Top bar:** displays the app version, workspace tab switcher, a left-sidebar collapse/expand button (to dedicate the full viewport to the 3D scene), and a live simulation status badge (`Active` / `Paused`).
-- **Left control panel:** hosts the active tab's controls on top and a shared simulation bar at the bottom (**Pause/Resume**, **Time Scale** `0.25x` / `0.5x` / `1.0x` / `1.5x`, **Camera** toggle between `45° Field View` and `Follow P1`, and **Reset Simulation**).
+- **Top bar:** displays the left-sidebar collapse/expand button, app version, workspace tab switcher, and compact simulation controls on the right (**Time Scale / Pause** `0x` / `0.25x` / `0.5x` / `1.0x` / `1.5x`, **Camera** toggle buttons `45°` and `🏃`, and a circular-arrow **Reset** icon button).
+- **Left control panel:** dedicated entirely to the active tab's controls (collapsible to dedicate the full viewport to the 3D scene).
 - **3D Pitch Viewport:** renders the green pitch with free orbit/zoom camera controls and an overlaid light-green **measurement grid** (1 m primary lines, 20 cm secondary lines) to help judge stride length, foot slip, ground contact, and fall displacement.
 
 ### 2.2 Tabs & Use Cases
@@ -72,3 +75,8 @@ The current browser application serves as the **Game Parts Tester** — an inter
      - 9 ball-interaction lanes (`3 S/Sb`, `3 W/Wb`, `3 R/Rb`, differentiated by `L`/`M`/`H` ball speed) continuously trapping and releasing balls.
      - 3 fall/stand-up lanes (`S`, `W`, `R`) alternating between `GF` and `GB` falls, standing back up through `S` (pausing 1 s in `S` before resuming `W`/`R`).
    - Used to inspect realism, synchronization, and regressions across the main pose and transition families at a glance.
+4. **`Collisions`** — *Interactive collision testing bench.*
+   - Always keeps Mannequin A (primary kit, `Pose` `S`/`W`/`R`, `Strength` `1–5 ★`, `Technique` `1–5 ★`) paired exclusively with either:
+     - **Mannequin B** (contrasting kit, `Pose` `S`/`W`/`R`, `Strength` `1–5 ★`, incidence angles `0°`–`180°`, `Center`/`Off-Center` offset), or
+     - **Free Ball** (`Speed` `L`/`M`/`H`, `Height` `L`/`LM`/`HM`/`H`, relative `Arrival Angle` `0°`–`180°`, ballistic launch with invisible perimeter wall rebounds).
+   - Includes synchronized collision spawning, a **Replay Collision** trigger, and a live **Last Impact** readout.

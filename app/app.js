@@ -6,6 +6,7 @@ import { SceneRenderer } from './renderer.js';
 import { AestheticsTab } from './tabs/aesthetics-tab.js';
 import { PosesTab } from './tabs/poses-tab.js';
 import { PosesShowTab } from './tabs/poses-show-tab.js';
+import { CollisionsTab } from './tabs/collisions-tab.js';
 
 /**
  * Application orchestrator for simulation loop, shared controls, and workspace tabs.
@@ -56,7 +57,8 @@ export class SimulationApp {
     this.tabs = [
       new AestheticsTab(context),
       new PosesTab(context),
-      new PosesShowTab(context)
+      new PosesShowTab(context),
+      new CollisionsTab(context)
     ];
   }
 
@@ -108,11 +110,9 @@ export class SimulationApp {
   }
 
   #bindSharedUI() {
-    const toggleBtn = document.getElementById('btn-toggle');
-    const statusBadge = document.getElementById('status-badge');
-    const cameraBtn = document.getElementById('btn-camera');
     const resetBtn = document.getElementById('btn-reset');
     const speedBtns = document.querySelectorAll('.speed-btn');
+    const cameraBtns = document.querySelectorAll('.camera-btn');
     const sidebar = document.getElementById('ui-sidebar');
     const sidebarToggleBtn = document.getElementById('btn-sidebar-toggle');
     const sidebarToggleChevron = document.getElementById('sidebar-toggle-chevron');
@@ -136,36 +136,41 @@ export class SimulationApp {
       });
     }
 
-    toggleBtn.addEventListener('click', () => {
-      this.isPaused = !this.isPaused;
-      toggleBtn.textContent = this.isPaused ? 'Resume' : 'Pause';
-      statusBadge.textContent = this.isPaused ? 'Paused' : 'Active';
-      statusBadge.className = this.isPaused
-        ? 'text-[11px] font-medium px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 shrink-0'
-        : 'text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 shrink-0';
-    });
+    const inactivePillClass = 'px-1.5 py-1 text-[11px] font-medium rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer';
+    const activePillClass = 'px-1.5 py-1 text-[11px] font-medium rounded-md bg-slate-900 text-white transition cursor-pointer';
+    const pausedPillClass = 'px-1.5 py-1 text-[11px] font-medium rounded-md bg-amber-500 text-white transition cursor-pointer';
 
     speedBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.timeScale = parseFloat(btn.dataset.speed);
+        const speed = parseFloat(btn.dataset.speed);
+        this.timeScale = speed;
+        this.isPaused = speed <= 0;
         speedBtns.forEach((b) => {
-          b.className = 'speed-btn px-1.5 py-1 text-xs rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer';
+          b.className = `speed-btn ${inactivePillClass}`;
         });
-        btn.className = 'speed-btn px-1.5 py-1 text-xs rounded-md bg-slate-900 text-white transition cursor-pointer';
+        btn.className = `speed-btn ${this.isPaused ? pausedPillClass : activePillClass}`;
       });
     });
 
-    cameraBtn.addEventListener('click', () => {
-      this.sceneRenderer.followTarget = !this.sceneRenderer.followTarget;
-      if (!this.sceneRenderer.followTarget) {
-        this.sceneRenderer.resetCameraView();
-        cameraBtn.textContent = '45° Field View';
-        cameraBtn.className = 'px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer';
-      } else {
-        cameraBtn.textContent = 'Follow P1';
-        cameraBtn.className = 'px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-900 text-white transition cursor-pointer';
-      }
+    const syncCameraButtons = () => {
+      cameraBtns.forEach((btn) => {
+        const isFollow = btn.dataset.camera === 'follow';
+        const isActive = isFollow === Boolean(this.sceneRenderer.followTarget);
+        btn.className = `camera-btn ${isActive ? activePillClass : inactivePillClass}`;
+      });
+    };
+
+    cameraBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextFollow = btn.dataset.camera === 'follow';
+        this.sceneRenderer.followTarget = nextFollow;
+        if (!nextFollow) {
+          this.sceneRenderer.resetCameraView();
+        }
+        syncCameraButtons();
+      });
     });
+    syncCameraButtons();
 
     resetBtn.addEventListener('click', () => {
       if (typeof this.activeTab?.onReset === 'function') {

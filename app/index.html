@@ -1,4 +1,4 @@
-<!-- VERSION: v0.6.1 -->
+<!-- VERSION: v0.6.2 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -54,48 +54,48 @@
             <polyline id="sidebar-toggle-chevron" points="12.5 7.5 10 10 12.5 12.5" />
           </svg>
         </button>
-        <h1 class="text-xs font-semibold uppercase tracking-wider text-slate-500 shrink-0">Bailon (v0.6.1)</h1>
+        <h1 class="text-xs font-semibold uppercase tracking-wider text-slate-500 shrink-0">Bailon (v0.6.2)</h1>
         <nav id="tab-bar" class="flex items-center gap-1" aria-label="Workspace Tabs"></nav>
       </div>
-      <span id="status-badge" class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 shrink-0">Active</span>
+
+      <!-- Compact Simulation Controls (Time Scale / Pause, Camera, Reset) -->
+      <div class="flex items-center gap-2 shrink-0">
+        <div class="flex items-center gap-0.5" role="group" aria-label="Time Scale">
+          <button data-speed="0" type="button" title="Pause (0x)" class="speed-btn px-1.5 py-1 text-[11px] font-medium rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer">0x</button>
+          <button data-speed="0.25" type="button" title="0.25x Speed" class="speed-btn px-1.5 py-1 text-[11px] font-medium rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer">0.25x</button>
+          <button data-speed="0.5" type="button" title="0.5x Speed" class="speed-btn px-1.5 py-1 text-[11px] font-medium rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer">0.5x</button>
+          <button data-speed="1.0" type="button" title="1.0x Speed" class="speed-btn px-1.5 py-1 text-[11px] font-medium rounded-md bg-slate-900 text-white transition cursor-pointer">1.0x</button>
+          <button data-speed="1.5" type="button" title="1.5x Speed" class="speed-btn px-1.5 py-1 text-[11px] font-medium rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer">1.5x</button>
+        </div>
+
+        <span class="w-px h-4 bg-slate-200" aria-hidden="true"></span>
+
+        <div class="flex items-center gap-0.5" role="group" aria-label="Camera View">
+          <button data-camera="field" type="button" title="45° Field View" class="camera-btn px-1.5 py-1 text-[11px] font-medium rounded-md bg-slate-900 text-white transition cursor-pointer">45°</button>
+          <button data-camera="follow" type="button" title="Follow Player" aria-label="Follow Player" class="camera-btn px-1.5 py-1 text-[11px] font-medium rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer">🏃</button>
+        </div>
+
+        <span class="w-px h-4 bg-slate-200" aria-hidden="true"></span>
+
+        <button
+          id="btn-reset"
+          type="button"
+          title="Reset Simulation"
+          aria-label="Reset Simulation"
+          class="inline-flex items-center justify-center w-7 h-7 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 transition cursor-pointer"
+        >
+          <svg class="w-3.5 h-3.5" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M16.5 10a6.5 6.5 0 1 1-1.7-4.4" />
+            <polyline points="16.5 3.5 16.5 7.2 12.8 7.2" />
+          </svg>
+        </button>
+      </div>
     </header>
 
     <div class="flex flex-1 min-h-0 overflow-hidden">
-      <!-- Left Control Sidebar (Active Tab Controls + Shared Simulation Bar) -->
-      <aside id="ui-sidebar" class="w-80 shrink-0 h-full overflow-y-auto bg-white/95 border-r border-slate-200 p-4 text-slate-800 select-none flex flex-col justify-between gap-4">
+      <!-- Left Control Sidebar (Active Tab Controls) -->
+      <aside id="ui-sidebar" class="w-80 shrink-0 h-full overflow-y-auto bg-white/95 border-r border-slate-200 p-4 text-slate-800 select-none flex flex-col gap-4">
         <div id="tab-panel-container" class="space-y-2.5"></div>
-
-        <div class="space-y-2 pt-3 border-t border-slate-200/80">
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-xs text-slate-600">Simulation</span>
-            <button id="btn-toggle" class="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-900 text-white hover:bg-slate-700 transition cursor-pointer">
-              Pause
-            </button>
-          </div>
-
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-xs text-slate-600">Time Scale</span>
-            <div class="flex gap-1">
-              <button data-speed="0.25" class="speed-btn px-1.5 py-1 text-xs rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer">0.25x</button>
-              <button data-speed="0.5" class="speed-btn px-1.5 py-1 text-xs rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer">0.5x</button>
-              <button data-speed="1.0" class="speed-btn px-1.5 py-1 text-xs rounded-md bg-slate-900 text-white transition cursor-pointer">1.0x</button>
-              <button data-speed="1.5" class="speed-btn px-1.5 py-1 text-xs rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer">1.5x</button>
-            </div>
-          </div>
-
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-xs text-slate-600">Camera</span>
-            <button id="btn-camera" class="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer">
-              45° Field View
-            </button>
-          </div>
-
-          <div class="pt-1">
-            <button id="btn-reset" class="w-full py-1.5 text-xs font-medium rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 transition cursor-pointer">
-              Reset Simulation
-            </button>
-          </div>
-        </div>
       </aside>
 
       <!-- Right 3D World Viewport -->

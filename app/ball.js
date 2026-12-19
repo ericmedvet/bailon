@@ -82,6 +82,12 @@ export class Ball {
     this.hasPrevPos = false;
     this.releasedFlight = null;
     this.lastLaunchedTransition = null;
+    this.freePosition = new THREE.Vector3(0, this.radius, 0);
+    this.freeVelocity = new THREE.Vector3(0, 0, 0);
+    this.bounceAtFieldBounds = false;
+    this.fieldLength = Config.field.length;
+    this.fieldWidth = Config.field.width;
+    this.liveCatch = null;
 
     const geometry = new THREE.SphereGeometry(this.radius, 28, 22);
     const material = new THREE.MeshStandardMaterial({
@@ -107,7 +113,65 @@ export class Ball {
 
   setOwner(mannequin) {
     this.owner = mannequin;
+    this.mode = 'in-control';
+    this.liveCatch = null;
     this.hasPrevPos = false;
+  }
+
+  /**
+   * Switches the ball into independent free-flight / bouncing / rolling physics.
+   */
+  launchFree(
+    position,
+    velocity,
+    {
+      bounceAtBounds = true,
+      fieldLength = Config.field.length,
+      fieldWidth = Config.field.width
+    } = {}
+  ) {
+    this.mode = 'free';
+    this.owner = null;
+    this.enabled = true;
+    this.releasedFlight = null;
+    this.lastLaunchedTransition = null;
+    this.liveCatch = null;
+    this.bounceAtFieldBounds = Boolean(bounceAtBounds);
+    this.fieldLength = fieldLength;
+    this.fieldWidth = fieldWidth;
+
+    this.freePosition.set(position.x, Math.max(this.radius, position.y), position.z);
+    this.freeVelocity.set(velocity.x, velocity.y, velocity.z);
+    this.hasPrevPos = false;
+    this.#applyWorldTransform(this.freePosition, 0);
+  }
+
+  /**
+   * Seamlessly hands off a colliding free ball into a mannequin's control pose
+   * from its exact world collision position (zero visual pop/teleport).
+   */
+  captureByMannequin(mannequin, worldPos, duration = 0.42) {
+    const invHeadingQuat = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(0, 1, 0),
+      -mannequin.heading
+    );
+    const startLocal = new THREE.Vector3(
+      worldPos.x - mannequin.rootPosition.x,
+      Math.max(this.radius, worldPos.y),
+      worldPos.z - mannequin.rootPosition.z
+    ).applyQuaternion(invHeadingQuat);
+
+    this.mode = 'in-control';
+    this.owner = mannequin;
+    this.enabled = true;
+    this.releasedFlight = null;
+    this.lastLaunchedTransition = null;
+    this.liveCatch = {
+      startLocal,
+      elapsed: 0,
+      duration: Math.max(0.16, duration)
+    };
+    this.freeVelocity.set(0, 0, 0);
   }
 
   setEnabled(enabled) {
@@ -123,7 +187,8 @@ export class Ball {
     this.hasPrevPos = false;
     this.releasedFlight = null;
     this.lastLaunchedTransition = null;
-    if (this.owner) {
+    this.liveCatch = null;
+    if (this.mode === 'in-control' && this.owner) {
       this.update(0);
     }
   }
@@ -498,35 +563,82 @@ export class Ball {
     return null;
   }
 
-  update(dt) {
-    if (!this.enabled || !this.owner || this.mode !== 'in-control') {
-      this.mesh.visible = false;
-      this.body.collisionResponse = false;
-      return;
+  #stepFreePhysics(dt) {
+    if (dt <= 0) return;
+    const fp = Config.ball.freePhysics;
+    const gravity = Config.physics.gravity;
+    const r = this.radius;
+    const subSteps = dt > 1 / 90 ? 2 : 1;
+    const subDt = dt / subSteps;
+
+    const airDrag = fp.airDrag ?? 0.16;
+    const restitution = fp.groundRestitution ?? 0.62;
+    const bounceFriction = fp.groundBounceFriction ?? 0.84;
+    const rollingFriction = fp.rollingFriction ?? 1.55;
+    const stopSpeed = fp.stopSpeed ?? 0.08;
+    const bounceStopVy = fp.bounceStopVy ?? 0.38;
+    const wallRestitution = fp.wallRestitution ?? 0.68;
+
+    const limX = this.fieldLength * 0.5 - r;
+    const limZ = this.fieldWidth * 0.5 - r;
+
+    for (let s = 0; s < subSteps; s++) {
+      const airborne = this.freePosition.y > r + 0.002 || Math.abs(this.freeVelocity.y) > 0.001;
+      if (airborne) {
+        this.freeVelocity.y += gravity * subDt;
+        const drag = Math.exp(-airDrag * subDt);
+        this.freeVelocity.x *= drag;
+        this.freeVelocity.y *= drag;
+        this.freeVelocity.z *= drag;
+      }
+
+      this.freePosition.x += this.freeVelocity.x * subDt;
+      this.freePosition.y += this.freeVelocity.y * subDt;
+      this.freePosition.z += this.freeVelocity.z * subDt;
+
+      // Ground bounce & turf rolling friction
+      if (this.freePosition.y <= r) {
+        this.freePosition.y = r;
+        if (this.freeVelocity.y < -bounceStopVy) {
+          this.freeVelocity.y = -this.freeVelocity.y * restitution;
+          this.freeVelocity.x *= bounceFriction;
+          this.freeVelocity.z *= bounceFriction;
+        } else {
+          this.freeVelocity.y = 0;
+          const hSpeed = Math.hypot(this.freeVelocity.x, this.freeVelocity.z);
+          if (hSpeed <= stopSpeed) {
+            this.freeVelocity.x = 0;
+            this.freeVelocity.z = 0;
+          } else {
+            const nextSpeed = Math.max(0, hSpeed - rollingFriction * subDt);
+            const scale = nextSpeed / hSpeed;
+            this.freeVelocity.x *= scale;
+            this.freeVelocity.z *= scale;
+          }
+        }
+      }
+
+      // Soft invisible perimeter wall rebounds in test mode
+      if (this.bounceAtFieldBounds) {
+        if (this.freePosition.x > limX) {
+          this.freePosition.x = limX;
+          this.freeVelocity.x = -Math.abs(this.freeVelocity.x) * wallRestitution;
+        } else if (this.freePosition.x < -limX) {
+          this.freePosition.x = -limX;
+          this.freeVelocity.x = Math.abs(this.freeVelocity.x) * wallRestitution;
+        }
+        if (this.freePosition.z > limZ) {
+          this.freePosition.z = limZ;
+          this.freeVelocity.z = -Math.abs(this.freeVelocity.z) * wallRestitution;
+        } else if (this.freePosition.z < -limZ) {
+          this.freePosition.z = -limZ;
+          this.freeVelocity.z = Math.abs(this.freeVelocity.z) * wallRestitution;
+        }
+      }
     }
+  }
 
-    const poseController = this.owner.poseController;
-    const ballLocal = this.#getCurrentBallLocalPos(poseController);
-    let worldPos = null;
-
-    if (ballLocal) {
-      this.releasedFlight = null;
-      const headingQuat = new THREE.Quaternion().setFromAxisAngle(
-        new THREE.Vector3(0, 1, 0),
-        this.owner.heading
-      );
-      worldPos = ballLocal.applyQuaternion(headingQuat).add(this.owner.rootPosition);
-    } else if (this.releasedFlight) {
-      worldPos = this.#evaluateReleasedFlightWorldPos(dt);
-    }
-
-    if (!worldPos) {
-      this.mesh.visible = false;
-      this.body.collisionResponse = false;
-      this.hasPrevPos = false;
-      return;
-    }
-
+  #applyWorldTransform(worldPos, dt) {
     this.mesh.visible = true;
     this.body.collisionResponse = true;
 
@@ -561,5 +673,77 @@ export class Ball {
       this.mesh.quaternion.z,
       this.mesh.quaternion.w
     );
+  }
+
+  update(dt) {
+    if (!this.enabled) {
+      this.mesh.visible = false;
+      this.body.collisionResponse = false;
+      return;
+    }
+
+    if (this.mode === 'free') {
+      this.#stepFreePhysics(dt);
+      this.#applyWorldTransform(this.freePosition, dt);
+      return;
+    }
+
+    if (!this.owner || this.mode !== 'in-control') {
+      this.mesh.visible = false;
+      this.body.collisionResponse = false;
+      return;
+    }
+
+    const poseController = this.owner.poseController;
+    let ballLocal = null;
+
+    if (this.liveCatch) {
+      this.liveCatch.elapsed += dt;
+      const u = Math.min(1, this.liveCatch.elapsed / this.liveCatch.duration);
+      const targetPose = poseController.isTransitioning()
+        ? poseController.transition.toPose
+        : poseController.currentPose;
+      const targetPhase = poseController.isTransitioning()
+        ? (poseController.transition.customCurve === 'trapInMotion' ? poseController.transition.livePhase : poseController.transition.toPhase)
+        : poseController.phase;
+      const targetLocal = this.#evaluatePoseBallLocalPos(targetPose, targetPhase);
+
+      if (targetLocal) {
+        const sU = smoothstep(u);
+        ballLocal = this.liveCatch.startLocal.clone().lerp(targetLocal, sU);
+        // Natural damped gravity drop from high catches down to the foot
+        ballLocal.y = lerp(this.liveCatch.startLocal.y, targetLocal.y, Math.min(1, u * u * 1.15));
+        if (ballLocal.y < this.radius) ballLocal.y = this.radius;
+      }
+      if (u >= 1) {
+        this.liveCatch = null;
+      }
+    }
+
+    if (!ballLocal) {
+      ballLocal = this.#getCurrentBallLocalPos(poseController);
+    }
+
+    let worldPos = null;
+
+    if (ballLocal) {
+      this.releasedFlight = null;
+      const headingQuat = new THREE.Quaternion().setFromAxisAngle(
+        new THREE.Vector3(0, 1, 0),
+        this.owner.heading
+      );
+      worldPos = ballLocal.applyQuaternion(headingQuat).add(this.owner.rootPosition);
+    } else if (this.releasedFlight) {
+      worldPos = this.#evaluateReleasedFlightWorldPos(dt);
+    }
+
+    if (!worldPos) {
+      this.mesh.visible = false;
+      this.body.collisionResponse = false;
+      this.hasPrevPos = false;
+      return;
+    }
+
+    this.#applyWorldTransform(worldPos, dt);
   }
 }

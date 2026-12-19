@@ -1,0 +1,636 @@
+import { TWO_PI } from './math.js';
+import { Config } from './config.js';
+
+function wrapAngleRad(angle) {
+  let a = angle;
+  while (a > Math.PI) a -= TWO_PI;
+  while (a < -Math.PI) a += TWO_PI;
+  return a;
+}
+
+function getStrengthWeight(strength) {
+  const s = Math.max(1, Math.min(5, Number(strength) || 3));
+  return 0.6 + 0.2 * s; // 1★ -> 0.8, 3★ -> 1.2, 5★ -> 1.6
+}
+
+function classifyMannequinGait(mannequin) {
+  const ctrl = mannequin.poseController;
+  const poseName = ctrl.transition ? ctrl.transition.toPose : ctrl.currentPose;
+  if (poseName === 'groundBack' || poseName === 'groundFront') return 'G';
+  if (poseName === 'running' || poseName === 'runningBall') return 'R';
+  if (poseName === 'walking' || poseName === 'walkingBall') return 'W';
+  return 'S';
+}
+
+function computeBilliardHeadingDelta(heading, wallNormalX, wallNormalZ, share, maxDeflectRad) {
+  const fx = Math.sin(heading);
+  const fz = Math.cos(heading);
+  const dotN = fx * wallNormalX + fz * wallNormalZ;
+
+  let targetX;
+  let targetZ;
+  if (dotN > 0.04) {
+    // Classic billiard reflection against the linear tangent wall orthogonal to wallNormal
+    targetX = fx - 2 * dotN * wallNormalX;
+    targetZ = fz - 2 * dotN * wallNormalZ;
+  } else {
+    // Moving parallel to or slightly away from wall: deflect gently away from the contact normal
+    const push = 0.55 * share;
+    targetX = fx - push * wallNormalX;
+    targetZ = fz - push * wallNormalZ;
+  }
+
+  const len = Math.hypot(targetX, targetZ);
+  if (len < 1e-4) return 0;
+
+  const targetHeading = Math.atan2(targetX / len, targetZ / len);
+  // Scale deflection slightly by strength share (0.5 is equal strength -> ~1.0x full billiard bounce)
+  const strengthScale = Math.max(0.45, Math.min(1.35, 0.35 + 1.3 * share));
+  const rawDelta = wrapAngleRad(targetHeading - heading) * strengthScale;
+  return Math.max(-maxDeflectRad, Math.min(maxDeflectRad, rawDelta));
+}
+
+function requestPoseIfIdle(mannequin, targetPose) {
+  const ctrl = mannequin.poseController;
+  if (!ctrl.isTransitioning() && ctrl.currentPose !== targetPose && ctrl.canTransitionTo(targetPose)) {
+    return ctrl.requestPose(targetPose);
+  }
+  return false;
+}
+
+/**
+ * Smooth proxy-volume collision resolver for mannequins (and later free ball impacts).
+ * Keeps pose kinematics intact while applying root-level knockback, heading deflection,
+ * and regime-appropriate pose transitions (S, GB, GF).
+ */
+export class CollisionEngine {
+  constructor() {
+    this.pairCooldowns = new Map();
+    this.postImpactPairs = new Map(); // pairKey -> { elapsed, nx, nz }
+    this.ballCooldowns = new Map();   // mannequinId -> remaining seconds
+    this._velA = { x: 0, y: 0, z: 0 };
+    this._velB = { x: 0, y: 0, z: 0 };
+  }
+
+  reset() {
+    this.pairCooldowns.clear();
+    this.postImpactPairs.clear();
+    this.ballCooldowns.clear();
+  }
+
+  resolveMannequinCollisions(mannequins, dt) {
+    if (dt > 0) {
+      for (const [key, remaining] of this.pairCooldowns.entries()) {
+        const next = remaining - dt;
+        if (next <= 0) this.pairCooldowns.delete(key);
+        else this.pairCooldowns.set(key, next);
+      }
+      for (const state of this.postImpactPairs.values()) {
+        state.elapsed += dt;
+      }
+    }
+
+    const events = [];
+    for (let i = 0; i < mannequins.length; i++) {
+      for (let j = i + 1; j < mannequins.length; j++) {
+        const event = this.#resolvePair(mannequins[i], mannequins[j], dt);
+        if (event) events.push(event);
+      }
+    }
+    return events;
+  }
+
+  #resolvePair(a, b, dt) {
+    if (!a.visible || !b.visible) return null;
+
+    const proxyA = a.getCollisionProxy();
+    const proxyB = b.getCollisionProxy();
+
+    // Vertical overlap check (so grounded / airborne bodies respect capsule height)
+    if (proxyA.yMax < proxyB.yMin || proxyB.yMax < proxyA.yMin) return null;
+
+    const idA = a.spawnConfig?.id || 'A';
+    const idB = b.spawnConfig?.id || 'B';
+    const pairKey = idA < idB ? `${idA}|${idB}` : `${idB}|${idA}`;
+
+    const wA = getStrengthWeight(a.strength);
+    const wB = getStrengthWeight(b.strength);
+    const wSum = wA + wB;
+    const shareA = wB / wSum;
+    const shareB = wA / wSum;
+
+    const gaitA = classifyMannequinGait(a);
+    const gaitB = classifyMannequinGait(b);
+
+    let dx = proxyB.x - proxyA.x;
+    let dz = proxyB.z - proxyA.z;
+    let dist = Math.hypot(dx, dz);
+    const minDist = proxyA.radius + proxyB.radius;
+    const pen = minDist - dist;
+
+    // Smooth post-impact clearance separation: after the brief physical clash window,
+    // glide settled / stopping mannequins cleanly apart so no arms, legs, or feet remain overlapping.
+    const postState = this.postImpactPairs.get(pairKey);
+    const cfg = Config.collisions;
+    const bothSettled = (gaitA === 'S' || gaitA === 'G') && (gaitB === 'S' || gaitB === 'G');
+    if (postState || bothSettled) {
+      const clearResult = this.#applyPostImpactClearance(
+        a, b, proxyA, proxyB, gaitA, gaitB, shareA, shareB, postState, dt
+      );
+      if (postState && clearResult.cleared && postState.elapsed >= (cfg.pairCooldown ?? 0.42)) {
+        this.postImpactPairs.delete(pairKey);
+      }
+    }
+
+    if (pen <= 0) return null;
+
+    const vA = a.getHorizontalVelocity(this._velA);
+    const vB = b.getHorizontalVelocity(this._velB);
+
+    let nx, nz;
+    if (dist > 1e-4) {
+      nx = dx / dist;
+      nz = dz / dist;
+    } else {
+      const rvx = vA.x - vB.x;
+      const rvz = vA.z - vB.z;
+      const rvLen = Math.hypot(rvx, rvz);
+      if (rvLen > 1e-4) {
+        nx = rvx / rvLen;
+        nz = rvz / rvLen;
+      } else {
+        nx = 1;
+        nz = 0;
+      }
+    }
+
+    // Positional separation prevents torso interpenetration even during cooldown
+    const sepA = pen * shareA;
+    const sepB = pen * shareB;
+    a.rootPosition.x -= nx * sepA;
+    a.rootPosition.z -= nz * sepA;
+    b.rootPosition.x += nx * sepB;
+    b.rootPosition.z += nz * sepB;
+
+    if (this.pairCooldowns.has(pairKey)) return null;
+    if (gaitA === 'G' || gaitB === 'G') return null;
+
+    // Closing speed along contact normal (positive means A and B are approaching each other)
+    const vRelN = (vA.x - vB.x) * nx + (vA.z - vB.z) * nz;
+    if (vRelN <= 0.08) return null;
+
+    this.pairCooldowns.set(pairKey, cfg.pairCooldown ?? 0.42);
+    this.postImpactPairs.set(pairKey, { elapsed: 0, nx, nz });
+
+    const factorA = shareA * (0.75 + 0.25 * (wB / 1.2));
+    const factorB = shareB * (0.75 + 0.25 * (wA / 1.2));
+
+    const fAx = Math.sin(a.heading);
+    const fAz = Math.cos(a.heading);
+    const fBx = Math.sin(b.heading);
+    const fBz = Math.cos(b.heading);
+    const headingDot = Math.max(-1, Math.min(1, fAx * fBx + fAz * fBz));
+    const incidenceDeg = (Math.acos(headingDot) * 180) / Math.PI;
+    const maxDeflectRad = ((cfg.glancingMaxDeflectDeg ?? 55) * Math.PI) / 180;
+
+    let regime = 'Contact';
+    let outcomeA = gaitA;
+    let outcomeB = gaitB;
+
+    // 1. Both Walking (W vs W): stop to S with clean separation recoil and slight rotation
+    if (gaitA === 'W' && gaitB === 'W') {
+      regime = 'W vs W -> Both Stop';
+      const kb = Math.max(1.8, vRelN) * (cfg.walkStopKnockbackScale ?? 0.95);
+      const crossA = fAx * nz - fAz * nx;
+      const crossB = fBx * (-nz) - fBz * (-nx);
+      const yawMax = cfg.walkStopYawMax ?? 0.24;
+      const yawA = (crossA >= 0 ? -1 : 1) * yawMax * shareA;
+      const yawB = (crossB >= 0 ? -1 : 1) * yawMax * shareB;
+
+      a.applyCollisionImpulse(-nx * kb * factorA, -nz * kb * factorA, yawA);
+      b.applyCollisionImpulse(nx * kb * factorB, nz * kb * factorB, yawB);
+      if (requestPoseIfIdle(a, 'standing')) outcomeA = '->S';
+      if (requestPoseIfIdle(b, 'standing')) outcomeB = '->S';
+    }
+    // 2. Both Running (R vs R)
+    else if (gaitA === 'R' && gaitB === 'R') {
+      if (incidenceDeg <= (cfg.shallowAngleMaxDeg ?? 45)) {
+        regime = 'R vs R Glancing (Billiard)';
+        const kb = vRelN * (cfg.knockbackScale ?? 0.78);
+        const dHeadingA = computeBilliardHeadingDelta(a.heading, nx, nz, shareA, maxDeflectRad);
+        const dHeadingB = computeBilliardHeadingDelta(b.heading, -nx, -nz, shareB, maxDeflectRad);
+        a.applyCollisionImpulse(-nx * kb * factorA, -nz * kb * factorA, dHeadingA);
+        b.applyCollisionImpulse(nx * kb * factorB, nz * kb * factorB, dHeadingB);
+        outcomeA = `Deflect ${Math.round((dHeadingA * 180) / Math.PI)}°`;
+        outcomeB = `Deflect ${Math.round((dHeadingB * 180) / Math.PI)}°`;
+      } else if (incidenceDeg >= (cfg.headOnAngleMinDeg ?? 135)) {
+        regime = 'R vs R Head-On -> Both GB';
+        const kb = vRelN * 0.44;
+        a.applyCollisionImpulse(-nx * kb * factorA, -nz * kb * factorA, 0);
+        b.applyCollisionImpulse(nx * kb * factorB, nz * kb * factorB, 0);
+        if (requestPoseIfIdle(a, 'groundBack')) outcomeA = '->GB';
+        if (requestPoseIfIdle(b, 'groundBack')) outcomeB = '->GB';
+      } else {
+        // Intermediate oblique angle (45 deg < incidence < 135 deg)
+        const strengthGap = a.strength - b.strength;
+        const kb = vRelN * (cfg.knockbackScale ?? 0.78);
+        if (Math.abs(strengthGap) >= 2) {
+          regime = 'R vs R Oblique (Strength Overpower)';
+          const weaker = strengthGap > 0 ? b : a;
+          const stronger = strengthGap > 0 ? a : b;
+          const nStrongToWeakX = strengthGap > 0 ? nx : -nx;
+          const nStrongToWeakZ = strengthGap > 0 ? nz : -nz;
+          const fWeakX = Math.sin(weaker.heading);
+          const fWeakZ = Math.cos(weaker.heading);
+          const hitFromBehind = fWeakX * nStrongToWeakX + fWeakZ * nStrongToWeakZ > 0.35;
+          const fallPose = hitFromBehind ? 'groundFront' : 'groundBack';
+          const dStrong = computeBilliardHeadingDelta(
+            stronger.heading,
+            nStrongToWeakX,
+            nStrongToWeakZ,
+            strengthGap > 0 ? shareA : shareB,
+            maxDeflectRad * 0.7
+          );
+          a.applyCollisionImpulse(-nx * kb * factorA, -nz * kb * factorA, stronger === a ? dStrong : 0);
+          b.applyCollisionImpulse(nx * kb * factorB, nz * kb * factorB, stronger === b ? dStrong : 0);
+          requestPoseIfIdle(weaker, fallPose);
+          const fallCode = fallPose === 'groundFront' ? '->GF' : '->GB';
+          if (weaker === a) {
+            outcomeA = fallCode;
+            outcomeB = `Deflect ${Math.round((dStrong * 180) / Math.PI)}°`;
+          } else {
+            outcomeA = `Deflect ${Math.round((dStrong * 180) / Math.PI)}°`;
+            outcomeB = fallCode;
+          }
+        } else {
+          regime = 'R vs R Oblique Deflect';
+          const dHeadingA = computeBilliardHeadingDelta(a.heading, nx, nz, shareA, maxDeflectRad);
+          const dHeadingB = computeBilliardHeadingDelta(b.heading, -nx, -nz, shareB, maxDeflectRad);
+          a.applyCollisionImpulse(-nx * kb * factorA, -nz * kb * factorA, dHeadingA);
+          b.applyCollisionImpulse(nx * kb * factorB, nz * kb * factorB, dHeadingB);
+          outcomeA = `Deflect ${Math.round((dHeadingA * 180) / Math.PI)}°`;
+          outcomeB = `Deflect ${Math.round((dHeadingB * 180) / Math.PI)}°`;
+        }
+      }
+    }
+    // 3. Asymmetric High-Speed: R vs S or W
+    else if (gaitA === 'R' || gaitB === 'R') {
+      const aIsFast = gaitA === 'R';
+      const fast = aIsFast ? a : b;
+      const slow = aIsFast ? b : a;
+      const wFast = aIsFast ? wA : wB;
+      const wSlow = aIsFast ? wB : wA;
+      const factorFast = aIsFast ? factorA : factorB;
+      const factorSlow = aIsFast ? factorB : factorA;
+      const nX = aIsFast ? nx : -nx;
+      const nZ = aIsFast ? nz : -nz;
+
+      const fSlowX = Math.sin(slow.heading);
+      const fSlowZ = Math.cos(slow.heading);
+      const hitFromBehind = fSlowX * nX + fSlowZ * nZ > 0.35;
+      const impactScore = vRelN * (wFast / wSlow);
+      const fallThreshold = cfg.asymmetricFallThreshold ?? 3.8;
+
+      // Strong recoil on fast runner counteracts R->S forward braking drift so it stops clear of the target
+      const fastRecoil = vRelN * 0.88 * Math.max(0.45, factorFast);
+      fast.applyCollisionImpulse(-nX * fastRecoil, -nZ * fastRecoil, 0);
+      requestPoseIfIdle(fast, 'standing');
+
+      let slowOutcome;
+      if (impactScore >= fallThreshold) {
+        const fallPose = hitFromBehind ? 'groundFront' : 'groundBack';
+        regime = `R vs ${aIsFast ? gaitB : gaitA} -> Target Falls (${fallPose === 'groundFront' ? 'GF' : 'GB'})`;
+        slow.applyCollisionImpulse(nX * vRelN * 0.65 * factorSlow, nZ * vRelN * 0.65 * factorSlow, 0);
+        requestPoseIfIdle(slow, fallPose);
+        slowOutcome = fallPose === 'groundFront' ? '->GF' : '->GB';
+      } else {
+        regime = `R vs ${aIsFast ? gaitB : gaitA} -> Target Holds`;
+        slow.applyCollisionImpulse(nX * vRelN * 0.92 * factorSlow, nZ * vRelN * 0.92 * factorSlow, 0);
+        if (classifyMannequinGait(slow) === 'W') {
+          requestPoseIfIdle(slow, 'standing');
+          slowOutcome = '->S (holds)';
+        } else {
+          slowOutcome = 'S (holds)';
+        }
+      }
+
+      if (aIsFast) {
+        outcomeA = '->S';
+        outcomeB = slowOutcome;
+      } else {
+        outcomeA = slowOutcome;
+        outcomeB = '->S';
+      }
+    }
+    // 4. Low-speed asymmetric: W vs S
+    else {
+      regime = 'W vs S -> Stop';
+      const kb = Math.max(1.6, vRelN) * (cfg.walkStopKnockbackScale ?? 0.95);
+      a.applyCollisionImpulse(-nx * kb * factorA, -nz * kb * factorA, 0);
+      b.applyCollisionImpulse(nx * kb * factorB, nz * kb * factorB, 0);
+      if (gaitA === 'W' && requestPoseIfIdle(a, 'standing')) outcomeA = '->S';
+      if (gaitB === 'W' && requestPoseIfIdle(b, 'standing')) outcomeB = '->S';
+    }
+
+    return {
+      regime,
+      incidenceDeg: Math.round(incidenceDeg),
+      vRelN: Number(vRelN.toFixed(2)),
+      outcomeA,
+      outcomeB
+    };
+  }
+
+  #applyPostImpactClearance(a, b, proxyA, proxyB, gaitA, gaitB, shareA, shareB, postState, dt) {
+    if (dt <= 0) return { cleared: false };
+    const cfg = Config.collisions;
+    const graceTime = cfg.clearanceGraceTime ?? 0.10;
+    if (postState && postState.elapsed < graceTime) {
+      return { cleared: false };
+    }
+
+    const cAx = proxyA.clearX ?? proxyA.x;
+    const cAz = proxyA.clearZ ?? proxyA.z;
+    const cBx = proxyB.clearX ?? proxyB.x;
+    const cBz = proxyB.clearZ ?? proxyB.z;
+    const rA = proxyA.clearanceRadius ?? (proxyA.radius + 0.15);
+    const rB = proxyB.clearanceRadius ?? (proxyB.radius + 0.15);
+
+    // Check exact live XZ AABB overlap when available (avoids over-pushing side-by-side grounded bodies)
+    const aabbA = proxyA.aabb;
+    const aabbB = proxyB.aabb;
+    const margin = cfg.clearanceMargin ?? 0.04;
+    let pen = 0;
+    let sepNx = postState ? postState.nx : 1;
+    let sepNz = postState ? postState.nz : 0;
+
+    if (aabbA && aabbB) {
+      const ox = Math.min(aabbA.maxX + margin, aabbB.maxX + margin) - Math.max(aabbA.minX, aabbB.minX);
+      const oz = Math.min(aabbA.maxZ + margin, aabbB.maxZ + margin) - Math.max(aabbA.minZ, aabbB.minZ);
+      if (ox > 0 && oz > 0) {
+        // Push along the minimum penetration axis (or disk normal if nearly square)
+        const dx = cBx - cAx;
+        const dz = cBz - cAz;
+        const dLen = Math.hypot(dx, dz);
+        if (dLen > 1e-4) {
+          sepNx = dx / dLen;
+          sepNz = dz / dLen;
+        }
+        pen = Math.min(ox, oz);
+      }
+    } else {
+      const dx = cBx - cAx;
+      const dz = cBz - cAz;
+      const dist = Math.hypot(dx, dz);
+      if (dist < rA + rB) {
+        pen = (rA + rB) - dist;
+        if (dist > 1e-4) {
+          sepNx = dx / dist;
+          sepNz = dz / dist;
+        }
+      }
+    }
+
+    if (pen <= 0) return { cleared: true };
+
+    // Do not push two active sprinters apart once they are moving cleanly away from each other
+    if (gaitA === 'R' && gaitB === 'R') {
+      const vA = a.getHorizontalVelocity(this._velA);
+      const vB = b.getHorizontalVelocity(this._velB);
+      const closing = (vA.x - vB.x) * sepNx + (vA.z - vB.z) * sepNz;
+      if (closing < -1.0) return { cleared: false };
+    }
+
+    // If one mannequin is grounded and the other is upright, yield clearance primarily via the upright one
+    let effShareA = shareA;
+    let effShareB = shareB;
+    if (gaitA === 'G' && gaitB !== 'G') {
+      effShareA = 0.08;
+      effShareB = 0.92;
+    } else if (gaitB === 'G' && gaitA !== 'G') {
+      effShareA = 0.92;
+      effShareB = 0.08;
+    }
+
+    const gain = cfg.clearanceGain ?? 5.5;
+    const maxSpeed = cfg.clearanceMaxSpeed ?? 2.6;
+    const step = Math.min(pen, Math.min(maxSpeed, pen * gain + 0.35) * dt);
+
+    a.rootPosition.x -= sepNx * step * effShareA;
+    a.rootPosition.z -= sepNz * step * effShareA;
+    b.rootPosition.x += sepNx * step * effShareB;
+    b.rootPosition.z += sepNz * step * effShareB;
+
+    return { cleared: false };
+  }
+
+  /**
+   * Resolves collisions between a free-moving Ball and an array of mannequins.
+   * Depending on relative arrival angle, speed, height, and mannequin Technique (1-5),
+   * either transitions the mannequin to ball control (S->Sb, W->Wb, R->Rb) or produces
+   * a heavily damped rebound off the mannequin's smooth vertical capsule proxy.
+   */
+  resolveBallMannequinCollisions(ball, mannequins, dt) {
+    if (dt > 0) {
+      for (const [id, remaining] of this.ballCooldowns.entries()) {
+        const next = remaining - dt;
+        if (next <= 0) this.ballCooldowns.delete(id);
+        else this.ballCooldowns.set(id, next);
+      }
+    }
+
+    if (!ball || !ball.enabled || ball.mode !== 'free') return [];
+
+    const events = [];
+    for (const m of mannequins) {
+      if (ball.mode !== 'free') break;
+      const event = this.#resolveBallWithMannequin(ball, m);
+      if (event) events.push(event);
+    }
+    return events;
+  }
+
+  #resolveBallWithMannequin(ball, m) {
+    if (!m.visible) return null;
+
+    const id = m.spawnConfig?.id || 'M';
+    if (this.ballCooldowns.has(id)) return null;
+
+    const proxy = m.getCollisionProxy();
+    const bp = ball.freePosition;
+    const bv = ball.freeVelocity;
+
+    // Smooth vertical capsule axis from yBot to yTop
+    const yBot = Math.min(proxy.radius, proxy.yMax * 0.5);
+    const yTop = Math.max(yBot, proxy.yMax - proxy.radius);
+    const closestY = Math.max(yBot, Math.min(yTop, bp.y));
+
+    const dx = bp.x - proxy.x;
+    const dy = bp.y - closestY;
+    const dz = bp.z - proxy.z;
+    const dist = Math.hypot(dx, dy, dz);
+    const contactDist = proxy.radius + ball.radius;
+    if (dist >= contactDist) return null;
+
+    const vM = m.getHorizontalVelocity(this._velA);
+    const relVx = bv.x - vM.x;
+    const relVy = bv.y;
+    const relVz = bv.z - vM.z;
+
+    let nx, ny, nz;
+    if (dist > 1e-4) {
+      nx = dx / dist;
+      ny = dy / dist;
+      nz = dz / dist;
+    } else {
+      const rLen = Math.hypot(relVx, relVy, relVz);
+      if (rLen > 1e-4) {
+        nx = -relVx / rLen;
+        ny = -relVy / rLen;
+        nz = -relVz / rLen;
+      } else {
+        nx = 0;
+        ny = 1;
+        nz = 0;
+      }
+    }
+
+    const vRelDotN = relVx * nx + relVy * ny + relVz * nz;
+    if (vRelDotN > 0.15) return null; // Already separating cleanly
+
+    // Relative arrival angle alpha in [0, 180] deg wrt mannequin front:
+    // 0 deg = arriving straight into front, 90 deg = side, 180 deg = straight from behind
+    const fx = Math.sin(m.heading);
+    const fz = Math.cos(m.heading);
+    const hRelLen = Math.hypot(relVx, relVz);
+    let arrX, arrZ;
+    if (hRelLen > 0.15) {
+      arrX = -relVx / hRelLen;
+      arrZ = -relVz / hRelLen;
+    } else {
+      const nHLen = Math.hypot(nx, nz);
+      if (nHLen > 1e-4) {
+        arrX = nx / nHLen;
+        arrZ = nz / nHLen;
+      } else {
+        arrX = fx;
+        arrZ = fz;
+      }
+    }
+    const cosAlpha = Math.max(-1, Math.min(1, fx * arrX + fz * arrZ));
+    const arrivalDeg = (Math.acos(cosAlpha) * 180) / Math.PI;
+    const relSpeed = Math.hypot(relVx, relVy, relVz);
+    const ballHeight = bp.y;
+    const isHigh = ballHeight >= m.dimensions.hipHeight;
+
+    const ctrl = m.poseController;
+    const currentPose = ctrl.currentPose;
+    const targetBallPoseMap = {
+      standing: 'standingBall',
+      walking: 'walkingBall',
+      running: 'runningBall'
+    };
+    const targetBallPose = !ctrl.isTransitioning() ? targetBallPoseMap[currentPose] : null;
+    const canControlPose = Boolean(targetBallPose && ctrl.canTransitionTo(targetBallPose));
+
+    const cfg = Config.collisions;
+    const frontalConeDeg = cfg.ballFrontalConeDeg ?? 45;
+    const rearBlockDeg = cfg.ballRearBlockDeg ?? 150;
+    const technique = Math.max(1, Math.min(5, Number(m.technique) || 3));
+    const capacity = 0.14 + (technique - 1) * 0.185; // 1★: 0.14, 2★: 0.325, 3★: 0.51, 4★: 0.695, 5★: 0.88
+
+    const angNorm = Math.max(0, Math.min(1, (arrivalDeg - frontalConeDeg) / Math.max(1, 180 - frontalConeDeg)));
+    const spdNorm = Math.max(0, Math.min(1, (relSpeed - 4.0) / 14.0));
+    const hNorm = Math.max(0, Math.min(1, (ballHeight - 0.15) / Math.max(0.6, m.dimensions.totalHeight - 0.25)));
+    const difficulty = Math.max(0, Math.min(1, 0.50 * angNorm + 0.30 * spdNorm + 0.20 * hNorm));
+
+    let controlled = false;
+    let reason = '';
+
+    if (!canControlPose) {
+      controlled = false;
+      reason = 'Pose cannot control';
+    } else if (arrivalDeg <= frontalConeDeg) {
+      controlled = true;
+      reason = `Frontal cone (<=${frontalConeDeg}°)`;
+    } else if (arrivalDeg > rearBlockDeg && isHigh) {
+      controlled = false;
+      reason = `Rear high (>${rearBlockDeg}° & high)`;
+    } else if (difficulty <= capacity) {
+      controlled = true;
+      reason = `Tech ${technique}★ (${difficulty.toFixed(2)} <= ${capacity.toFixed(2)})`;
+    } else {
+      controlled = false;
+      reason = `Tech ${technique}★ (${difficulty.toFixed(2)} > ${capacity.toFixed(2)})`;
+    }
+
+    if (controlled) {
+      const variant = isHigh ? 'high' : 'low';
+      ctrl.requestPose(targetBallPose, {
+        variant,
+        startAtContact: true
+      });
+      const tr = ctrl.transition;
+      const remainingDuration = tr ? Math.max(0.24, tr.duration - tr.elapsed) : 0.40;
+      ball.captureByMannequin(m, { x: bp.x, y: bp.y, z: bp.z }, remainingDuration);
+      return {
+        type: 'ball',
+        controlled: true,
+        reason,
+        arrivalDeg: Math.round(arrivalDeg),
+        relSpeed: Number(relSpeed.toFixed(1)),
+        ballHeight: Number(ballHeight.toFixed(2)),
+        difficulty: Number(difficulty.toFixed(2)),
+        capacity: Number(capacity.toFixed(2)),
+        targetPose: targetBallPose,
+        variantCode: isHigh ? 'SH' : 'SL'
+      };
+    }
+
+    // Damped rebound off smooth capsule proxy
+    const pushOut = contactDist - dist + 0.012;
+    bp.x += nx * pushOut;
+    bp.y = Math.max(ball.radius, bp.y + ny * pushOut);
+    bp.z += nz * pushOut;
+
+    const e = cfg.ballReboundRestitution ?? 0.30;
+    const tangDamp = cfg.ballReboundTangentDamp ?? 0.72;
+    const carry = cfg.ballReboundMannequinCarry ?? 0.28;
+
+    const vN = Math.min(0, vRelDotN);
+    const tVx = relVx - vN * nx;
+    const tVy = relVy - vN * ny;
+    const tVz = relVz - vN * nz;
+
+    const outRelVx = tVx * tangDamp - e * vN * nx;
+    const outRelVy = tVy * tangDamp - e * vN * ny + (ny > 0.45 ? 0.75 : 0);
+    const outRelVz = tVz * tangDamp - e * vN * nz;
+
+    bv.x = outRelVx + vM.x * carry;
+    bv.y = outRelVy;
+    bv.z = outRelVz + vM.z * carry;
+
+    // Minimal physical reaction on the mannequin (subtle recoil and tiny yaw nudge)
+    const wM = getStrengthWeight(m.strength);
+    const recoilScale = (cfg.ballMannequinRecoil ?? 0.045) / wM;
+    const kbX = Math.max(-0.40, Math.min(0.40, relVx * recoilScale));
+    const kbZ = Math.max(-0.40, Math.min(0.40, relVz * recoilScale));
+    const sideCross = fx * nz - fz * nx;
+    const yawMax = cfg.ballMannequinYawMax ?? 0.06;
+    const yawNudge = Math.max(-yawMax, Math.min(yawMax, sideCross * Math.min(1, relSpeed / 12) * yawMax));
+    m.applyCollisionImpulse(kbX, kbZ, yawNudge);
+
+    this.ballCooldowns.set(id, cfg.ballPairCooldown ?? 0.25);
+
+    return {
+      type: 'ball',
+      controlled: false,
+      reason,
+      arrivalDeg: Math.round(arrivalDeg),
+      relSpeed: Number(relSpeed.toFixed(1)),
+      ballHeight: Number(ballHeight.toFixed(2)),
+      difficulty: Number(difficulty.toFixed(2)),
+      capacity: Number(capacity.toFixed(2))
+    };
+  }
+}

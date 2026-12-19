@@ -174,13 +174,18 @@ export class DynamicPoseController {
       toPhase = this.preferredFoot === 'left' ? Math.PI * 1.5 : Math.PI * 0.5;
     }
 
+    const startAtContact = Boolean(options.startAtContact);
+    const initialElapsed = startAtContact ? duration * contactT : 0;
+
     this.transition = {
       fromPose: this.currentPose,
       toPose: targetPoseName,
       fromPhase: this.phase,
       toPhase,
       livePhase: this.phase,
-      elapsed: 0,
+      elapsed: initialElapsed,
+      startElapsed: initialElapsed,
+      liveCatch: startAtContact,
       duration,
       arcDip: transitionConfig.arcDip,
       customCurve: transitionConfig.customCurve || null,
@@ -326,7 +331,12 @@ export class DynamicPoseController {
         const frequency = toPoseCfg.stepFrequency || toPoseCfg.cycleFrequency || 1.0;
         tr.livePhase = (tr.livePhase + TWO_PI * frequency * dt) % TWO_PI;
         const gaitState = this.#evaluatePose(tr.toPose, tr.livePhase);
-        const motionState = this.#evaluateTrapInMotion(gaitState, rawT, tr);
+        let motionState = this.#evaluateTrapInMotion(gaitState, rawT, tr);
+        if (tr.liveCatch) {
+          const catchAge = Math.max(0, tr.elapsed - (tr.startElapsed || 0));
+          const entryEase = smoothstep(Math.min(1, catchAge / 0.10));
+          motionState = lerpPoseState(gaitState, motionState, entryEase);
+        }
         if (rawT >= 1) {
           this.currentPose = tr.toPose;
           this.phase = tr.livePhase;
@@ -393,6 +403,11 @@ export class DynamicPoseController {
           customBlended = this.#evaluateStepWideStance(fromState, toState, rawT);
         } else {
           customBlended = this.#evaluateTrapToStandingBall(fromState, toState, rawT, tr);
+          if (tr.liveCatch) {
+            const catchAge = Math.max(0, tr.elapsed - (tr.startElapsed || 0));
+            const entryEase = smoothstep(Math.min(1, catchAge / 0.10));
+            customBlended = lerpPoseState(fromState, customBlended, entryEase);
+          }
         }
         if (rawT >= 1) {
           this.currentPose = tr.toPose;

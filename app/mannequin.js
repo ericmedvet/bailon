@@ -80,6 +80,18 @@ export class Mannequin {
     this.physicsWorld = physicsWorld;
     this.spawnConfig = spawnConfig;
     this.preferredFoot = spawnConfig.preferredFoot || 'right';
+    this.strength = this.#clampSportRating(
+      spawnConfig.strength ?? Config.sport.defaultStrength,
+      Config.sport.minStrength,
+      Config.sport.maxStrength,
+      Config.sport.defaultStrength
+    );
+    this.technique = this.#clampSportRating(
+      spawnConfig.technique ?? Config.sport.defaultTechnique,
+      Config.sport.minTechnique,
+      Config.sport.maxTechnique,
+      Config.sport.defaultTechnique
+    );
     this.parts = {};
 
     this.physique = { ...Config.defaultPhysique };
@@ -90,6 +102,9 @@ export class Mannequin {
 
     this.rootPosition = new THREE.Vector3(spawnConfig.x, 0, spawnConfig.z);
     this.heading = spawnConfig.heading || 0;
+    this.knockbackVelocity = new THREE.Vector3(0, 0, 0);
+    this.pendingHeadingDelta = 0;
+    this.lastTranslationalSpeed = 0;
     this.autoTurnAtBounds = spawnConfig.autoTurnAtBounds !== false;
     this.fieldLength = spawnConfig.fieldLength ?? Config.field.length;
     this.visible = true;
@@ -125,6 +140,144 @@ export class Mannequin {
     if (foot !== 'left' && foot !== 'right') return;
     this.preferredFoot = foot;
     this.poseController.setPreferredFoot(foot);
+  }
+
+  #clampSportRating(value, min = 1, max = 5, fallback = 3) {
+    const num = Math.round(Number(value));
+    if (!Number.isFinite(num)) return fallback;
+    return Math.max(min, Math.min(max, num));
+  }
+
+  setStrength(value) {
+    this.strength = this.#clampSportRating(
+      value,
+      Config.sport.minStrength,
+      Config.sport.maxStrength,
+      Config.sport.defaultStrength
+    );
+  }
+
+  setTechnique(value) {
+    this.technique = this.#clampSportRating(
+      value,
+      Config.sport.minTechnique,
+      Config.sport.maxTechnique,
+      Config.sport.defaultTechnique
+    );
+  }
+
+  applyCollisionImpulse(dvx, dvz, headingDelta = 0) {
+    this.knockbackVelocity.x += dvx;
+    this.knockbackVelocity.z += dvz;
+    this.pendingHeadingDelta += headingDelta;
+  }
+
+  clearCollisionMotion() {
+    this.knockbackVelocity.set(0, 0, 0);
+    this.pendingHeadingDelta = 0;
+  }
+
+  getHorizontalVelocity(out = { x: 0, y: 0, z: 0 }) {
+    const speed = this.lastTranslationalSpeed || 0;
+    out.x = Math.sin(this.heading) * speed + this.knockbackVelocity.x;
+    out.y = 0;
+    out.z = Math.cos(this.heading) * speed + this.knockbackVelocity.z;
+    return out;
+  }
+
+  getCollisionProxy() {
+    const d = this.dimensions;
+    const radius = Math.max(d.chestTopWidth * 0.50, d.pelvisWidth * 0.70, 0.24);
+    const pelvisPart = this.parts.pelvis;
+    const headPart = this.parts.head;
+    const x = pelvisPart ? pelvisPart.mesh.position.x : this.rootPosition.x;
+    const z = pelvisPart ? pelvisPart.mesh.position.z : this.rootPosition.z;
+    const yMin = 0;
+    let yMax = d.totalHeight;
+    if (headPart && pelvisPart) {
+      yMax = Math.max(
+        headPart.mesh.position.y + d.headRadius,
+        pelvisPart.mesh.position.y + d.torsoDepth * 0.6,
+        0.35
+      );
+    }
+
+    // Compute live horizontal bounding disk covering all 13 rigid body parts (arms, legs, feet, torso)
+    // so settled mannequins never interpenetrate in steady state.
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    let hasParts = false;
+
+    for (const part of Object.values(this.parts)) {
+      const b = part.bounds;
+      if (!b) continue;
+      hasParts = true;
+      const q = part.mesh.quaternion;
+      const px = part.mesh.position.x;
+      const pz = part.mesh.position.z;
+
+      // Rotation matrix rows 0 (X) and 2 (Z) from quaternion
+      const m00 = 1 - 2 * (q.y * q.y + q.z * q.z);
+      const m01 = 2 * (q.x * q.y - q.w * q.z);
+      const m02 = 2 * (q.x * q.z + q.w * q.y);
+
+      const m20 = 2 * (q.x * q.z - q.w * q.y);
+      const m21 = 2 * (q.y * q.z + q.w * q.x);
+      const m22 = 1 - 2 * (q.x * q.x + q.y * q.y);
+
+      const abs00 = Math.abs(m00), abs02 = Math.abs(m02);
+      const abs20 = Math.abs(m20), abs22 = Math.abs(m22);
+
+      const botX = px - m01 * b.hh + m02 * b.bz;
+      const topX = px + m01 * b.hh + m02 * b.tz;
+      const botRX = abs00 * b.bw + abs02 * b.bd;
+      const topRX = abs00 * b.tw + abs02 * b.td;
+
+      const botZ = pz - m21 * b.hh + m22 * b.bz;
+      const topZ = pz + m21 * b.hh + m22 * b.tz;
+      const botRZ = abs20 * b.bw + abs22 * b.bd;
+      const topRZ = abs20 * b.tw + abs22 * b.td;
+
+      const pMinX = Math.min(botX - botRX, topX - topRX);
+      const pMaxX = Math.max(botX + botRX, topX + topRX);
+      const pMinZ = Math.min(botZ - botRZ, topZ - topRZ);
+      const pMaxZ = Math.max(botZ + botRZ, topZ + topRZ);
+
+      if (pMinX < minX) minX = pMinX;
+      if (pMaxX > maxX) maxX = pMaxX;
+      if (pMinZ < minZ) minZ = pMinZ;
+      if (pMaxZ > maxZ) maxZ = pMaxZ;
+    }
+
+    const margin = Config.collisions.clearanceMargin ?? 0.04;
+    let clearX = x;
+    let clearZ = z;
+    let clearanceRadius = Math.max(
+      radius + 0.14,
+      d.shoulderOffset + d.upperArmLength * 0.42 + d.forearmRadius + margin
+    );
+    if (hasParts) {
+      clearX = (minX + maxX) * 0.5;
+      clearZ = (minZ + maxZ) * 0.5;
+      const halfSpanX = (maxX - minX) * 0.5;
+      const halfSpanZ = (maxZ - minZ) * 0.5;
+      // Use the larger axis half-extent + margin (tighter than corner hypot while guaranteeing limb clearance)
+      clearanceRadius = Math.max(radius + 0.12, Math.max(halfSpanX, halfSpanZ) + margin);
+    }
+
+    return {
+      x,
+      z,
+      yMin,
+      yMax,
+      radius,
+      clearX,
+      clearZ,
+      clearanceRadius,
+      aabb: hasParts ? { minX, maxX, minZ, maxZ } : null
+    };
   }
 
   setPhysiqueParameter(paramKey, sizeValue) {
@@ -218,6 +371,12 @@ export class Mannequin {
       socks: { ...source.kit.socks }
     };
     this.setPreferredFoot(source.preferredFoot);
+    if (typeof source.strength === 'number') {
+      this.setStrength(source.strength);
+    }
+    if (typeof source.technique === 'number') {
+      this.setTechnique(source.technique);
+    }
 
     if (physiqueChanged) {
       this.dimensions = computeBodyDimensions(this.physique);
@@ -236,7 +395,21 @@ export class Mannequin {
   reset() {
     this.rootPosition.set(this.spawnConfig.x, 0, this.spawnConfig.z);
     this.heading = this.spawnConfig.heading || 0;
+    this.clearCollisionMotion();
+    this.lastTranslationalSpeed = 0;
     this.preferredFoot = this.spawnConfig.preferredFoot || 'right';
+    this.strength = this.#clampSportRating(
+      this.spawnConfig.strength ?? Config.sport.defaultStrength,
+      Config.sport.minStrength,
+      Config.sport.maxStrength,
+      Config.sport.defaultStrength
+    );
+    this.technique = this.#clampSportRating(
+      this.spawnConfig.technique ?? Config.sport.defaultTechnique,
+      Config.sport.minTechnique,
+      Config.sport.maxTechnique,
+      Config.sport.defaultTechnique
+    );
     this.poseController.setPreferredFoot(this.preferredFoot);
     this.headFeatures = { ...Config.defaultHeadFeatures, ...(this.spawnConfig.headFeatures || {}) };
     this.appearance = this.#createInitialAppearance();
@@ -832,34 +1005,59 @@ export class Mannequin {
   }
 
   #updateLocomotion(dt, translationalSpeed) {
-    if (dt <= 0 || translationalSpeed <= 0.0001) return;
+    this.lastTranslationalSpeed = translationalSpeed || 0;
+    if (dt <= 0) return;
 
-    if (this.autoTurnAtBounds) {
-      const halfLength = Config.field.length * 0.5 - Config.field.turnMargin;
-      const halfWidth = Config.field.width * 0.5 - Config.field.turnMargin;
+    // Apply smooth collision-induced heading deflection
+    if (Math.abs(this.pendingHeadingDelta) > 1e-4) {
+      const turnRate = Config.collisions.headingTurnRate ?? 11.0;
+      const step = Math.sign(this.pendingHeadingDelta) * Math.min(Math.abs(this.pendingHeadingDelta), turnRate * dt);
+      this.heading += step;
+      this.pendingHeadingDelta -= step;
+    }
 
-      const forwardX = Math.sin(this.heading);
-      const forwardZ = Math.cos(this.heading);
-
-      const nearEndX = (this.rootPosition.x > halfLength && forwardX > 0) ||
-                       (this.rootPosition.x < -halfLength && forwardX < 0);
-      const nearEndZ = (this.rootPosition.z > halfWidth && forwardZ > 0) ||
-                       (this.rootPosition.z < -halfWidth && forwardZ < 0);
-
-      if (nearEndX || nearEndZ) {
-        const toCenterAngle = Math.atan2(-this.rootPosition.x, -this.rootPosition.z);
-        let angleDiff = toCenterAngle - this.heading;
-        while (angleDiff > Math.PI) angleDiff -= TWO_PI;
-        while (angleDiff < -Math.PI) angleDiff += TWO_PI;
-
-        const turnRate = Math.max(2.6, translationalSpeed * 1.45);
-        const turnStep = Math.sign(angleDiff) * Math.min(Math.abs(angleDiff), turnRate * dt);
-        this.heading += turnStep;
+    // Apply decaying root-level collision knockback velocity (even when standing)
+    const kbSpeedSq = this.knockbackVelocity.x * this.knockbackVelocity.x + this.knockbackVelocity.z * this.knockbackVelocity.z;
+    if (kbSpeedSq > 1e-6) {
+      this.rootPosition.x += this.knockbackVelocity.x * dt;
+      this.rootPosition.z += this.knockbackVelocity.z * dt;
+      const damping = Config.collisions.knockbackDamping ?? 5.8;
+      const decay = Math.exp(-damping * dt);
+      this.knockbackVelocity.x *= decay;
+      this.knockbackVelocity.z *= decay;
+      if (this.knockbackVelocity.lengthSq() < 1e-4) {
+        this.knockbackVelocity.set(0, 0, 0);
       }
     }
 
-    this.rootPosition.x += Math.sin(this.heading) * translationalSpeed * dt;
-    this.rootPosition.z += Math.cos(this.heading) * translationalSpeed * dt;
+    if (translationalSpeed > 0.0001) {
+      if (this.autoTurnAtBounds) {
+        const halfLength = Config.field.length * 0.5 - Config.field.turnMargin;
+        const halfWidth = Config.field.width * 0.5 - Config.field.turnMargin;
+
+        const forwardX = Math.sin(this.heading);
+        const forwardZ = Math.cos(this.heading);
+
+        const nearEndX = (this.rootPosition.x > halfLength && forwardX > 0) ||
+                         (this.rootPosition.x < -halfLength && forwardX < 0);
+        const nearEndZ = (this.rootPosition.z > halfWidth && forwardZ > 0) ||
+                         (this.rootPosition.z < -halfWidth && forwardZ < 0);
+
+        if (nearEndX || nearEndZ) {
+          const toCenterAngle = Math.atan2(-this.rootPosition.x, -this.rootPosition.z);
+          let angleDiff = toCenterAngle - this.heading;
+          while (angleDiff > Math.PI) angleDiff -= TWO_PI;
+          while (angleDiff < -Math.PI) angleDiff += TWO_PI;
+
+          const turnRate = Math.max(2.6, translationalSpeed * 1.45);
+          const turnStep = Math.sign(angleDiff) * Math.min(Math.abs(angleDiff), turnRate * dt);
+          this.heading += turnStep;
+        }
+      }
+
+      this.rootPosition.x += Math.sin(this.heading) * translationalSpeed * dt;
+      this.rootPosition.z += Math.cos(this.heading) * translationalSpeed * dt;
+    }
 
     const hardLimitX = this.fieldLength * 0.5 - 0.35;
     const hardLimitZ = Config.field.width * 0.5 - 0.35;

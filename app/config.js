@@ -225,15 +225,56 @@ export const Config = {
     maxSubSteps: 6,
     groundPenetrationTolerance: 0.02
   },
+  sport: {
+    defaultStrength: 3,
+    minStrength: 1,
+    maxStrength: 5,
+    defaultTechnique: 3,
+    minTechnique: 1,
+    maxTechnique: 5
+  },
+  collisions: {
+    pairCooldown: 0.42,            // Seconds before the same mannequin pair triggers another impact event
+    knockbackDamping: 5.2,         // Exponential decay rate (1/s) for root-level knockback velocity on turf
+    headingTurnRate: 11.0,         // Smooth turn rate (rad/s) toward deflected heading after impact
+    shallowAngleMaxDeg: 45,        // Max trajectory incidence angle for high-speed billiard glancing deflection
+    headOnAngleMinDeg: 135,        // Min trajectory incidence angle for head-on collision regime
+    glancingMaxDeflectDeg: 55,     // Cap on glancing heading deflection to prevent abrupt flips
+    knockbackScale: 0.82,          // Global scaling of normal speed difference -> knockback impulse
+    walkStopKnockbackScale: 0.95,  // Recoil scale when walkers bump and stop (counteracts W->S braking drift)
+    walkStopYawMax: 0.24,          // Small heading nudge (rad) when walkers bump and stop
+    asymmetricFallThreshold: 3.8,  // Strength-weighted impact score above which S/W falls when hit by R
+    clearanceGraceTime: 0.10,      // Brief impact clash window (s) before smooth post-impact separation engages
+    clearanceGain: 5.5,            // Smooth post-impact separation rate (1/s)
+    clearanceMaxSpeed: 2.6,        // Max smooth separation speed (m/s)
+    clearanceMargin: 0.04,         // Extra steady-state air gap (m) beyond live limb extents
+    ballPairCooldown: 0.25,        // Cooldown (s) after a ball-mannequin rebound before re-triggering
+    ballFrontalConeDeg: 45,        // Arrival angle <= 45 deg: always controlled by upright mannequin
+    ballRearBlockDeg: 150,         // Arrival angle > 150 deg + high ball: never controlled
+    ballReboundRestitution: 0.30,  // Damped restitution for ball rebound off mannequin capsule
+    ballReboundTangentDamp: 0.72,  // Tangential speed retention on damped body rebound
+    ballReboundMannequinCarry: 0.28, // Fraction of mannequin velocity transferred to rebounding ball
+    ballMannequinRecoil: 0.045,    // Minimal mannequin knockback from ball impact
+    ballMannequinYawMax: 0.06      // Minimal mannequin yaw nudge (rad) from ball impact
+  },
   field: {
     length: 20.0, // meters along X
     width: 12.0,  // meters along Z
     thickness: 0.25,
     turnMargin: 1.35
   },
-  // Ball geometry & elastic 'in-control' parameters (keyed by ball poses Sb, Wb, Rb)
+  // Ball geometry, free-physics parameters & elastic 'in-control' parameters
   ball: {
     radius: 0.11, // Standard size-5 soccer ball (~22 cm diameter)
+    freePhysics: {
+      airDrag: 0.16,              // Light aerodynamic drag (1/s)
+      groundRestitution: 0.62,    // Vertical bounce restitution on turf
+      groundBounceFriction: 0.84, // Horizontal speed retained on each turf bounce
+      rollingFriction: 1.55,      // Grass rolling deceleration (m/s^2)
+      stopSpeed: 0.08,            // Snap to rest below this horizontal speed (m/s)
+      bounceStopVy: 0.38,         // Transition from micro-bounce to rolling below this vy (m/s)
+      wallRestitution: 0.68       // Soft rebound off invisible pitch boundary walls in test mode
+    },
     dribble: {
       standingBall: {
         static: true,
@@ -628,7 +669,7 @@ export const Config = {
   },
   // Single mannequin spawn configuration
   mannequins: [
-    { id: 'P1', name: 'Player 1', x: 0.0, z: 0.0, heading: 0.0, preferredFoot: 'right', shirtColor: 0x2563eb, shortColor: 0x1e293b, pose: 'standing' }
+    { id: 'P1', name: 'Player 1', x: 0.0, z: 0.0, heading: 0.0, preferredFoot: 'right', strength: 3, technique: 3, shirtColor: 0x2563eb, shortColor: 0x1e293b, pose: 'standing' }
   ],
   mannequinProportions: {
     headRadiusRatio: 0.155,

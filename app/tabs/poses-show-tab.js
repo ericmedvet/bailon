@@ -191,8 +191,14 @@ export class PosesShowTab {
     };
 
     const preferredFoot = Math.random() < 0.5 ? 'left' : 'right';
+    const minS = Config.sport.minStrength ?? 1;
+    const maxS = Config.sport.maxStrength ?? 5;
+    const strength = minS + Math.floor(Math.random() * (maxS - minS + 1));
+    const minT = Config.sport.minTechnique ?? 1;
+    const maxT = Config.sport.maxTechnique ?? 5;
+    const technique = minT + Math.floor(Math.random() * (maxT - minT + 1));
 
-    return { physique, headFeatures, appearance, kit, preferredFoot };
+    return { physique, headFeatures, appearance, kit, preferredFoot, strength, technique };
   }
 
   #randomizeAllAppearances() {

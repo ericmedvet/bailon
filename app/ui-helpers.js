@@ -140,6 +140,69 @@ export function buildBodyDimensionsBlock(mannequin) {
   return { element: wrapper, buttons, sync };
 }
 
+export function buildStarRatingRow(getRating, setRating, { label = 'Rating', min = 1, max = 5, onChange = null } = {}) {
+  const row = document.createElement('div');
+  row.className = 'flex items-center justify-between gap-2';
+
+  const rowLabel = document.createElement('span');
+  rowLabel.className = 'text-xs text-slate-600';
+  rowLabel.textContent = label;
+
+  const starsGroup = document.createElement('div');
+  starsGroup.className = 'flex items-center gap-0.5';
+
+  const starButtons = [];
+
+  const sync = () => {
+    const current = getRating();
+    starButtons.forEach(({ value, btn }) => {
+      const filled = value <= current;
+      btn.className = filled
+        ? 'text-sm leading-none text-amber-400 hover:scale-110 transition cursor-pointer px-0.5'
+        : 'text-sm leading-none text-slate-300 hover:text-amber-300 hover:scale-110 transition cursor-pointer px-0.5';
+      btn.setAttribute('aria-pressed', String(filled));
+    });
+  };
+
+  for (let s = min; s <= max; s++) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = '★';
+    btn.title = `${label}: ${s} / ${max}`;
+    btn.addEventListener('click', () => {
+      setRating(s);
+      sync();
+      onChange?.(s);
+    });
+    starsGroup.appendChild(btn);
+    starButtons.push({ value: s, btn });
+  }
+
+  row.appendChild(rowLabel);
+  row.appendChild(starsGroup);
+  sync();
+
+  return { row, starButtons, sync };
+}
+
+export function buildStrengthStarsRow(getStrength, setStrength, { label = 'Strength', onChange = null } = {}) {
+  return buildStarRatingRow(getStrength, setStrength, {
+    label,
+    min: Config.sport.minStrength ?? 1,
+    max: Config.sport.maxStrength ?? 5,
+    onChange
+  });
+}
+
+export function buildTechniqueStarsRow(getTechnique, setTechnique, { label = 'Technique', onChange = null } = {}) {
+  return buildStarRatingRow(getTechnique, setTechnique, {
+    label,
+    min: Config.sport.minTechnique ?? 1,
+    max: Config.sport.maxTechnique ?? 5,
+    onChange
+  });
+}
+
 export function buildSportCharacteristicsSection(mannequin) {
   const section = createControlSection('Sport Characteristics');
   const footRow = document.createElement('div');
@@ -153,10 +216,21 @@ export function buildSportCharacteristicsSection(mannequin) {
   footGroup.className = 'flex gap-1';
 
   const buttons = {};
+  const strengthControl = buildStrengthStarsRow(
+    () => mannequin.strength,
+    (val) => mannequin.setStrength(val)
+  );
+  const techniqueControl = buildTechniqueStarsRow(
+    () => mannequin.technique,
+    (val) => mannequin.setTechnique(val)
+  );
+
   const sync = () => {
     for (const [value, btn] of Object.entries(buttons)) {
       styleToggleButton(btn, value === mannequin.preferredFoot, 'px-2 py-0.5');
     }
+    strengthControl.sync();
+    techniqueControl.sync();
   };
 
   [
@@ -178,8 +252,10 @@ export function buildSportCharacteristicsSection(mannequin) {
   footRow.appendChild(footLabel);
   footRow.appendChild(footGroup);
   section.appendChild(footRow);
+  section.appendChild(strengthControl.row);
+  section.appendChild(techniqueControl.row);
 
-  return { section, buttons, sync };
+  return { section, buttons, strengthControl, techniqueControl, sync };
 }
 
 export function buildPoseSelectionSection(
