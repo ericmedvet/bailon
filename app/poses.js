@@ -2,13 +2,12 @@ import { TWO_PI, lerp, smoothstep, lerpPoseState } from './math.js';
 import { Config, REFERENCE_LEG_LENGTH, computeBodyDimensions } from './config.js';
 
 /**
- * Evaluates open-loop periodic and one-shot dynamic poses as well as smooth transitions.
+ * Evaluates open-loop periodic dynamic poses and parametric transitions between them.
  */
 export class DynamicPoseController {
   constructor(initialPose = 'standing', onStateChange = null) {
     this.currentPose = initialPose;
     this.phase = 0;
-    this.oneShotElapsed = 0;
     this.transition = null;
     this.onStateChange = onStateChange;
     this.bodyDimensions = computeBodyDimensions(Config.defaultPhysique);
@@ -28,7 +27,6 @@ export class DynamicPoseController {
   reset(poseName = this.currentPose) {
     this.currentPose = poseName;
     this.phase = 0;
-    this.oneShotElapsed = 0;
     this.transition = null;
     this.update(0);
     this.#notifyStateChange();
@@ -41,7 +39,7 @@ export class DynamicPoseController {
 
     const key = `${this.currentPose}->${targetPoseName}`;
     const transitionConfig = Config.transitions[key];
-    if (transitionConfig && !transitionConfig.automatic) {
+    if (transitionConfig) {
       return this.#startTransition(targetPoseName, options);
     }
 
@@ -50,7 +48,6 @@ export class DynamicPoseController {
     if (this.canJumpInPlayground(targetPoseName)) {
       this.currentPose = targetPoseName;
       this.phase = 0;
-      this.oneShotElapsed = 0;
       this.#notifyStateChange();
       return true;
     }
@@ -100,6 +97,15 @@ export class DynamicPoseController {
 
       const angleKey = transitionConfig.angles?.[options.angle] ? options.angle : (defaults.angle || 'center');
       angleRad = transitionConfig.angles[angleKey]?.rad ?? 0;
+    } else if (transitionConfig.customCurve === 'fallToGroundBack' || transitionConfig.customCurve === 'fallToGroundFront') {
+      const defaults = transitionConfig.defaults || {};
+      const defaultVariant = defaults.variant || Object.keys(transitionConfig.variants || {})[0];
+      const requestedVariant = options.variant || defaultVariant;
+      variant = transitionConfig.variants?.[requestedVariant] ? requestedVariant : defaultVariant;
+      variantConfig = transitionConfig.variants[variant];
+      const fallDuration = variantConfig?.fallDuration ?? 0.44;
+      const settleDuration = variantConfig?.settleDuration ?? 0.34;
+      duration = fallDuration + settleDuration;
     } else if (transitionConfig.variants) {
       const defaults = transitionConfig.defaults || {};
       const heightKey = transitionConfig.heights?.[options.height] ? options.height : (defaults.height || 'LM');
@@ -130,9 +136,7 @@ export class DynamicPoseController {
       fromPose: this.currentPose,
       toPose: targetPoseName,
       fromPhase: this.phase,
-      fromOneShotElapsed: this.oneShotElapsed,
       toPhase: 0,
-      toOneShotElapsed: 0,
       livePhase: this.phase,
       elapsed: 0,
       duration,
@@ -157,8 +161,7 @@ export class DynamicPoseController {
   canTransitionTo(targetPoseName) {
     if (this.transition !== null) return false;
     if (targetPoseName === this.currentPose) return false;
-    const transitionConfig = Config.transitions[`${this.currentPose}->${targetPoseName}`];
-    return Boolean(transitionConfig && !transitionConfig.automatic);
+    return Boolean(Config.transitions[`${this.currentPose}->${targetPoseName}`]);
   }
 
   isTransitioning() {
@@ -184,8 +187,8 @@ export class DynamicPoseController {
       const tr = this.transition;
       tr.elapsed += dt;
 
-      const fromState = this.#evaluatePose(tr.fromPose, tr.fromPhase, tr.fromOneShotElapsed);
-      const toState = this.#evaluatePose(tr.toPose, tr.toPhase, tr.toOneShotElapsed);
+      const fromState = this.#evaluatePose(tr.fromPose, tr.fromPhase);
+      const toState = this.#evaluatePose(tr.toPose, tr.toPhase);
 
       const rawT = tr.duration > 0 ? Math.min(1, tr.elapsed / tr.duration) : 1;
       if (tr.customCurve === 'releaseBall') {
@@ -202,14 +205,13 @@ export class DynamicPoseController {
           } else {
             tr.livePhase = (tr.livePhase + TWO_PI * toFreq * dt) % TWO_PI;
           }
-          targetState = this.#evaluatePose(tr.toPose, tr.livePhase, 0);
+          targetState = this.#evaluatePose(tr.toPose, tr.livePhase);
         }
 
         const releaseState = this.#evaluateReleaseBall(fromState, targetState, rawT, tr, isTargetMoving);
         if (rawT >= 1) {
           this.currentPose = tr.toPose;
           this.phase = isTargetMoving ? tr.livePhase : tr.toPhase;
-          this.oneShotElapsed = 0;
           this.transition = null;
           this.#notifyStateChange();
         }
@@ -220,28 +222,42 @@ export class DynamicPoseController {
         const toPoseCfg = Config.poses[tr.toPose];
         const frequency = toPoseCfg.stepFrequency || toPoseCfg.cycleFrequency || 1.0;
         tr.livePhase = (tr.livePhase + TWO_PI * frequency * dt) % TWO_PI;
-        const gaitState = this.#evaluatePose(tr.toPose, tr.livePhase, 0);
+        const gaitState = this.#evaluatePose(tr.toPose, tr.livePhase);
         const motionState = this.#evaluateTrapInMotion(gaitState, rawT, tr);
         if (rawT >= 1) {
           this.currentPose = tr.toPose;
           this.phase = tr.livePhase;
-          this.oneShotElapsed = 0;
           this.transition = null;
           this.#notifyStateChange();
         }
         return motionState;
       }
 
-      if (tr.customCurve === 'standUpFromBack' || tr.customCurve === 'trapToStandingBall' || tr.customCurve === 'brakeRunToStand') {
-        const customBlended = tr.customCurve === 'standUpFromBack'
-          ? this.#evaluateStandUpFromBack(fromState, toState, rawT)
-          : tr.customCurve === 'brakeRunToStand'
-            ? this.#evaluateBrakeRunToStand(fromState, toState, rawT)
-            : this.#evaluateTrapToStandingBall(fromState, toState, rawT, tr);
+      if (
+        tr.customCurve === 'standUpFromBack' ||
+        tr.customCurve === 'standUpFromFront' ||
+        tr.customCurve === 'fallToGroundBack' ||
+        tr.customCurve === 'fallToGroundFront' ||
+        tr.customCurve === 'trapToStandingBall' ||
+        tr.customCurve === 'brakeRunToStand'
+      ) {
+        let customBlended;
+        if (tr.customCurve === 'standUpFromBack') {
+          customBlended = this.#evaluateStandUpFromBack(fromState, toState, rawT);
+        } else if (tr.customCurve === 'standUpFromFront') {
+          customBlended = this.#evaluateStandUpFromFront(fromState, toState, rawT);
+        } else if (tr.customCurve === 'fallToGroundBack') {
+          customBlended = this.#evaluateFallToGroundBack(fromState, toState, rawT, tr);
+        } else if (tr.customCurve === 'fallToGroundFront') {
+          customBlended = this.#evaluateFallToGroundFront(fromState, toState, rawT, tr);
+        } else if (tr.customCurve === 'brakeRunToStand') {
+          customBlended = this.#evaluateBrakeRunToStand(fromState, toState, rawT);
+        } else {
+          customBlended = this.#evaluateTrapToStandingBall(fromState, toState, rawT, tr);
+        }
         if (rawT >= 1) {
           this.currentPose = tr.toPose;
           this.phase = tr.toPhase;
-          this.oneShotElapsed = tr.toOneShotElapsed;
           this.transition = null;
           this.#notifyStateChange();
         }
@@ -255,7 +271,6 @@ export class DynamicPoseController {
       if (rawT >= 1) {
         this.currentPose = tr.toPose;
         this.phase = tr.toPhase;
-        this.oneShotElapsed = tr.toOneShotElapsed;
         this.transition = null;
         this.#notifyStateChange();
       }
@@ -264,18 +279,9 @@ export class DynamicPoseController {
     }
 
     const pose = Config.poses[this.currentPose];
-    if (pose.type === 'one-shot') {
-      this.oneShotElapsed = Math.min(pose.duration, this.oneShotElapsed + dt);
-      const state = this.#evaluatePose(this.currentPose, 0, this.oneShotElapsed);
-      if (this.oneShotElapsed >= pose.duration && pose.autoNextPose) {
-        this.#startTransition(pose.autoNextPose);
-      }
-      return state;
-    }
-
     const frequency = pose.stepFrequency || pose.cycleFrequency || 1.0;
     this.phase = (this.phase + TWO_PI * frequency * dt) % TWO_PI;
-    return this.#evaluatePose(this.currentPose, this.phase, 0);
+    return this.#evaluatePose(this.currentPose, this.phase);
   }
 
   #getLegScale() {
@@ -842,33 +848,34 @@ export class DynamicPoseController {
     };
   }
 
-  #evaluatePose(poseName, phi, oneShotElapsed) {
-    const pose = Config.poses[poseName];
+  #evaluateFallToGroundBack(fromState, toState, t, tr) {
     const d = this.bodyDimensions;
     const legScale = this.#getLegScale();
     const standingPelvisHeight = d.thighLength + d.shinLength + d.footHeight + d.pelvisHeight * 0.5;
+    const vCfg = tr.variantConfig || tr.transitionConfig?.variants?.backward;
+    const fallDuration = vCfg?.fallDuration ?? 0.44;
+    const fallRatio = tr.duration > 0 ? Math.min(0.9, Math.max(0.1, fallDuration / tr.duration)) : 0.56;
 
-    if (pose.type === 'one-shot') {
-      const t = Math.min(1, oneShotElapsed / pose.duration);
-      const whip = 1 - Math.pow(1 - t, 2.6);
-      const torsoSnap = Math.min(1, t * 1.45);
+    const evalFallPose = (u) => {
+      const whip = 1 - Math.pow(1 - u, 2.6);
+      const torsoSnap = Math.min(1, u * 1.45);
       const snapEase = 1 - Math.pow(1 - torsoSnap, 2.0);
-      const impactBounce = t > 0.78 ? Math.sin(((t - 0.78) / 0.22) * Math.PI) * 0.035 : 0;
+      const impactBounce = u > 0.78 ? Math.sin(((u - 0.78) / 0.22) * Math.PI) * 0.035 : 0;
 
-      const chestPitch = pose.chestPitchEnd * snapEase - Math.sin(t * Math.PI) * 0.28;
-      const pelvisPitch = pose.pelvisPitchEnd * whip;
-      const hipFlex = pose.hipFlexionEnd * whip + Math.sin(t * Math.PI) * 0.22;
-      const kneeFlex = pose.kneeFlexionEnd * whip;
-      const shoulderPitch = pose.shoulderPitchEnd * snapEase;
-      const shoulderAbd = pose.shoulderAbductionEnd * snapEase;
-      const elbowFlex = pose.elbowFlexionEnd * whip;
-      const headPitch = pose.headPitchEnd * snapEase + Math.sin(t * Math.PI) * 0.25;
-      const legSpread = pose.hipStanceSpread * whip;
+      const chestPitch = vCfg.chestPitchEnd * snapEase - Math.sin(u * Math.PI) * 0.28;
+      const pelvisPitch = vCfg.pelvisPitchEnd * whip;
+      const hipFlex = vCfg.hipFlexionEnd * whip + Math.sin(u * Math.PI) * 0.22;
+      const kneeFlex = vCfg.kneeFlexionEnd * whip;
+      const shoulderPitch = vCfg.shoulderPitchEnd * snapEase;
+      const shoulderAbd = vCfg.shoulderAbductionEnd * snapEase;
+      const elbowFlex = vCfg.elbowFlexionEnd * whip;
+      const headPitch = vCfg.headPitchEnd * snapEase + Math.sin(u * Math.PI) * 0.25;
+      const legSpread = vCfg.hipStanceSpread * whip;
 
       const groundClearance = d.torsoDepth * 0.52;
       const supinePelvisY = groundClearance + impactBounce;
       const pelvisOffsetY = (supinePelvisY - standingPelvisHeight) * whip;
-      const pelvisOffsetZ = -pose.backwardImpulseDistance * legScale * whip;
+      const pelvisOffsetZ = -vCfg.backwardImpulseDistance * legScale * whip;
 
       return {
         pelvisOffsetY,
@@ -901,7 +908,310 @@ export class DynamicPoseController {
         rightElbowPitch: elbowFlex,
         translationalSpeed: 0.0
       };
+    };
+
+    if (t <= fallRatio) {
+      const u = t / fallRatio;
+      const fallState = evalFallPose(u);
+      const entryBlend = smoothstep(Math.min(1, u / 0.20));
+      return lerpPoseState(fromState, fallState, entryBlend);
     }
+
+    const settleT = (t - fallRatio) / Math.max(0.05, 1 - fallRatio);
+    return lerpPoseState(evalFallPose(1), toState, smoothstep(settleT));
+  }
+
+  #evaluateFallToGroundFront(fromState, toState, t, tr) {
+    const d = this.bodyDimensions;
+    const legScale = this.#getLegScale();
+    const standingPelvisHeight = d.thighLength + d.shinLength + d.footHeight + d.pelvisHeight * 0.5;
+    const vCfg = tr.variantConfig || tr.transitionConfig?.variants?.pushBack;
+    const fallDuration = vCfg?.fallDuration ?? 0.48;
+    const fallRatio = tr.duration > 0 ? Math.min(0.9, Math.max(0.1, fallDuration / tr.duration)) : 0.63;
+
+    // Impact state at the moment the player hits the turf face-down after being pushed from behind
+    const evalFallPose = (u) => {
+      // Sudden jolt from behind, accelerating rapidly into a face-down impact + slight rebound
+      const pitchWhip = 1 - Math.pow(1 - u, 2.35);
+      const dropCurve = Math.pow(u, 1.55);
+      const joltPulse = Math.sin(Math.min(1, u / 0.55) * Math.PI);
+      const reachPulse = Math.sin(Math.min(1, u / 0.85) * Math.PI);
+      const impactBounce = u > 0.78 ? Math.sin(((u - 0.78) / 0.22) * Math.PI) * 0.032 : 0;
+
+      const pronePelvisY = d.torsoDepth * 0.5 + impactBounce;
+      const pelvisOffsetY = lerp(fromState.pelvisOffsetY, pronePelvisY - standingPelvisHeight, dropCurve);
+      const pelvisOffsetZ = (vCfg?.forwardImpulseDistance ?? 0.78) * legScale * pitchWhip;
+
+      const pelvisPitch = lerp(fromState.pelvisPitch, toState.pelvisPitch, pitchWhip);
+      // Push from behind snaps chest forward immediately, then flattens on impact
+      const chestPitch = lerp(fromState.chestPitch, toState.chestPitch, pitchWhip) + 0.34 * joltPulse;
+      // Brief inertial head whiplash backward on push, then drops toward ground and lifts slightly on landing
+      const headPitch = lerp(fromState.headPitch, toState.headPitch, pitchWhip) - 0.42 * joltPulse;
+
+      // Legs trail behind during the sudden pitch forward, one knee slightly trailing for natural asymmetry
+      const legSpread = lerp(fromState.leftHipRoll, toState.leftHipRoll, pitchWhip);
+      const leftHipPitch = lerp(fromState.leftHipPitch, toState.leftHipPitch, pitchWhip) - 0.24 * joltPulse;
+      const rightHipPitch = lerp(fromState.rightHipPitch, toState.rightHipPitch, pitchWhip) - 0.12 * joltPulse;
+      const leftKneePitch = lerp(fromState.leftKneePitch, toState.leftKneePitch, pitchWhip) + 0.32 * joltPulse;
+      const rightKneePitch = lerp(fromState.rightKneePitch, toState.rightKneePitch, pitchWhip) + 0.46 * joltPulse;
+      const leftAnklePitch = lerp(fromState.leftAnklePitch, toState.leftAnklePitch, pitchWhip);
+      const rightAnklePitch = lerp(fromState.rightAnklePitch, toState.rightAnklePitch, pitchWhip);
+
+      // Reflexive arms: shoot forward/outward to brace the fall, then transition into overhead GF arm posture
+      const armReach = smoothstep(Math.min(1, u / 0.38));
+      const armProne = smoothstep(Math.max(0, (u - 0.36) / 0.64));
+
+      const bracePitch = -1.42;
+      const braceRoll = 0.46;
+      const braceElbow = 0.52;
+
+      const leftShoulderPitch = lerp(lerp(fromState.leftShoulderPitch, bracePitch, armReach), toState.leftShoulderPitch, armProne) - 0.14 * reachPulse;
+      const rightShoulderPitch = lerp(lerp(fromState.rightShoulderPitch, bracePitch, armReach), toState.rightShoulderPitch, armProne) - 0.14 * reachPulse;
+      const leftShoulderYaw = lerp(fromState.leftShoulderYaw, toState.leftShoulderYaw, armProne);
+      const rightShoulderYaw = lerp(fromState.rightShoulderYaw, toState.rightShoulderYaw, armProne);
+      const leftShoulderRoll = lerp(lerp(fromState.leftShoulderRoll, braceRoll, armReach), toState.leftShoulderRoll, armProne);
+      const rightShoulderRoll = lerp(lerp(fromState.rightShoulderRoll, -braceRoll, armReach), toState.rightShoulderRoll, armProne);
+      const leftElbowPitch = lerp(lerp(fromState.leftElbowPitch, braceElbow, armReach), toState.leftElbowPitch, armProne);
+      const rightElbowPitch = lerp(lerp(fromState.rightElbowPitch, braceElbow, armReach), toState.rightElbowPitch, armProne);
+
+      return {
+        pelvisOffsetY,
+        pelvisOffsetX: fromState.pelvisOffsetX * (1 - pitchWhip),
+        pelvisOffsetZ,
+        pelvisPitch,
+        pelvisYaw: fromState.pelvisYaw * (1 - pitchWhip),
+        pelvisRoll: fromState.pelvisRoll * (1 - pitchWhip) + 0.04 * joltPulse,
+        chestPitch,
+        chestYaw: fromState.chestYaw * (1 - pitchWhip) - 0.06 * joltPulse,
+        headPitch,
+        headYaw: 0,
+        leftHipPitch,
+        leftHipRoll: legSpread,
+        leftKneePitch,
+        leftAnklePitch,
+        leftAnkleRoll: 0,
+        rightHipPitch,
+        rightHipRoll: -legSpread,
+        rightKneePitch,
+        rightAnklePitch,
+        rightAnkleRoll: 0,
+        flatFootBlend: 1 - smoothstep(Math.min(1, u / 0.35)),
+        leftShoulderPitch,
+        leftShoulderYaw,
+        leftShoulderRoll,
+        leftElbowPitch,
+        rightShoulderPitch,
+        rightShoulderYaw,
+        rightShoulderRoll,
+        rightElbowPitch,
+        translationalSpeed: 0.0
+      };
+    };
+
+    if (t <= fallRatio) {
+      return evalFallPose(t / fallRatio);
+    }
+
+    const settleT = (t - fallRatio) / Math.max(0.05, 1 - fallRatio);
+    return lerpPoseState(evalFallPose(1), toState, smoothstep(settleT));
+  }
+
+  #evaluateStandUpFromFront(fromState, toState, t) {
+    const d = this.bodyDimensions;
+    const standingPelvisHeight = d.thighLength + d.shinLength + d.footHeight + d.pelvisHeight * 0.5;
+    const isLeftPreferred = this.preferredFoot === 'left';
+    const prefSign = isLeftPreferred ? 1 : -1;
+    const prefSide = isLeftPreferred ? 'left' : 'right';
+    const weakSide = isLeftPreferred ? 'right' : 'left';
+
+    // Three-phase envelopes:
+    // Phase 1 (0.00 -> 0.40):
+    //   1a (0.00 -> 0.16): slide hands beside shoulders along the turf, then lift elbows up into push-up bottom
+    //   1b (0.16 -> 0.40): push-up chest lift with hands and toes anchored on the turf
+    // Phase 2 (0.40 -> 0.72):
+    //   2a (0.40 -> 0.56): lift pelvis into a low forward-pitched bridge (hands stay on the turf)
+    //   2b (0.50 -> 0.72): drive strong knee toward chest and plant strong foot flat on the turf
+    // Phase 3 (0.72 -> 1.00):
+    //   release hands and stand up pushing predominantly with the planted strong leg
+    const armSlide = smoothstep(t / 0.14);
+    const armYawUntwist = smoothstep((t - 0.07) / 0.10);
+    const pushUp = smoothstep((t - 0.16) / 0.24);
+    const hipLift = smoothstep((t - 0.38) / 0.18);
+    const kneeDrive = smoothstep((t - 0.48) / 0.24);
+    const standDrive = smoothstep((t - 0.72) / 0.28);
+    const weakStepIn = smoothstep((t - 0.78) / 0.22);
+    const handRelease = smoothstep((t - 0.72) / 0.16);
+
+    const pelvisOffsetZ = lerp(
+      lerp(fromState.pelvisOffsetZ, fromState.pelvisOffsetZ * 0.52, hipLift),
+      toState.pelvisOffsetZ,
+      standDrive
+    );
+
+    // Torso pitch keeps shoulders within arm-reach of the ground through Phase 1 & Phase 2,
+    // then uncurls upright in Phase 3 as the strong leg drives the player up.
+    const pelvisPitch = lerp(
+      lerp(lerp(fromState.pelvisPitch, 1.38, pushUp), 1.30, hipLift),
+      toState.pelvisPitch,
+      standDrive
+    );
+    const chestPitch = lerp(
+      lerp(lerp(fromState.chestPitch, -0.26, pushUp), 0.24, hipLift),
+      toState.chestPitch,
+      standDrive
+    );
+    const headPitch = lerp(
+      lerp(lerp(fromState.headPitch, -0.28, pushUp), -0.58, hipLift),
+      toState.headPitch,
+      standDrive
+    );
+
+    // Subtle asymmetric twist/shift emphasizing the strong-leg lunge and push-off
+    const lungeEnv = kneeDrive * (1 - standDrive);
+    const pushDriveEnv = Math.sin(standDrive * Math.PI);
+    const pelvisYaw = -prefSign * (0.10 * lungeEnv + 0.08 * pushDriveEnv);
+    const chestYaw = prefSign * (0.12 * lungeEnv + 0.10 * pushDriveEnv);
+    const pelvisRoll = -prefSign * (0.04 * lungeEnv + 0.05 * pushDriveEnv);
+    const pelvisOffsetX = prefSign * 0.04 * pushDriveEnv;
+
+    // Strong leg (prefSide): prone -> stays on toe during push-up -> drives knee deeply under chest -> stands up
+    const prefSpread = lerp(fromState.leftHipRoll, toState.leftHipRoll, kneeDrive);
+    const prefHipPitch = lerp(
+      lerp(lerp(fromState.leftHipPitch, 0.06, pushUp), 0.36, hipLift),
+      lerp(2.40, toState.leftHipPitch, standDrive),
+      kneeDrive
+    );
+    const prefKneePitch = lerp(
+      lerp(lerp(fromState.leftKneePitch, 0.24, pushUp), 0.64, hipLift),
+      lerp(1.98, toState.leftKneePitch, standDrive),
+      kneeDrive
+    ) + 0.52 * Math.sin(kneeDrive * Math.PI);
+    const prefAnklePitch = lerp(
+      lerp(fromState.leftAnklePitch, 0.18, pushUp),
+      0.0,
+      kneeDrive
+    );
+    const prefFlatFootBlend = smoothstep((t - 0.58) / 0.14);
+
+    // Weak leg (weakSide): prone -> toe-anchored during push-up & hip lift -> trails during strong-leg drive -> steps into S
+    const weakSpread = lerp(fromState.leftHipRoll, toState.leftHipRoll, weakStepIn);
+    const weakHipPitch = lerp(
+      lerp(lerp(fromState.leftHipPitch, 0.06, pushUp), 0.38, hipLift),
+      toState.leftHipPitch,
+      weakStepIn
+    );
+    const weakKneePitch = lerp(
+      lerp(lerp(fromState.leftKneePitch, 0.24, pushUp), 0.72, hipLift),
+      toState.leftKneePitch,
+      weakStepIn
+    );
+    const weakAnklePitch = lerp(
+      lerp(fromState.leftAnklePitch, 0.18, pushUp),
+      0.0,
+      weakStepIn
+    );
+    const weakFlatFootBlend = smoothstep((t - 0.80) / 0.18);
+
+    // Pelvis height solved analytically from the ground-anchored legs at every phase:
+    // - Phase 1 & 2a: weak/plank toes stay on y = 0 (never penetrating the turf)
+    // - Phase 2b & 3: planted strong foot stays glued to y = 0 while driving the player up to S
+    const pronePelvisY = d.torsoDepth * 0.5;
+
+    const weakThighWorldPitch = pelvisPitch - weakHipPitch;
+    const weakShinWorldPitch = weakThighWorldPitch + weakKneePitch;
+    const weakFootWorldPitch = weakShinWorldPitch - weakAnklePitch;
+    const toeAnchoredPelvisY = Math.max(
+      pronePelvisY,
+      (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch) +
+      d.thighLength * Math.cos(weakThighWorldPitch) * Math.cos(weakSpread) +
+      d.shinLength * Math.cos(weakShinWorldPitch) * Math.cos(weakSpread) +
+      (d.footLength * 0.72) * Math.sin(Math.max(0, weakFootWorldPitch))
+    );
+
+    const prefThighWorldPitch = pelvisPitch - prefHipPitch;
+    const prefShinWorldPitch = prefThighWorldPitch + prefKneePitch;
+    const plantedStrongPelvisY = Math.max(
+      pronePelvisY,
+      (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch) +
+      d.thighLength * Math.cos(prefThighWorldPitch) * Math.cos(prefSpread) +
+      d.shinLength * Math.cos(prefShinWorldPitch) * Math.cos(prefSpread) +
+      d.footHeight
+    );
+
+    const phase12PelvisY = lerp(pronePelvisY, toeAnchoredPelvisY, pushUp);
+    const pelvisWorldY = lerp(phase12PelvisY, plantedStrongPelvisY, kneeDrive);
+    const pelvisOffsetY = pelvisWorldY - standingPelvisHeight;
+
+    // Arm kinematics:
+    // 1a: slide arms along turf (keeping yaw = +-pi/2 while pitching elbows back beside ribs),
+    //     then untwist yaw -> 0 so elbows point up/back with hands planted beside shoulders.
+    // 1b & Phase 2: 2-link ground-contact IK keeps both hands planted on the turf.
+    // Phase 3: release hands smoothly into S stance.
+    const totalTorsoPitch = pelvisPitch + chestPitch;
+    const spineWorldY = pelvisWorldY + (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch);
+    const shoulderJointY = spineWorldY + (d.chestHeight * 0.92) * Math.cos(totalTorsoPitch);
+
+    const supportRollAbs = lerp(0.28, 0.20, pushUp);
+    const supportElbow = lerp(lerp(1.88, 0.18, pushUp), 0.16, hipLift);
+    const armA = d.upperArmLength + d.forearmLength * Math.cos(supportElbow);
+    const armB = d.forearmLength * Math.sin(supportElbow);
+    const armReach = Math.hypot(armA, armB);
+    const armAlpha = Math.atan2(armB, armA);
+    const targetArmDrop = Math.max(0, (shoulderJointY - d.forearmRadius) / Math.cos(supportRollAbs));
+    const cosTerm = Math.max(-1, Math.min(1, targetArmDrop / Math.max(0.05, armReach)));
+    const supportWorldUpperArmPitch = armAlpha + Math.acos(cosTerm);
+    const supportShoulderPitch = supportWorldUpperArmPitch - totalTorsoPitch;
+
+    const leftShoulderPitch = lerp(lerp(fromState.leftShoulderPitch, supportShoulderPitch, armSlide), toState.leftShoulderPitch, handRelease);
+    const rightShoulderPitch = lerp(lerp(fromState.rightShoulderPitch, supportShoulderPitch, armSlide), toState.rightShoulderPitch, handRelease);
+    const leftShoulderYaw = lerp(lerp(fromState.leftShoulderYaw, 0.0, armYawUntwist), toState.leftShoulderYaw, handRelease);
+    const rightShoulderYaw = lerp(lerp(fromState.rightShoulderYaw, 0.0, armYawUntwist), toState.rightShoulderYaw, handRelease);
+    const leftShoulderRoll = lerp(lerp(fromState.leftShoulderRoll, supportRollAbs, armYawUntwist), toState.leftShoulderRoll, handRelease);
+    const rightShoulderRoll = lerp(lerp(fromState.rightShoulderRoll, -supportRollAbs, armYawUntwist), toState.rightShoulderRoll, handRelease);
+    const leftElbowPitch = lerp(lerp(fromState.leftElbowPitch, supportElbow, armSlide), toState.leftElbowPitch, handRelease);
+    const rightElbowPitch = lerp(lerp(fromState.rightElbowPitch, supportElbow, armSlide), toState.rightElbowPitch, handRelease);
+
+    return {
+      pelvisOffsetY,
+      pelvisOffsetX,
+      pelvisOffsetZ,
+      pelvisPitch,
+      pelvisYaw,
+      pelvisRoll,
+      chestPitch,
+      chestYaw,
+      headPitch,
+      headYaw: 0,
+      [`${prefSide}HipPitch`]: prefHipPitch,
+      [`${prefSide}HipRoll`]: prefSign * prefSpread,
+      [`${prefSide}KneePitch`]: prefKneePitch,
+      [`${prefSide}AnklePitch`]: prefAnklePitch,
+      [`${prefSide}AnkleRoll`]: 0,
+      [`${prefSide}FlatFootBlend`]: prefFlatFootBlend,
+      [`${weakSide}HipPitch`]: weakHipPitch,
+      [`${weakSide}HipRoll`]: -prefSign * weakSpread,
+      [`${weakSide}KneePitch`]: weakKneePitch,
+      [`${weakSide}AnklePitch`]: weakAnklePitch,
+      [`${weakSide}AnkleRoll`]: 0,
+      [`${weakSide}FlatFootBlend`]: weakFlatFootBlend,
+      flatFootBlend: weakFlatFootBlend,
+      leftShoulderPitch,
+      leftShoulderYaw,
+      leftShoulderRoll,
+      leftElbowPitch,
+      rightShoulderPitch,
+      rightShoulderYaw,
+      rightShoulderRoll,
+      rightElbowPitch,
+      translationalSpeed: 0.0
+    };
+  }
+
+  #evaluatePose(poseName, phi) {
+    const pose = Config.poses[poseName];
+    const d = this.bodyDimensions;
+    const legScale = this.#getLegScale();
+    const standingPelvisHeight = d.thighLength + d.shinLength + d.footHeight + d.pelvisHeight * 0.5;
 
     if (poseName === 'groundBack') {
       const nod = Math.sin(phi);
@@ -967,6 +1277,69 @@ export class DynamicPoseController {
         rightShoulderYaw: 0,
         rightShoulderRoll: -pose.shoulderAbduction,
         rightElbowPitch: elbowFlex,
+        translationalSpeed: 0.0
+      };
+    }
+
+    if (poseName === 'groundFront') {
+      const breathe = Math.sin(phi);
+      const pelvisPitch = pose.pelvisPitch;
+      const pelvisWorldY = d.torsoDepth * 0.5;
+      const pelvisOffsetY = pelvisWorldY - standingPelvisHeight;
+      const pelvisOffsetZ = pose.pelvisForwardOffset * legScale;
+
+      const legSpread = pose.hipStanceSpread;
+      const cosSpread = Math.cos(legSpread);
+
+      // Thigh rests flat along the turf; knee center sits at kneeRestY above ground
+      const kneeRestY = Math.min(pelvisWorldY, d.thighRadius * 0.90);
+      const hipPitch = Math.asin(Math.max(-0.5, Math.min(0.5, (pelvisWorldY - kneeRestY) / Math.max(0.05, d.thighLength * cosSpread))));
+
+      // Shin angles slightly upward so the ankle sits at y = 0.72 * footLength,
+      // allowing the foot to stand perpendicular to the ground with its toe right at y = 0.
+      const targetAnkleY = d.footLength * 0.72;
+      const shinTilt = Math.asin(Math.max(-0.85, Math.min(0.85, (targetAnkleY - kneeRestY) / Math.max(0.05, d.shinLength * cosSpread))));
+      const kneePitch = hipPitch + shinTilt;
+      const anklePitch = kneePitch - hipPitch;
+
+      // Overhead arms splayed outward by alpha (~60 deg) with 120 deg interior elbow angle
+      // so forearms lie parallel to the body axis (+Z) and parallel to the ground.
+      const alpha = pose.armSpreadAngle ?? (Math.PI / 3);
+      const shoulderPitch = -(Math.PI - alpha);
+      const shoulderYawAbs = Math.PI * 0.5;
+      const shoulderRollDrop = pose.armGroundDropRoll ?? 0.10;
+      const elbowPitch = alpha;
+
+      return {
+        pelvisOffsetY,
+        pelvisOffsetX: 0,
+        pelvisOffsetZ,
+        pelvisPitch,
+        pelvisYaw: 0,
+        pelvisRoll: 0,
+        chestPitch: pose.chestBasePitch - pose.chestBreatheAmplitude * breathe,
+        chestYaw: 0,
+        headPitch: pose.headBasePitch - pose.headNodAmplitude * breathe,
+        headYaw: 0,
+        leftHipPitch: hipPitch,
+        leftHipRoll: legSpread,
+        leftKneePitch: kneePitch,
+        leftAnklePitch: anklePitch,
+        leftAnkleRoll: 0,
+        rightHipPitch: hipPitch,
+        rightHipRoll: -legSpread,
+        rightKneePitch: kneePitch,
+        rightAnklePitch: anklePitch,
+        rightAnkleRoll: 0,
+        flatFootBlend: 0.0,
+        leftShoulderPitch: shoulderPitch,
+        leftShoulderYaw: shoulderYawAbs,
+        leftShoulderRoll: -shoulderRollDrop,
+        leftElbowPitch: elbowPitch,
+        rightShoulderPitch: shoulderPitch,
+        rightShoulderYaw: -shoulderYawAbs,
+        rightShoulderRoll: shoulderRollDrop,
+        rightElbowPitch: elbowPitch,
         translationalSpeed: 0.0
       };
     }

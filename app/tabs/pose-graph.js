@@ -1,0 +1,497 @@
+import { Config } from '../config.js';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const POSE_GRAPH_VIEWBOX = { width: 286, height: 266 };
+const POSE_GRAPH_NODE_RADIUS = 13;
+
+const POSE_GRAPH_NODE_POSITIONS = {
+  groundFront:  { x: 26,  y: 44 },
+  groundBack:   { x: 26,  y: 154 },
+  standing:     { x: 100, y: 44 },
+  walking:      { x: 100, y: 134 },
+  running:      { x: 100, y: 224 },
+  standingBall: { x: 244, y: 44 },
+  walkingBall:  { x: 244, y: 134 },
+  runningBall:  { x: 244, y: 224 }
+};
+
+function createSvgElement(tag, attrs = {}) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    el.setAttribute(k, String(v));
+  }
+  return el;
+}
+
+function getTransitionVariants(transitionConfig) {
+  if (!transitionConfig) return [];
+
+  if (transitionConfig.customCurve === 'releaseBall' && transitionConfig.speeds) {
+    const seen = new Set();
+    const result = [];
+    for (const [speedKey, speedCfg] of Object.entries(transitionConfig.speeds)) {
+      const kickType = speedCfg.kickType || speedKey;
+      if (seen.has(kickType)) continue;
+      seen.add(kickType);
+      result.push({
+        id: kickType,
+        label: kickType,
+        options: { speed: speedKey }
+      });
+    }
+    return result;
+  }
+
+  if (transitionConfig.variants) {
+    return Object.entries(transitionConfig.variants).map(([variantKey]) => ({
+      id: variantKey,
+      label: variantKey,
+      options: { variant: variantKey }
+    }));
+  }
+
+  return [];
+}
+
+function evalQuadBezier(p0, ctrl, p1, t) {
+  const u = 1 - t;
+  return {
+    x: u * u * p0.x + 2 * u * t * ctrl.x + t * t * p1.x,
+    y: u * u * p0.y + 2 * u * t * ctrl.y + t * t * p1.y
+  };
+}
+
+/**
+ * Interactive SVG pose-transition graph for the Poses tab.
+ * Renders poses as clickable nodes and transitions as directed edges,
+ * showing one label per variant only when a transition has 2+ variants.
+ */
+export class PoseGraphView {
+  constructor(mannequin, { onSelectPose }) {
+    this.mannequin = mannequin;
+    this.onSelectPose = onSelectPose;
+
+    this.rootEl = document.createElement('div');
+    this.rootEl.className = 'pt-0.5';
+
+    this.nodePositions = this.#computeNodePositions();
+    this.nodeElements = new Map();
+    this.edgeElements = new Map();
+
+    this.#buildSvg();
+  }
+
+  #computeNodePositions() {
+    const positions = {};
+    const poseKeys = Object.keys(Config.poses);
+    let extraIdx = 0;
+
+    for (const key of poseKeys) {
+      if (POSE_GRAPH_NODE_POSITIONS[key]) {
+        positions[key] = { ...POSE_GRAPH_NODE_POSITIONS[key] };
+      } else {
+        positions[key] = {
+          x: 34 + (extraIdx % 5) * 54,
+          y: POSE_GRAPH_VIEWBOX.height - 18 - Math.floor(extraIdx / 5) * 32
+        };
+        extraIdx++;
+      }
+    }
+    return positions;
+  }
+
+  #buildSvg() {
+    const { width, height } = POSE_GRAPH_VIEWBOX;
+    const svg = createSvgElement('svg', {
+      viewBox: `0 0 ${width} ${height}`,
+      class: 'w-full h-auto block select-none rounded-md bg-white/80 border border-slate-200/70'
+    });
+
+    const defs = createSvgElement('defs');
+    const markerSpecs = [
+      { id: 'pg-arrow-muted', fill: '#cbd5e1' },
+      { id: 'pg-arrow-ready', fill: '#475569' },
+      { id: 'pg-arrow-active', fill: '#e11d48' }
+    ];
+    for (const spec of markerSpecs) {
+      const marker = createSvgElement('marker', {
+        id: spec.id,
+        viewBox: '0 0 8 8',
+        refX: '6.8',
+        refY: '4',
+        markerWidth: '5.5',
+        markerHeight: '5.5',
+        orient: 'auto-start-reverse'
+      });
+      marker.appendChild(createSvgElement('path', { d: 'M 0 1 L 7.2 4 L 0 7 z', fill: spec.fill }));
+      defs.appendChild(marker);
+    }
+    svg.appendChild(defs);
+
+    this.mutedEdgesLayer = createSvgElement('g');
+    this.readyEdgesLayer = createSvgElement('g');
+    this.activeEdgeLayer = createSvgElement('g');
+    this.nodesLayer = createSvgElement('g');
+
+    svg.appendChild(this.mutedEdgesLayer);
+    svg.appendChild(this.readyEdgesLayer);
+    svg.appendChild(this.activeEdgeLayer);
+    svg.appendChild(this.nodesLayer);
+
+    this.#buildEdges();
+    this.#buildNodes();
+
+    this.rootEl.appendChild(svg);
+  }
+
+  #computeEdgeGeometry(fromKey, toKey, hasReverse) {
+    const p1 = this.nodePositions[fromKey];
+    const p2 = this.nodePositions[toKey];
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    const nx = -dy / dist;
+    const ny = dx / dist;
+    const midX = (p1.x + p2.x) * 0.5;
+    const midY = (p1.y + p2.y) * 0.5;
+
+    let ctrl;
+    // Vertical skip edges (S<->R and Sb<->Rb) curve outward around W / Wb
+    if ((fromKey === 'standing' && toKey === 'running') || (fromKey === 'running' && toKey === 'standing')) {
+      const outwardX = fromKey === 'standing' ? 67 : 57;
+      ctrl = { x: outwardX, y: midY };
+    } else if ((fromKey === 'standingBall' && toKey === 'runningBall') || (fromKey === 'runningBall' && toKey === 'standingBall')) {
+      const outwardX = fromKey === 'standingBall' ? 270 : 280;
+      ctrl = { x: outwardX, y: midY };
+    } else if (Math.abs(dy) < 5 && Math.abs(dx) > 100) {
+      // Horizontal cross-group pairs (S<->Sb, W<->Wb, R<->Rb)
+      const offset = hasReverse ? -20 : 0;
+      ctrl = { x: midX + nx * offset, y: midY + ny * offset };
+    } else if (Math.abs(dx) < 5) {
+      // Adjacent vertical pairs (S<->W, W<->R, Sb<->Wb, Wb<->Rb)
+      const offset = hasReverse ? -10 : 0;
+      ctrl = { x: midX + nx * offset, y: midY + ny * offset };
+    } else if (fromKey === 'running' && toKey === 'standingBall') {
+      ctrl = { x: midX - 24, y: midY - 12 };
+    } else if (fromKey === 'runningBall' && toKey === 'standing') {
+      ctrl = { x: midX + 24, y: midY - 12 };
+    } else if (fromKey === 'walking' && toKey === 'standingBall') {
+      ctrl = { x: midX - 10, y: midY - 10 };
+    } else if (fromKey === 'walkingBall' && toKey === 'standing') {
+      ctrl = { x: midX + 10, y: midY - 10 };
+    } else if (fromKey === 'runningBall' && toKey === 'walking') {
+      ctrl = { x: midX + 8, y: midY + 12 };
+    } else if (hasReverse) {
+      ctrl = { x: midX + nx * -11, y: midY + ny * -11 };
+    } else {
+      ctrl = { x: midX, y: midY };
+    }
+
+    // Trim curve endpoints to node rims along initial/final tangents
+    const startDx = ctrl.x - p1.x;
+    const startDy = ctrl.y - p1.y;
+    const startLen = Math.hypot(startDx, startDy) || 1;
+    const endDx = p2.x - ctrl.x;
+    const endDy = p2.y - ctrl.y;
+    const endLen = Math.hypot(endDx, endDy) || 1;
+
+    const start = {
+      x: p1.x + (startDx / startLen) * (POSE_GRAPH_NODE_RADIUS + 1.5),
+      y: p1.y + (startDy / startLen) * (POSE_GRAPH_NODE_RADIUS + 1.5)
+    };
+    const end = {
+      x: p2.x - (endDx / endLen) * (POSE_GRAPH_NODE_RADIUS + 3.5),
+      y: p2.y - (endDy / endLen) * (POSE_GRAPH_NODE_RADIUS + 3.5)
+    };
+
+    return { start, ctrl, end };
+  }
+
+  #getVariantLabelTs(fromKey, toKey, count) {
+    if (count === 2) {
+      if (fromKey === 'walking' && toKey === 'standingBall') return [0.24, 0.42];
+      if (fromKey === 'running' && toKey === 'standingBall') return [0.20, 0.35];
+      return [0.35, 0.65];
+    }
+    if (count === 3) {
+      if (fromKey === 'walkingBall' && toKey === 'standing') return [0.18, 0.33, 0.48];
+      if (fromKey === 'runningBall' && toKey === 'standing') return [0.16, 0.29, 0.42];
+      if (fromKey === 'runningBall' && toKey === 'walking') return [0.24, 0.48, 0.72];
+      return [0.23, 0.50, 0.77];
+    }
+    return Array.from({ length: count }, (_, idx) => (idx + 1) / (count + 1));
+  }
+
+  #buildEdges() {
+    const entries = Object.entries(Config.transitions);
+
+    for (const [key, transitionConfig] of entries) {
+      const [fromKey, toKey] = key.split('->');
+      if (!this.nodePositions[fromKey] || !this.nodePositions[toKey]) continue;
+
+      const hasReverse = Boolean(Config.transitions[`${toKey}->${fromKey}`]);
+      const geom = this.#computeEdgeGeometry(fromKey, toKey, hasReverse);
+      const variants = getTransitionVariants(transitionConfig);
+      const showVariantLabels = variants.length >= 2;
+
+      const group = createSvgElement('g', { 'data-edge': key });
+      const dStr = `M ${geom.start.x.toFixed(1)} ${geom.start.y.toFixed(1)} Q ${geom.ctrl.x.toFixed(1)} ${geom.ctrl.y.toFixed(1)} ${geom.end.x.toFixed(1)} ${geom.end.y.toFixed(1)}`;
+
+      // Invisible wider hit path for easier clicking on outgoing edges
+      const hitPath = createSvgElement('path', {
+        d: dStr,
+        fill: 'none',
+        stroke: 'transparent',
+        'stroke-width': '9'
+      });
+      const hitTitle = createSvgElement('title');
+      hitTitle.textContent = `${Config.poses[fromKey]?.label || fromKey} → ${Config.poses[toKey]?.label || toKey}`;
+      hitPath.appendChild(hitTitle);
+
+      const path = createSvgElement('path', {
+        d: dStr,
+        fill: 'none',
+        stroke: '#cbd5e1',
+        'stroke-width': '1.2',
+        'marker-end': 'url(#pg-arrow-muted)'
+      });
+
+      hitPath.addEventListener('click', () => {
+        if (this.mannequin.poseController.currentPose === fromKey && this.mannequin.poseController.canTransitionTo(toKey)) {
+          this.onSelectPose?.(toKey, null);
+        }
+      });
+
+      group.appendChild(path);
+      group.appendChild(hitPath);
+
+      const variantItems = [];
+      if (showVariantLabels) {
+        const ts = this.#getVariantLabelTs(fromKey, toKey, variants.length);
+        variants.forEach((variant, idx) => {
+          const pt = evalQuadBezier(geom.start, geom.ctrl, geom.end, ts[idx]);
+          const pillW = Math.max(18, variant.label.length * 4.3 + 5);
+          const pillH = 10.5;
+
+          const vGroup = createSvgElement('g', {
+            transform: `translate(${pt.x.toFixed(1)}, ${pt.y.toFixed(1)})`
+          });
+          const vTitle = createSvgElement('title');
+          vTitle.textContent = `${Config.poses[fromKey]?.label || fromKey} → ${Config.poses[toKey]?.label || toKey} (${variant.label})`;
+          vGroup.appendChild(vTitle);
+
+          const bg = createSvgElement('rect', {
+            x: (-pillW * 0.5).toFixed(1),
+            y: (-pillH * 0.5).toFixed(1),
+            width: pillW.toFixed(1),
+            height: pillH.toFixed(1),
+            rx: '3',
+            fill: '#ffffff',
+            stroke: '#cbd5e1',
+            'stroke-width': '0.75'
+          });
+          const label = createSvgElement('text', {
+            x: '0',
+            y: '0.4',
+            'text-anchor': 'middle',
+            'dominant-baseline': 'central',
+            'font-size': '6.5',
+            'font-weight': '600',
+            fill: '#475569'
+          });
+          label.textContent = variant.label;
+
+          vGroup.appendChild(bg);
+          vGroup.appendChild(label);
+
+          vGroup.addEventListener('click', (evt) => {
+            evt.stopPropagation();
+            if (this.mannequin.poseController.currentPose === fromKey && this.mannequin.poseController.canTransitionTo(toKey)) {
+              this.onSelectPose?.(toKey, variant.options);
+            }
+          });
+
+          group.appendChild(vGroup);
+          variantItems.push({ variant, group: vGroup, bg, label });
+        });
+      }
+
+      this.mutedEdgesLayer.appendChild(group);
+      this.edgeElements.set(key, {
+        key,
+        fromKey,
+        toKey,
+        group,
+        path,
+        hitPath,
+        variantItems
+      });
+    }
+  }
+
+  #buildNodes() {
+    for (const [poseKey, pos] of Object.entries(this.nodePositions)) {
+      const poseCfg = Config.poses[poseKey];
+      if (!poseCfg) continue;
+
+      const group = createSvgElement('g', {
+        transform: `translate(${pos.x}, ${pos.y})`,
+        'data-node': poseKey
+      });
+
+      const title = createSvgElement('title');
+      title.textContent = `${poseCfg.label} — ${poseCfg.title}`;
+      group.appendChild(title);
+
+      const circle = createSvgElement('circle', {
+        r: POSE_GRAPH_NODE_RADIUS,
+        fill: '#e2e8f0',
+        stroke: '#94a3b8',
+        'stroke-width': '1.2'
+      });
+
+      const text = createSvgElement('text', {
+        x: '0',
+        y: '0.5',
+        'text-anchor': 'middle',
+        'dominant-baseline': 'central',
+        'font-size': '9',
+        'font-weight': '700',
+        fill: '#334155'
+      });
+      text.textContent = poseCfg.label;
+
+      group.appendChild(circle);
+      group.appendChild(text);
+
+      group.addEventListener('click', () => {
+        this.onSelectPose?.(poseKey, null);
+      });
+
+      this.nodesLayer.appendChild(group);
+      this.nodeElements.set(poseKey, { group, circle, text });
+    }
+  }
+
+  update(stateSummary) {
+    if (!stateSummary || !this.mannequin) return;
+
+    const controller = this.mannequin.poseController;
+    const isTransitioning = stateSummary.status === 'transitioning';
+    const activeTransition = controller.transition;
+    const activeEdgeKey = isTransitioning ? `${stateSummary.fromPose}->${stateSummary.toPose}` : null;
+    const activeVariantId = activeTransition
+      ? (activeTransition.kickType || activeTransition.variant || null)
+      : null;
+
+    // Update edges and layer order so outgoing/active edges sit cleanly above muted ones
+    for (const edge of this.edgeElements.values()) {
+      const isExecuting = edge.key === activeEdgeKey;
+      const isOutgoing = !isTransitioning && edge.fromKey === stateSummary.activePose;
+
+      if (isExecuting) {
+        this.activeEdgeLayer.appendChild(edge.group);
+        edge.path.setAttribute('stroke', '#e11d48');
+        edge.path.setAttribute('stroke-width', '2.0');
+        edge.path.setAttribute('opacity', '1');
+        edge.path.setAttribute('marker-end', 'url(#pg-arrow-active)');
+        edge.hitPath.style.cursor = 'default';
+
+        for (const item of edge.variantItems) {
+          const isChosen = activeVariantId && item.variant.id === activeVariantId;
+          item.group.setAttribute('opacity', isChosen ? '1' : '0.45');
+          item.group.style.cursor = 'default';
+          item.bg.setAttribute('fill', isChosen ? '#fef3c7' : '#ffffff');
+          item.bg.setAttribute('stroke', isChosen ? '#d97706' : '#cbd5e1');
+          item.label.setAttribute('fill', isChosen ? '#92400e' : '#64748b');
+        }
+      } else if (isOutgoing) {
+        this.readyEdgesLayer.appendChild(edge.group);
+        edge.path.setAttribute('stroke', '#475569');
+        edge.path.setAttribute('stroke-width', '1.45');
+        edge.path.setAttribute('opacity', '0.92');
+        edge.path.setAttribute('marker-end', 'url(#pg-arrow-ready)');
+        edge.hitPath.style.cursor = 'pointer';
+
+        for (const item of edge.variantItems) {
+          item.group.setAttribute('opacity', '1');
+          item.group.style.cursor = 'pointer';
+          item.bg.setAttribute('fill', '#f8fafc');
+          item.bg.setAttribute('stroke', '#64748b');
+          item.label.setAttribute('fill', '#1e293b');
+        }
+      } else {
+        this.mutedEdgesLayer.appendChild(edge.group);
+        edge.path.setAttribute('stroke', '#cbd5e1');
+        edge.path.setAttribute('stroke-width', '1.0');
+        edge.path.setAttribute('opacity', '0.55');
+        edge.path.setAttribute('marker-end', 'url(#pg-arrow-muted)');
+        edge.hitPath.style.cursor = 'default';
+
+        for (const item of edge.variantItems) {
+          item.group.setAttribute('opacity', '0.28');
+          item.group.style.cursor = 'default';
+          item.bg.setAttribute('fill', '#ffffff');
+          item.bg.setAttribute('stroke', '#cbd5e1');
+          item.label.setAttribute('fill', '#64748b');
+        }
+      }
+    }
+
+    // Update node styles matching the Pose buttons above
+    for (const [poseKey, node] of this.nodeElements.entries()) {
+      if (!isTransitioning) {
+        if (poseKey === stateSummary.activePose) {
+          node.circle.setAttribute('fill', '#059669');
+          node.circle.setAttribute('stroke', '#047857');
+          node.circle.setAttribute('stroke-width', '1.8');
+          node.text.setAttribute('fill', '#ffffff');
+          node.group.setAttribute('opacity', '1');
+          node.group.style.cursor = 'pointer';
+        } else if (controller.canTransitionTo(poseKey)) {
+          node.circle.setAttribute('fill', '#e2e8f0');
+          node.circle.setAttribute('stroke', '#64748b');
+          node.circle.setAttribute('stroke-width', '1.3');
+          node.text.setAttribute('fill', '#1e293b');
+          node.group.setAttribute('opacity', '1');
+          node.group.style.cursor = 'pointer';
+        } else if (controller.canJumpInPlayground(poseKey)) {
+          node.circle.setAttribute('fill', '#eff6ff');
+          node.circle.setAttribute('stroke', '#93c5fd');
+          node.circle.setAttribute('stroke-width', '1.3');
+          node.text.setAttribute('fill', '#1d4ed8');
+          node.group.setAttribute('opacity', '1');
+          node.group.style.cursor = 'pointer';
+        } else {
+          node.circle.setAttribute('fill', '#f1f5f9');
+          node.circle.setAttribute('stroke', '#cbd5e1');
+          node.circle.setAttribute('stroke-width', '1.1');
+          node.text.setAttribute('fill', '#94a3b8');
+          node.group.setAttribute('opacity', '0.5');
+          node.group.style.cursor = 'not-allowed';
+        }
+      } else {
+        node.group.style.cursor = 'not-allowed';
+        if (poseKey === stateSummary.fromPose) {
+          node.circle.setAttribute('fill', '#e11d48');
+          node.circle.setAttribute('stroke', '#be123c');
+          node.circle.setAttribute('stroke-width', '1.8');
+          node.text.setAttribute('fill', '#ffffff');
+          node.group.setAttribute('opacity', '1');
+        } else if (poseKey === stateSummary.toPose) {
+          node.circle.setAttribute('fill', '#fbbf24');
+          node.circle.setAttribute('stroke', '#d97706');
+          node.circle.setAttribute('stroke-width', '1.8');
+          node.text.setAttribute('fill', '#0f172a');
+          node.group.setAttribute('opacity', '1');
+        } else {
+          node.circle.setAttribute('fill', '#f1f5f9');
+          node.circle.setAttribute('stroke', '#cbd5e1');
+          node.circle.setAttribute('stroke-width', '1.1');
+          node.text.setAttribute('fill', '#94a3b8');
+          node.group.setAttribute('opacity', '0.45');
+        }
+      }
+    }
+  }
+}

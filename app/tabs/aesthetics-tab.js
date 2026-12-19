@@ -215,7 +215,7 @@ export class AestheticsTab {
 
     // 4. Base pose selection (no ball poses in Aesthetics)
     this.poseControl = buildPoseSelectionSection(mannequin, {
-      poseKeys: ['standing', 'walking', 'running', 'fallingBackward', 'groundBack']
+      poseKeys: ['standing', 'walking', 'running', 'groundBack', 'groundFront']
     });
     container.appendChild(this.poseControl.section);
   }

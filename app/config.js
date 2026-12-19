@@ -74,6 +74,49 @@ const RELEASE_BALL_TRANSITION = {
   }
 };
 
+const FALL_TO_GROUND_BACK_TRANSITION = {
+  duration: 0.78,
+  arcDip: 0.0,
+  customCurve: 'fallToGroundBack',
+  defaults: {
+    variant: 'backward'
+  },
+  variants: {
+    backward: {
+      label: 'Backward',
+      fallDuration: 0.44,
+      settleDuration: 0.34,
+      backwardImpulseDistance: 0.92,
+      hipStanceSpread: 0.22,
+      pelvisPitchEnd: -1.52,
+      chestPitchEnd: -0.05,
+      hipFlexionEnd: 0.42,
+      kneeFlexionEnd: 0.30,
+      shoulderPitchEnd: -1.25,
+      shoulderAbductionEnd: 0.55,
+      elbowFlexionEnd: 0.38,
+      headPitchEnd: 0.48
+    }
+  }
+};
+
+const FALL_TO_GROUND_FRONT_TRANSITION = {
+  duration: 0.76,
+  arcDip: 0.0,
+  customCurve: 'fallToGroundFront',
+  defaults: {
+    variant: 'pushBack'
+  },
+  variants: {
+    pushBack: {
+      label: 'Push From Behind',
+      fallDuration: 0.48,
+      settleDuration: 0.28,
+      forwardImpulseDistance: 0.78
+    }
+  }
+};
+
 /**
  * Global simulation, field, ball, physique, pose, and transition configuration.
  */
@@ -330,23 +373,6 @@ export const Config = {
       elbowSwingAmplitude: 0.22,
       headPitchCompensation: -0.26
     },
-    fallingBackward: {
-      type: 'one-shot',
-      label: 'FB',
-      title: 'Falling Backward',
-      autoNextPose: 'groundBack',
-      duration: 0.38,
-      backwardImpulseDistance: 0.92,
-      hipStanceSpread: 0.22,
-      pelvisPitchEnd: -1.52,
-      chestPitchEnd: -0.05,
-      hipFlexionEnd: 0.42,
-      kneeFlexionEnd: 0.30,
-      shoulderPitchEnd: -1.25,
-      shoulderAbductionEnd: 0.55,
-      elbowFlexionEnd: 0.38,
-      headPitchEnd: 0.48
-    },
     groundBack: {
       type: 'periodic',
       label: 'GB',
@@ -362,6 +388,22 @@ export const Config = {
       elbowFlexion: 0.24,
       headBasePitch: 0.44,
       headNodAmplitude: 0.09
+    },
+    groundFront: {
+      type: 'periodic',
+      label: 'GF',
+      title: 'Ground Front',
+      translationalSpeed: 0.0,
+      cycleFrequency: 0.65,
+      pelvisForwardOffset: 0.72,
+      pelvisPitch: Math.PI * 0.5,
+      chestBasePitch: -0.02,
+      chestBreatheAmplitude: 0.02,
+      hipStanceSpread: 0.14,
+      armSpreadAngle: Math.PI / 3, // 60 deg outward -> 120 deg interior elbow angle with forearms parallel to body
+      armGroundDropRoll: 0.10,
+      headBasePitch: -0.34,
+      headNodAmplitude: 0.04
     }
   },
   // Directed transitions between poses (durations in seconds)
@@ -380,9 +422,10 @@ export const Config = {
     'walkingBall->runningBall':  { duration: 0.32, arcDip: 0.035 },
     'runningBall->walkingBall':  { duration: 0.38, arcDip: 0.030 },
 
-    'standing->fallingBackward': { duration: 0.07, arcDip: 0.01 },
-    'walking->fallingBackward':  { duration: 0.08, arcDip: 0.015 },
-    'running->fallingBackward':  { duration: 0.09, arcDip: 0.02 },
+    'standing->groundBack': FALL_TO_GROUND_BACK_TRANSITION,
+    'walking->groundBack':  FALL_TO_GROUND_BACK_TRANSITION,
+    'running->groundBack':  FALL_TO_GROUND_BACK_TRANSITION,
+    'standing->groundFront': FALL_TO_GROUND_FRONT_TRANSITION,
 
     'standing->standingBall': TRAP_TO_STANDING_BALL_TRANSITION,
     'walking->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,
@@ -397,8 +440,8 @@ export const Config = {
     'runningBall->walking':   RELEASE_BALL_TRANSITION,
     'runningBall->standing':  RELEASE_BALL_TRANSITION,
 
-    'fallingBackward->groundBack': { duration: 0.34, arcDip: 0.0, automatic: true },
-    'groundBack->standing': { duration: 1.15, arcDip: 0.0, customCurve: 'standUpFromBack' }
+    'groundBack->standing': { duration: 1.15, arcDip: 0.0, customCurve: 'standUpFromBack' },
+    'groundFront->standing': { duration: 1.55, arcDip: 0.0, customCurve: 'standUpFromFront' }
   },
   // Single mannequin spawn configuration
   mannequins: [

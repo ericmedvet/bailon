@@ -3,10 +3,9 @@ import {
   createControlSection,
   styleToggleButton,
   buildBodyDimensionsBlock,
-  buildSportCharacteristicsSection,
-  buildPoseSelectionSection,
-  updatePoseButtonStyles
+  buildSportCharacteristicsSection
 } from '../ui-helpers.js';
+import { PoseGraphView } from './pose-graph.js';
 
 /**
  * Poses tab: body proportions, sport characteristics, pose/transition controls,
@@ -26,7 +25,7 @@ export class PosesTab {
     this.rootEl = null;
     this.dimensionsControl = null;
     this.sportControl = null;
-    this.poseControl = null;
+    this.poseGraph = null;
     this.trajectoryButtons = null;
   }
 
@@ -56,8 +55,8 @@ export class PosesTab {
   }
 
   onPoseStateChange(stateSummary) {
-    if (!this.poseControl || !this.mannequin) return;
-    updatePoseButtonStyles(this.poseControl.buttons, this.mannequin, stateSummary);
+    if (!this.poseGraph || !this.mannequin) return;
+    this.poseGraph.update(stateSummary);
   }
 
   #buildOptionRow(labelText, options, onSelect) {
@@ -100,15 +99,37 @@ export class PosesTab {
     this.sportControl = buildSportCharacteristicsSection(this.mannequin);
     container.appendChild(this.sportControl.section);
 
-    // 3. Pose selection (trap & release transitions read Ball Trajectory automatically)
-    this.poseControl = buildPoseSelectionSection(this.mannequin, {
-      getRequestOptions: () => ({
-        speed: this.ballSpeed,
-        height: this.ballHeight,
-        angle: this.ballAngle
-      })
+    // 3. Pose selection via interactive pose-transition graph
+    const poseSection = createControlSection('Pose');
+    this.poseGraph = new PoseGraphView(this.mannequin, {
+      onSelectPose: (poseKey, overrideOptions) => {
+        const options = {
+          speed: this.ballSpeed,
+          height: this.ballHeight,
+          angle: this.ballAngle
+        };
+        if (overrideOptions?.speed) {
+          this.ballSpeed = overrideOptions.speed;
+          options.speed = overrideOptions.speed;
+          this.#updateTrajectoryStyles();
+        }
+        if (overrideOptions?.variant) {
+          if (overrideOptions.variant === 'low' && (this.ballHeight === 'HM' || this.ballHeight === 'H')) {
+            this.ballHeight = 'LM';
+            options.height = 'LM';
+            this.#updateTrajectoryStyles();
+          } else if (overrideOptions.variant === 'high' && (this.ballHeight === 'L' || this.ballHeight === 'LM')) {
+            this.ballHeight = 'HM';
+            options.height = 'HM';
+            this.#updateTrajectoryStyles();
+          }
+          options.variant = overrideOptions.variant;
+        }
+        this.mannequin.poseController.requestPose(poseKey, options);
+      }
     });
-    container.appendChild(this.poseControl.section);
+    poseSection.appendChild(this.poseGraph.rootEl);
+    container.appendChild(poseSection);
 
     // 4. Ball Trajectory (speed, height L/LM/HM/H, angle)
     const trajectorySection = createControlSection('Ball Trajectory');
