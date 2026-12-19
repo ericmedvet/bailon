@@ -1,6 +1,7 @@
 import { Config } from '../config.js';
 import { Mannequin } from '../mannequin.js';
 import { Ball } from '../ball.js';
+import { createControlSection } from '../ui-helpers.js';
 
 const SHOW_FIELD_LENGTH = 26.0;
 
@@ -53,13 +54,48 @@ export class PosesShowTab {
     this.physicsWorld = physicsWorld;
 
     this.actors = [];
+    this.rootEl = null;
+    this.isRandomized = false;
   }
 
   mount(container) {
+    if (!this.rootEl) {
+      this.rootEl = document.createElement('div');
+      this.rootEl.className = 'space-y-2.5';
+
+      const section = createControlSection('Appearance');
+      const btnGroup = document.createElement('div');
+      btnGroup.className = 'flex flex-col gap-1.5';
+
+      const randomizeBtn = document.createElement('button');
+      randomizeBtn.type = 'button';
+      randomizeBtn.textContent = 'Randomize Appearance';
+      randomizeBtn.className =
+        'w-full px-2.5 py-1.5 text-xs font-medium rounded-md bg-slate-800 hover:bg-slate-700 text-white transition cursor-pointer';
+      randomizeBtn.addEventListener('click', () => this.#randomizeAllAppearances());
+
+      const uniformBtn = document.createElement('button');
+      uniformBtn.type = 'button';
+      uniformBtn.textContent = 'Uniform Appearance';
+      uniformBtn.className =
+        'w-full px-2.5 py-1.5 text-xs font-medium rounded-md bg-slate-200/80 hover:bg-slate-300/80 text-slate-700 transition cursor-pointer';
+      uniformBtn.addEventListener('click', () => this.#applyUniformAppearance());
+
+      btnGroup.appendChild(randomizeBtn);
+      btnGroup.appendChild(uniformBtn);
+      section.appendChild(btnGroup);
+      this.rootEl.appendChild(section);
+    }
+
     container.innerHTML = '';
+    container.appendChild(this.rootEl);
   }
 
-  unmount() {}
+  unmount() {
+    if (this.rootEl && this.rootEl.parentNode) {
+      this.rootEl.parentNode.removeChild(this.rootEl);
+    }
+  }
 
   onActivate() {
     this.primaryMannequin.setVisible(false);
@@ -73,7 +109,9 @@ export class PosesShowTab {
     for (const actor of this.actors) {
       actor.mannequin.setVisible(true);
       actor.ball?.setEnabled(true);
-      actor.mannequin.syncAestheticsFrom(this.primaryMannequin);
+      if (!this.isRandomized) {
+        actor.mannequin.syncAestheticsFrom(this.primaryMannequin);
+      }
     }
 
     this.onReset();
@@ -94,7 +132,9 @@ export class PosesShowTab {
   onReset() {
     for (const actor of this.actors) {
       const { spec, mannequin, ball } = actor;
-      mannequin.syncAestheticsFrom(this.primaryMannequin);
+      if (!this.isRandomized) {
+        mannequin.syncAestheticsFrom(this.primaryMannequin);
+      }
       mannequin.rootPosition.set(spec.x, 0, Z_MIN);
       mannequin.heading = 0;
       mannequin.poseController.reset(spec.basePose);
@@ -106,6 +146,68 @@ export class PosesShowTab {
       actor.trapToggle = 0;
       actor.fallToggle = 0;
       actor.timer = 0;
+    }
+  }
+
+  #pickRandom(items) {
+    return items[Math.floor(Math.random() * items.length)];
+  }
+
+  #buildRandomProfile() {
+    const physique = {};
+    for (const [paramKey, sizes] of Object.entries(Config.physiquePresets)) {
+      physique[paramKey] = this.#pickRandom(Object.keys(sizes));
+    }
+
+    const headFeatures = {};
+    for (const [featureKey, values] of Object.entries(Config.headFeaturePresets)) {
+      headFeatures[featureKey] = this.#pickRandom(values);
+    }
+
+    const appearance = {
+      skinColor: this.#pickRandom(Config.skinPalette).hex,
+      hairColor: this.#pickRandom(Config.hairPalette).hex
+    };
+
+    const paletteHexes = Config.kitPalette.map((swatch) => swatch.hex);
+    const shirtPrimary = this.#pickRandom(paletteHexes);
+    const altPalette = paletteHexes.filter((hex) => hex !== shirtPrimary);
+    const shirtSecondary = this.#pickRandom(altPalette.length > 0 ? altPalette : paletteHexes);
+    const shirtTertiary = this.#pickRandom(altPalette.length > 0 ? altPalette : paletteHexes);
+
+    const kit = {
+      shirt: {
+        model: this.#pickRandom(Object.keys(Config.shirtModels)),
+        colors: [shirtPrimary, shirtSecondary, shirtTertiary]
+      },
+      shorts: {
+        model: this.#pickRandom(Object.keys(Config.shortsModels)),
+        color: this.#pickRandom(paletteHexes)
+      },
+      socks: {
+        model: this.#pickRandom(Object.keys(Config.socksModels)),
+        color: this.#pickRandom(paletteHexes)
+      }
+    };
+
+    const preferredFoot = Math.random() < 0.5 ? 'left' : 'right';
+
+    return { physique, headFeatures, appearance, kit, preferredFoot };
+  }
+
+  #randomizeAllAppearances() {
+    this.isRandomized = true;
+    for (const actor of this.actors) {
+      actor.mannequin.syncAestheticsFrom(this.#buildRandomProfile());
+      actor.ball?.update(0);
+    }
+  }
+
+  #applyUniformAppearance() {
+    this.isRandomized = false;
+    for (const actor of this.actors) {
+      actor.mannequin.syncAestheticsFrom(this.primaryMannequin);
+      actor.ball?.update(0);
     }
   }
 

@@ -233,7 +233,9 @@ export class PoseGraphView {
     } else if (fromKey === 'runningBall' && toKey === 'walking') {
       ctrl = { x: midX + 8, y: midY + 12 };
     } else if (fromKey === 'running' && toKey === 'groundFront') {
-      ctrl = { x: midX - 10, y: midY - 6 };
+      ctrl = { x: midX - 12, y: midY - 4 };
+    } else if (fromKey === 'groundFront' && toKey === 'running') {
+      ctrl = { x: midX + 8, y: midY + 4 };
     } else if (hasReverse) {
       ctrl = { x: midX + nx * -11, y: midY + ny * -11 };
     } else {

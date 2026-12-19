@@ -38,7 +38,7 @@ where:
     - **Kick (`K`):** `KPa` (Kick Pass), `KS` (Kick Soft), `KPo` (Kick Power).
   - **Current edge families in $T$:**
     - *Intra-group gait transitions* ($|V| = 1$): all directed pairs within $\{S, W, R\}$ and $\{Sb, Wb, Rb\}$, plus `S <-> SW` (stepping the strong foot out/in while folding/unfolding arms), including low-slip launches (`S/Sb -> W/Wb/R/Rb`), continuous-phase gait shifts (`W/Wb -> R/Rb`), and hard braking (`R -> S`).
-    - *Fall & stand-up transitions* ($|V| = 1$, variant-ready): `S/W/R -> GB`, `S/W/R -> GF`, `GB -> S`, `GF -> S`.
+    - *Fall & stand-up transitions* ($|V| = 1$, variant-ready): `S/W/R -> GB`, `S/W/R -> GF`, `GB -> S`, `GF -> S`, `GF -> R` (faster 3-phase push-up & knee tuck followed by a forward-leaning sprint drive off the planted strong foot).
     - *Ball-control stance transitions* ($|V| = 1$): `Sb <-> SCb` (stepping onto/off the ball) and `SCb <-> SJb` (2-phase 45° scoop into juggling and drop-and-trap back to foot-on-ball).
     - *Ball-trap transitions* ($|V| = 2$, $V = \{\text{SL}, \text{SH}\}$): `S/W/R -> Sb`, `W -> Wb`, `R -> Rb`, where incoming ball trajectory height automatically selects foot (`SL`) vs. chest (`SH`) control.
     - *Ball-release transitions* ($|V| = 3$, $V = \{\text{KPa}, \text{KS}, \text{KPo}\}$): `Sb -> S`, `Wb -> W/S`, `Rb -> R/W/S`, where release speed (`L`/`M`/`H`) selects the kick variant and launches a parametric post-strike ball flight.
@@ -68,7 +68,7 @@ The current browser application serves as the **Game Parts Tester** — an inter
    - Used to verify individual poses and every directed transition on a single mannequin under different body proportions and strong-foot settings (`L`/`R`).
    - Replaces flat pose buttons with a clickable **Pose–Transition Graph** showing all nodes, directed edges, and multi-variant codes (`SL`/`SH`, `KPa`/`KS`/`KPo`): clicking a specific variant label triggers that variant directly, while clicking a destination node or edge selects the default medium variant (`KS` for speed-based kicks) using the **Ball Trajectory** grid (**Angle** In/Out, **Height** In/Out, **Speed** In).
 3. **`Poses Show`** — *Visual regression bench (multi-mannequin showcase).*
-   - No tab-specific controls; extends the pitch to `26 m` and lines up **12 synchronized mannequins** inheriting the current `Aesthetics` configuration:
+   - Extends the pitch to `26 m` and lines up **12 synchronized mannequins** inheriting the current `Aesthetics` configuration by default, with two sidebar buttons (**Randomize Appearance** to independently randomize every mannequin's dimensions, head features, colors, preferred foot, and kit; **Uniform Appearance** to restore all mannequins to the `Aesthetics` settings):
      - 9 ball-interaction lanes (`3 S/Sb`, `3 W/Wb`, `3 R/Rb`, differentiated by `L`/`M`/`H` ball speed) continuously trapping and releasing balls.
      - 3 fall/stand-up lanes (`S`, `W`, `R`) alternating between `GF` and `GB` falls, standing back up through `S` (pausing 1 s in `S` before resuming `W`/`R`).
    - Used to inspect realism, synchronization, and regressions across the main pose and transition families at a glance.

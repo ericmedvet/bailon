@@ -623,7 +623,8 @@ export const Config = {
     'runningBall->standing':  RELEASE_BALL_TRANSITION,
 
     'groundBack->standing': { duration: 1.15, arcDip: 0.0, customCurve: 'standUpFromBack' },
-    'groundFront->standing': { duration: 1.55, arcDip: 0.0, customCurve: 'standUpFromFront' }
+    'groundFront->standing': { duration: 1.55, arcDip: 0.0, customCurve: 'standUpFromFront' },
+    'groundFront->running': { duration: 1.18, arcDip: 0.0, customCurve: 'standUpFromFrontToRun' }
   },
   // Single mannequin spawn configuration
   mannequins: [

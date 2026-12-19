@@ -168,6 +168,10 @@ export class DynamicPoseController {
     } else if (transitionConfig.customCurve === 'scoopToJuggle') {
       // Hand off to SJb right as the scooped ball reaches its hip-height apex (phi = pi)
       toPhase = Math.PI;
+    } else if (transitionConfig.customCurve === 'standUpFromFrontToRun') {
+      // Land in running phase where the planted strong foot finishes push-off (sin = -1)
+      // and the weak leg completes the first forward sprint drive (sin = +1).
+      toPhase = this.preferredFoot === 'left' ? Math.PI * 1.5 : Math.PI * 0.5;
     }
 
     this.transition = {
@@ -353,6 +357,7 @@ export class DynamicPoseController {
       if (
         tr.customCurve === 'standUpFromBack' ||
         tr.customCurve === 'standUpFromFront' ||
+        tr.customCurve === 'standUpFromFrontToRun' ||
         tr.customCurve === 'fallToGroundBack' ||
         tr.customCurve === 'fallToGroundFront' ||
         tr.customCurve === 'trapToStandingBall' ||
@@ -368,6 +373,8 @@ export class DynamicPoseController {
           customBlended = this.#evaluateStandUpFromBack(fromState, toState, rawT);
         } else if (tr.customCurve === 'standUpFromFront') {
           customBlended = this.#evaluateStandUpFromFront(fromState, toState, rawT);
+        } else if (tr.customCurve === 'standUpFromFrontToRun') {
+          customBlended = this.#evaluateStandUpFromFrontToRun(fromState, toState, rawT, tr);
         } else if (tr.customCurve === 'fallToGroundBack') {
           customBlended = this.#evaluateFallToGroundBack(fromState, toState, rawT, tr);
         } else if (tr.customCurve === 'fallToGroundFront') {
@@ -1912,6 +1919,241 @@ export class DynamicPoseController {
       rightShoulderRoll,
       rightElbowPitch,
       translationalSpeed: 0.0
+    };
+  }
+
+  #evaluateStandUpFromFrontToRun(fromState, toState, t, tr) {
+    const d = this.bodyDimensions;
+    const standingPelvisHeight = d.thighLength + d.shinLength + d.footHeight + d.pelvisHeight * 0.5;
+    const isLeftPreferred = this.preferredFoot === 'left';
+    const prefSign = isLeftPreferred ? 1 : -1;
+    const prefSide = isLeftPreferred ? 'left' : 'right';
+    const weakSide = isLeftPreferred ? 'right' : 'left';
+
+    const prefHipKey = `${prefSide}HipPitch`;
+    const prefRollKey = `${prefSide}HipRoll`;
+    const prefKneeKey = `${prefSide}KneePitch`;
+    const prefAnkleKey = `${prefSide}AnklePitch`;
+    const weakHipKey = `${weakSide}HipPitch`;
+    const weakRollKey = `${weakSide}HipRoll`;
+    const weakKneeKey = `${weakSide}KneePitch`;
+    const weakAnkleKey = `${weakSide}AnklePitch`;
+
+    const toPrefSpread = Math.abs(toState[prefRollKey] || 0.02);
+    const toWeakSpread = Math.abs(toState[weakRollKey] || 0.02);
+    const phase4Start = 0.64;
+
+    // Evaluate all posture/leg kinematics at normalized time tau in [0, 1]
+    // so translationalSpeed in Phase 4 can lock the planted strong foot to the turf.
+    const evalCore = (tau) => {
+      const u = Math.max(0, Math.min(1, tau));
+      // Faster Phases 1-3 (0.00 -> 0.64) mirroring GF->S:
+      // 1 (0.00 -> 0.13): slide elbows/hands beside shoulders
+      // 2 (0.13 -> 0.34): rapid push-up
+      // 3 (0.32 -> 0.64): lift hips & tuck strong knee under chest, planting strong foot firmly
+      // 4 (0.64 -> 1.00): explosive sprint drive from planted strong foot with torso kept pitched deeply forward
+      const armSlide = smoothstep(u / 0.12);
+      const armYawUntwist = smoothstep((u - 0.06) / 0.08);
+      const pushUp = smoothstep((u - 0.13) / 0.21);
+      const hipLift = smoothstep((u - 0.32) / 0.16);
+      const kneeDrive = smoothstep((u - 0.42) / 0.22);
+
+      const rawDrive = u <= phase4Start ? 0 : (u - phase4Start) / (1 - phase4Start);
+      const driveSmooth = smoothstep(rawDrive);
+      const drivePush = Math.pow(rawDrive, 1.55);
+      const driveArc = Math.sin(rawDrive * Math.PI);
+      const handRelease = smoothstep((u - 0.60) / 0.16);
+
+      const pelvisOffsetZ = lerp(
+        lerp(fromState.pelvisOffsetZ, fromState.pelvisOffsetZ * 0.52, hipLift),
+        toState.pelvisOffsetZ,
+        driveSmooth
+      );
+
+      // Keep torso leaning strongly forward throughout Phase 4 sprint acceleration
+      // (monotonically rising from ~88 deg crouch toward running's ~34 deg sprint lean)
+      const torsoRise = Math.pow(rawDrive, 1.40);
+      const pelvisPitch = lerp(
+        lerp(lerp(fromState.pelvisPitch, 1.38, pushUp), 1.30, hipLift),
+        toState.pelvisPitch,
+        torsoRise
+      );
+      const chestPitch = lerp(
+        lerp(lerp(fromState.chestPitch, -0.26, pushUp), 0.24, hipLift),
+        toState.chestPitch,
+        driveSmooth
+      ) + 0.14 * driveArc;
+      const headPitch = lerp(
+        lerp(lerp(fromState.headPitch, -0.28, pushUp), -0.58, hipLift),
+        toState.headPitch,
+        driveSmooth
+      ) - 0.12 * driveArc;
+
+      const lungeEnv = kneeDrive * (1 - driveSmooth);
+      const pelvisYaw = lerp(-prefSign * 0.10 * lungeEnv, toState.pelvisYaw, driveSmooth);
+      const chestYaw = lerp(prefSign * 0.12 * lungeEnv, toState.chestYaw, driveSmooth);
+      const pelvisRoll = lerp(-prefSign * 0.04 * lungeEnv, toState.pelvisRoll, driveSmooth);
+      const pelvisOffsetX = lerp(prefSign * 0.03 * driveArc, toState.pelvisOffsetX, driveSmooth * driveSmooth);
+
+      // Strong leg (prefSide): planted under chest at t=0.64, pushes off powerfully backward into running toe-off
+      const prefSpread = lerp(fromState.leftHipRoll, toPrefSpread, Math.max(kneeDrive * 0.7, driveSmooth));
+      const prefHipPitch = lerp(
+        lerp(lerp(fromState.leftHipPitch, 0.06, pushUp), 0.36, hipLift),
+        lerp(2.40, toState[prefHipKey], drivePush),
+        kneeDrive
+      );
+      const prefKneePitch = lerp(
+        lerp(lerp(fromState.leftKneePitch, 0.24, pushUp), 0.64, hipLift),
+        lerp(1.98, toState[prefKneeKey], driveSmooth),
+        kneeDrive
+      ) + 0.52 * Math.sin(kneeDrive * Math.PI);
+      const prefAnklePitch = lerp(
+        lerp(fromState.leftAnklePitch, 0.18, pushUp),
+        lerp(0.0, toState[prefAnkleKey], smoothstep((rawDrive - 0.42) / 0.58)),
+        kneeDrive
+      );
+      const prefFlatFootBlend =
+        smoothstep((u - 0.50) / 0.12) * (1 - smoothstep((rawDrive - 0.36) / 0.40));
+
+      // Weak leg (weakSide): trails during Phases 1-3, then whips forward with a high-knee sprint drive in Phase 4
+      const weakSpread = lerp(fromState.leftHipRoll, toWeakSpread, driveSmooth);
+      const weakHipPitch = lerp(
+        lerp(lerp(fromState.leftHipPitch, 0.06, pushUp), 0.38, hipLift),
+        toState[weakHipKey],
+        driveSmooth
+      );
+      const weakKneePitch = lerp(
+        lerp(lerp(fromState.leftKneePitch, 0.24, pushUp), 0.72, hipLift),
+        toState[weakKneeKey],
+        driveSmooth
+      ) + 1.18 * driveArc;
+      const weakAnklePitch = lerp(
+        lerp(fromState.leftAnklePitch, 0.18, pushUp),
+        toState[weakAnkleKey],
+        driveSmooth
+      );
+      const weakFlatFootBlend = 0.0;
+
+      // Ground-anchored pelvis height across Phases 1-3 and planted-foot push-off in Phase 4
+      const pronePelvisY = d.torsoDepth * 0.5;
+
+      const weakThighWorldPitch = pelvisPitch - weakHipPitch;
+      const weakShinWorldPitch = weakThighWorldPitch + weakKneePitch;
+      const weakFootWorldPitch = weakShinWorldPitch - weakAnklePitch;
+      const toeAnchoredPelvisY = Math.max(
+        pronePelvisY,
+        (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch) +
+        d.thighLength * Math.cos(weakThighWorldPitch) * Math.cos(weakSpread) +
+        d.shinLength * Math.cos(weakShinWorldPitch) * Math.cos(weakSpread) +
+        (d.footLength * 0.72) * Math.sin(Math.max(0, weakFootWorldPitch))
+      );
+
+      const prefThighWorldPitch = pelvisPitch - prefHipPitch;
+      const prefShinWorldPitch = prefThighWorldPitch + prefKneePitch;
+      const prefAnkleDrop =
+        (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch) +
+        d.thighLength * Math.cos(prefThighWorldPitch) * Math.cos(prefSpread) +
+        d.shinLength * Math.cos(prefShinWorldPitch) * Math.cos(prefSpread);
+      const prefAnkleLocalZ =
+        -prefSign * d.hipOffset * Math.sin(pelvisYaw) -
+        (d.pelvisHeight * 0.5) * Math.sin(pelvisPitch) -
+        d.thighLength * Math.sin(prefThighWorldPitch) * Math.cos(prefSpread) -
+        d.shinLength * Math.sin(prefShinWorldPitch) * Math.cos(prefSpread);
+
+      const heelPeelLift = smoothstep((rawDrive - 0.36) / 0.44) * d.footLength * 0.28;
+      const plantedStrongPelvisY = Math.max(pronePelvisY, prefAnkleDrop + d.footHeight + heelPeelLift);
+
+      const phase12PelvisY = lerp(pronePelvisY, toeAnchoredPelvisY, pushUp);
+      const phase13PelvisY = lerp(phase12PelvisY, plantedStrongPelvisY, kneeDrive);
+      const toeOffBlend = smoothstep((rawDrive - 0.74) / 0.26);
+      const pelvisWorldY = lerp(phase13PelvisY, standingPelvisHeight + toState.pelvisOffsetY, toeOffBlend);
+      const pelvisOffsetY = pelvisWorldY - standingPelvisHeight;
+
+      return {
+        armSlide, armYawUntwist, pushUp, hipLift, handRelease, rawDrive, toeOffBlend,
+        pelvisOffsetY, pelvisOffsetX, pelvisOffsetZ, pelvisWorldY,
+        pelvisPitch, pelvisYaw, pelvisRoll, chestPitch, chestYaw, headPitch,
+        prefSpread, prefHipPitch, prefKneePitch, prefAnklePitch, prefFlatFootBlend,
+        weakSpread, weakHipPitch, weakKneePitch, weakAnklePitch, weakFlatFootBlend,
+        prefAnkleLocalZ
+      };
+    };
+
+    const curr = evalCore(t);
+
+    // Match root forward speed in Phase 4 to the planted strong foot's backward sweep (zero foot slip)
+    let translationalSpeed = 0.0;
+    if (t > phase4Start) {
+      const eps = 0.004;
+      const prevT = Math.max(phase4Start, t - eps);
+      const prev = evalCore(prevT);
+      const dtEps = Math.max(1e-4, (t - prevT) * tr.duration);
+      const prevTotalAnkleZ = prev.pelvisOffsetZ + prev.prefAnkleLocalZ;
+      const currTotalAnkleZ = curr.pelvisOffsetZ + curr.prefAnkleLocalZ;
+      const lockedSpeed = Math.max(0, (prevTotalAnkleZ - currTotalAnkleZ) / dtEps);
+      const clampedLockedSpeed = Math.min((toState.translationalSpeed || 5.25) * 1.15, lockedSpeed);
+      translationalSpeed = lerp(clampedLockedSpeed, toState.translationalSpeed || 0, curr.toeOffBlend);
+    }
+
+    // Arm kinematics: Phases 1-3 identical 2-link ground-contact push-up IK,
+    // Phase 4 releases hands directly into energetic sprint arm pump.
+    const totalTorsoPitch = curr.pelvisPitch + curr.chestPitch;
+    const spineWorldY = curr.pelvisWorldY + (d.pelvisHeight * 0.5) * Math.cos(curr.pelvisPitch);
+    const shoulderJointY = spineWorldY + (d.chestHeight * 0.92) * Math.cos(totalTorsoPitch);
+
+    const supportRollAbs = lerp(0.28, 0.20, curr.pushUp);
+    const supportElbow = lerp(lerp(1.88, 0.18, curr.pushUp), 0.16, curr.hipLift);
+    const armA = d.upperArmLength + d.forearmLength * Math.cos(supportElbow);
+    const armB = d.forearmLength * Math.sin(supportElbow);
+    const armReach = Math.hypot(armA, armB);
+    const armAlpha = Math.atan2(armB, armA);
+    const targetArmDrop = Math.max(0, (shoulderJointY - d.forearmRadius) / Math.cos(supportRollAbs));
+    const cosTerm = Math.max(-1, Math.min(1, targetArmDrop / Math.max(0.05, armReach)));
+    const supportWorldUpperArmPitch = armAlpha + Math.acos(cosTerm);
+    const supportShoulderPitch = supportWorldUpperArmPitch - totalTorsoPitch;
+
+    const leftShoulderPitch = lerp(lerp(fromState.leftShoulderPitch, supportShoulderPitch, curr.armSlide), toState.leftShoulderPitch, curr.handRelease);
+    const rightShoulderPitch = lerp(lerp(fromState.rightShoulderPitch, supportShoulderPitch, curr.armSlide), toState.rightShoulderPitch, curr.handRelease);
+    const leftShoulderYaw = lerp(lerp(fromState.leftShoulderYaw, 0.0, curr.armYawUntwist), toState.leftShoulderYaw, curr.handRelease);
+    const rightShoulderYaw = lerp(lerp(fromState.rightShoulderYaw, 0.0, curr.armYawUntwist), toState.rightShoulderYaw, curr.handRelease);
+    const leftShoulderRoll = lerp(lerp(fromState.leftShoulderRoll, supportRollAbs, curr.armYawUntwist), toState.leftShoulderRoll, curr.handRelease);
+    const rightShoulderRoll = lerp(lerp(fromState.rightShoulderRoll, -supportRollAbs, curr.armYawUntwist), toState.rightShoulderRoll, curr.handRelease);
+    const leftElbowPitch = lerp(lerp(fromState.leftElbowPitch, supportElbow, curr.armSlide), toState.leftElbowPitch, curr.handRelease);
+    const rightElbowPitch = lerp(lerp(fromState.rightElbowPitch, supportElbow, curr.armSlide), toState.rightElbowPitch, curr.handRelease);
+
+    return {
+      pelvisOffsetY: curr.pelvisOffsetY,
+      pelvisOffsetX: curr.pelvisOffsetX,
+      pelvisOffsetZ: curr.pelvisOffsetZ,
+      pelvisPitch: curr.pelvisPitch,
+      pelvisYaw: curr.pelvisYaw,
+      pelvisRoll: curr.pelvisRoll,
+      chestPitch: curr.chestPitch,
+      chestYaw: curr.chestYaw,
+      headPitch: curr.headPitch,
+      headYaw: 0,
+      [`${prefSide}HipPitch`]: curr.prefHipPitch,
+      [`${prefSide}HipRoll`]: prefSign * curr.prefSpread,
+      [`${prefSide}KneePitch`]: curr.prefKneePitch,
+      [`${prefSide}AnklePitch`]: curr.prefAnklePitch,
+      [`${prefSide}AnkleRoll`]: 0,
+      [`${prefSide}FlatFootBlend`]: curr.prefFlatFootBlend,
+      [`${weakSide}HipPitch`]: curr.weakHipPitch,
+      [`${weakSide}HipRoll`]: -prefSign * curr.weakSpread,
+      [`${weakSide}KneePitch`]: curr.weakKneePitch,
+      [`${weakSide}AnklePitch`]: curr.weakAnklePitch,
+      [`${weakSide}AnkleRoll`]: 0,
+      [`${weakSide}FlatFootBlend`]: curr.weakFlatFootBlend,
+      flatFootBlend: curr.weakFlatFootBlend,
+      leftShoulderPitch,
+      leftShoulderYaw,
+      leftShoulderRoll,
+      leftElbowPitch,
+      rightShoulderPitch,
+      rightShoulderYaw,
+      rightShoulderRoll,
+      rightElbowPitch,
+      translationalSpeed
     };
   }
 
