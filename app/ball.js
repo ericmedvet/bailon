@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { TWO_PI, lerp, smoothstep } from './math.js';
 import { Config, REFERENCE_LEG_LENGTH, computeJugglingAnchor } from './config.js';
+import { SOUND_EVENTS } from './sound.js';
 
 /**
  * Generates a procedural classic soccer ball texture (pentagon panels & seams).
@@ -280,7 +281,12 @@ export class Ball {
     if (params.juggling) {
       const normPhi = ((phase % TWO_PI) + TWO_PI) % TWO_PI;
       if (this.onSoundEvent && this._prevJugglePhase > Math.PI * 1.5 && normPhi < Math.PI * 0.5) {
-        this.onSoundEvent({ type: 'dribble', pose: poseName, x: this.owner.rootPosition.x });
+        const rp = this.owner.rootPosition;
+        this.onSoundEvent({
+          type: SOUND_EVENTS.BALL_DRIBBLE,
+          pose: poseName,
+          position: { x: rp.x, y: 0.35, z: rp.z }
+        });
       }
       this._prevJugglePhase = normPhi;
 
@@ -296,7 +302,12 @@ export class Ball {
 
     const { extension: s, isPushing, outboundT } = this.#evaluateElasticExtension(phase, params);
     if (this.onSoundEvent && isPushing && !this._prevDribblePushing) {
-      this.onSoundEvent({ type: 'dribble', pose: poseName, x: this.owner.rootPosition.x });
+      const rp = this.owner.rootPosition;
+      this.onSoundEvent({
+        type: SOUND_EVENTS.BALL_DRIBBLE,
+        pose: poseName,
+        position: { x: rp.x, y: this.radius, z: rp.z }
+      });
     }
     this._prevDribblePushing = isPushing;
     const minGap = params.minGap;
@@ -444,7 +455,23 @@ export class Ball {
         const action = tr.kickAction || (tr.kickType === 'pass' ? 'pass' : 'shoot');
         const maxRef = action === 'shoot' ? 28.0 : 16.0;
         const energy = Math.max(0.08, Math.min(1, (launchSpeed - 4.0) / Math.max(1, maxRef - 4.0)));
-        this.onSoundEvent({ type: 'kick', action, kickType: tr.kickType, energy, x: startWorldPos.x });
+        this.onSoundEvent({
+          type: SOUND_EVENTS.BALL_KICK,
+          action,
+          kickType: tr.kickType,
+          energy,
+          position: { x: startWorldPos.x, y: startWorldPos.y, z: startWorldPos.z }
+        });
+
+        // Emit signature "bim" (first-touch) or "pah" (in-possession) vocalization on 100% power Shoot (B)
+        if (tr.isMaxPowerShot && action === 'shoot') {
+          this.onSoundEvent({
+            type: SOUND_EVENTS.VOICE_MAX_SHOT,
+            syllable: tr.liveFirstTouch ? 'bim' : 'pah',
+            shoulderWidth: kicker.physique?.shoulderWidth || 'M',
+            position: { x: kicker.rootPosition.x, y: 1.3, z: kicker.rootPosition.z }
+          });
+        }
       }
       return;
     }
@@ -763,7 +790,11 @@ export class Ball {
           const impactVy = Math.abs(this.freeVelocity.y);
           if (this.onSoundEvent) {
             const energy = Math.max(0.05, Math.min(1, (impactVy - bounceStopVy) / 8.5));
-            this.onSoundEvent({ type: 'bounce', energy, x: this.freePosition.x });
+            this.onSoundEvent({
+              type: SOUND_EVENTS.BALL_BOUNCE,
+              energy,
+              position: { x: this.freePosition.x, y: this.radius, z: this.freePosition.z }
+            });
           }
           this.freeVelocity.y = -this.freeVelocity.y * restitution;
           this.freeVelocity.x *= bounceFriction;

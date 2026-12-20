@@ -228,7 +228,8 @@ export class DynamicPoseController {
       arrivalLocalPos: options.arrivalLocalPos ? { ...options.arrivalLocalPos } : null,
       arrivalWorldPos: options.arrivalWorldPos ? { ...options.arrivalWorldPos } : null,
       freeLaunchVelocity: options.freeLaunchVelocity ? { ...options.freeLaunchVelocity } : null,
-      kickAction: options.kickAction || null
+      kickAction: options.kickAction || null,
+      isMaxPowerShot: Boolean(options.isMaxPowerShot)
     };
 
     this.#notifyStateChange();

@@ -2,6 +2,7 @@ import { Config, REFERENCE_LEG_LENGTH } from '../config.js';
 import { Mannequin } from '../mannequin.js';
 import { Ball } from '../ball.js';
 import { CollisionEngine } from '../collisions.js';
+import { SOUND_EVENTS } from '../sound.js';
 import {
   createControlSection,
   styleToggleButton,
@@ -248,7 +249,7 @@ export class CollisionsTab {
         dt
       );
       if (events.length > 0) {
-        this.#playBallCollisionSounds(events, this.mannequinA.rootPosition.x);
+        this.#playBallCollisionSounds(events, this.mannequinA.rootPosition);
         this.lastEvent = events[events.length - 1];
         this.#updateReadout();
       }
@@ -278,21 +279,22 @@ export class CollisionsTab {
           dt
         );
         if (bEvents.length > 0) {
-          this.#playBallCollisionSounds(bEvents, this.testBall.freePosition.x);
+          this.#playBallCollisionSounds(bEvents, this.testBall.freePosition);
         }
       }
     }
   }
 
-  #playBallCollisionSounds(events, fallbackX = 0) {
+  #playBallCollisionSounds(events, pos = { x: 0, y: 0.5, z: 0 }) {
     if (!this.soundEngine) return;
     for (const ev of events) {
       const energy = Math.max(0.08, Math.min(1, (ev.relSpeed || 0) / 18.0));
-      if (ev.controlled) {
-        this.soundEngine.playBallControl({ energy, isHigh: ev.variantCode === 'SH', x: fallbackX });
-      } else {
-        this.soundEngine.playBallRebound({ energy, x: fallbackX });
-      }
+      this.soundEngine.emit({
+        type: ev.controlled ? SOUND_EVENTS.BALL_CONTROL : SOUND_EVENTS.BALL_REBOUND,
+        energy,
+        isHigh: ev.variantCode === 'SH',
+        position: { x: pos?.x || 0, y: ev.ballHeight ?? pos?.y ?? 0.5, z: pos?.z || 0 }
+      });
     }
   }
 
@@ -302,27 +304,18 @@ export class CollisionsTab {
     for (const ev of events) {
       const list = ev.vocalizations || ev.falls || [];
       for (const v of list) {
-        this.soundEngine.playCollisionVocalization({
+        const rp = v.mannequin.rootPosition;
+        this.soundEngine.emit({
+          type: SOUND_EVENTS.VOICE_COLLISION,
           shoulderWidth: v.mannequin.physique?.shoulderWidth || 'M',
           kind: v.kind || 'fall',
           fallPose: v.fallPose || 'groundBack',
           intensity: v.intensity ?? 0.5,
-          x: v.mannequin.rootPosition.x,
+          position: { x: rp.x, y: 1.0, z: rp.z },
           delaySec: voiceIdx === 0 ? 0 : (0.025 + Math.random() * 0.025) * voiceIdx
         });
         voiceIdx++;
       }
-    }
-  }
-
-  #handleBallSoundEvent(evt) {
-    if (!this.soundEngine || !evt) return;
-    if (evt.type === 'kick') {
-      this.soundEngine.playKick(evt);
-    } else if (evt.type === 'bounce') {
-      this.soundEngine.playTurfBounce(evt);
-    } else if (evt.type === 'dribble') {
-      this.soundEngine.playDribbleTap(evt);
     }
   }
 
@@ -343,7 +336,7 @@ export class CollisionsTab {
     this.testBall = new Ball(this.sceneRenderer.scene, this.physicsWorld);
     this.testBall.releaseToFreePhysics = true;
     this.testBall.bounceAtFieldBounds = true;
-    this.testBall.onSoundEvent = (evt) => this.#handleBallSoundEvent(evt);
+    this.testBall.onSoundEvent = (evt) => this.soundEngine?.emit(evt);
     this.testBall.setEnabled(false);
   }
 

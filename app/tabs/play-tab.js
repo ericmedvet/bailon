@@ -4,6 +4,7 @@ import { Ball } from '../ball.js';
 import { CollisionEngine } from '../collisions.js';
 import { KEYMAP_PRESETS, KeyboardInputProvider, GamepadInputProvider } from '../input.js';
 import { PlayerController } from '../player.js';
+import { SOUND_EVENTS } from '../sound.js';
 import {
   createControlSection,
   styleToggleButton,
@@ -243,11 +244,13 @@ export class PlayTab {
       (activeTr.customCurve === 'fallToGroundBack' || activeTr.customCurve === 'fallToGroundFront')
     ) {
       this.lastVocalizedFallTr = activeTr;
-      this.soundEngine?.playFallVocalization({
+      this.soundEngine?.emit({
+        type: SOUND_EVENTS.VOICE_COLLISION,
+        kind: 'fall',
         shoulderWidth: this.playMannequin.physique?.shoulderWidth || 'M',
         fallPose: activeTr.toPose,
         intensity: 0.5,
-        x: this.playMannequin.rootPosition.x
+        position: { x: this.playMannequin.rootPosition.x, y: 1.0, z: this.playMannequin.rootPosition.z }
       });
     }
 
@@ -256,12 +259,13 @@ export class PlayTab {
       if (this.soundEngine && events.length > 0) {
         for (const ev of events) {
           const energy = Math.max(0.08, Math.min(1, (ev.relSpeed || 0) / 18.0));
-          const x = this.playMannequin.rootPosition.x;
-          if (ev.controlled) {
-            this.soundEngine.playBallControl({ energy, isHigh: ev.variantCode === 'SH', x });
-          } else {
-            this.soundEngine.playBallRebound({ energy, x });
-          }
+          const pos = this.playMannequin.rootPosition;
+          this.soundEngine.emit({
+            type: ev.controlled ? SOUND_EVENTS.BALL_CONTROL : SOUND_EVENTS.BALL_REBOUND,
+            energy,
+            isHigh: ev.variantCode === 'SH',
+            position: { x: pos.x, y: ev.ballHeight ?? 0.5, z: pos.z }
+          });
         }
       }
     }
@@ -282,21 +286,10 @@ export class PlayTab {
     this.playBall = new Ball(this.sceneRenderer.scene, this.physicsWorld);
     this.playBall.releaseToFreePhysics = true;
     this.playBall.bounceAtFieldBounds = true;
-    this.playBall.onSoundEvent = (evt) => this.#handleBallSoundEvent(evt);
+    this.playBall.onSoundEvent = (evt) => this.soundEngine?.emit(evt);
     this.playBall.setEnabled(false);
 
     this.playerController = new PlayerController(this.playMannequin);
-  }
-
-  #handleBallSoundEvent(evt) {
-    if (!this.soundEngine || !evt) return;
-    if (evt.type === 'kick') {
-      this.soundEngine.playKick(evt);
-    } else if (evt.type === 'bounce') {
-      this.soundEngine.playTurfBounce(evt);
-    } else if (evt.type === 'dribble') {
-      this.soundEngine.playDribbleTap(evt);
-    }
   }
 
   #dropFreeBallInFront() {

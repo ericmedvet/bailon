@@ -16,9 +16,11 @@ import { PlayTab } from './tabs/play-tab.js';
 export class SimulationApp {
   constructor() {
     this.physicsWorld = new PhysicsWorld();
-    this.soundEngine = new SoundEngine();
     const viewport = document.getElementById('viewport-container') || document.body;
     this.sceneRenderer = new SceneRenderer(viewport);
+    this.soundEngine = new SoundEngine({
+      getCameraPosition: () => this.sceneRenderer.camera.position
+    });
 
     this.tabs = [];
     this.tabButtons = new Map();

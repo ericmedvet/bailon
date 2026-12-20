@@ -225,6 +225,12 @@ export const Config = {
     maxSubSteps: 6,
     groundPenetrationTolerance: 0.02
   },
+  audio: {
+    refDistance: 15.0,     // Medium camera distance (m) where distance gain equals 1.0
+    distanceScale: 8.5,    // Smoothness scale (m) inside tanh((refDistance - dist) / distanceScale)
+    minDistanceGain: 0.55, // Lower floor for distant field sounds
+    maxDistanceGain: 1.45  // Upper ceiling for close-up field sounds
+  },
   sport: {
     defaultStrength: 3,
     minStrength: 1,
@@ -252,7 +258,7 @@ export const Config = {
     turnRateRun: 6.2,                // rad/s
     turnRateJuggle: 5.5,             // rad/s while rotating in place in SJb
     juggleDoubleTapWindow: 0.38,     // Max seconds between two C taps in Sb to enter SJb
-    kickChargeDuration: 0.75,        // Seconds to reach 100% kick/pass charge
+    kickChargeDuration: 0.375,       // Seconds to reach 100% kick/pass charge
     maxKickAimAngleDeg: 45,          // Max left/right deflection from locked heading while charging
     passMinSpeed: 6.5,               // m/s at tap
     passMaxSpeed: 15.5,              // m/s at full charge

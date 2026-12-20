@@ -240,7 +240,7 @@ export class PlayerController {
         this.#updateChargeAim(input);
 
         if (stillHolding) {
-          const chargeDur = Math.max(0.15, pCfg.kickChargeDuration ?? 0.75);
+          const chargeDur = Math.max(0.15, pCfg.kickChargeDuration ?? 0.375);
           this.chargeLevel = Math.min(1.0, this.chargeLevel + dt / chargeDur);
           m.heading = this.lockedHeading;
         } else {
@@ -297,7 +297,7 @@ export class PlayerController {
           this.#updateChargeAim(input);
 
           if (stillHolding) {
-            const chargeDur = Math.max(0.15, pCfg.kickChargeDuration ?? 0.75);
+            const chargeDur = Math.max(0.15, pCfg.kickChargeDuration ?? 0.375);
             this.chargeLevel = Math.min(1.0, this.chargeLevel + dt / chargeDur);
             m.heading = this.lockedHeading;
 
@@ -507,6 +507,7 @@ export class PlayerController {
     ctrl.requestPose(targetPose, {
       kickSpeed: params.kickSpeedKey,
       kickAction: params.isShoot ? 'shoot' : 'pass',
+      isMaxPowerShot: params.isShoot && params.powerPct >= 100,
       angleRad: this.aimAngleRad,
       freeLaunchVelocity: params.freeLaunchVelocity
     });
@@ -539,6 +540,7 @@ export class PlayerController {
     const started = ctrl.requestPose(currentPose, {
       kickSpeed: params.kickSpeedKey,
       kickAction: params.isShoot ? 'shoot' : 'pass',
+      isMaxPowerShot: params.isShoot && params.powerPct >= 100,
       angleRad: snap.aimAngleRad,
       liveFirstTouch: true,
       arrivalWorldPos: ballWorldPos,

@@ -1,17 +1,41 @@
 import { Config } from './config.js';
 
 /**
+ * Canonical catalog of gameplay sound events routed through SoundEngine.emit(event).
+ * Every field sound carries a 3D world `position: { x, y, z }` for camera-distance
+ * tanh attenuation and stereo panning.
+ */
+export const SOUND_EVENTS = {
+  BALL_KICK:       'ball.kick',
+  BALL_BOUNCE:     'ball.bounce',
+  BALL_CONTROL:    'ball.control',
+  BALL_REBOUND:    'ball.rebound',
+  BALL_DRIBBLE:    'ball.dribble',
+  VOICE_COLLISION: 'voice.collision',
+  VOICE_MAX_SHOT:  'voice.maxShot'
+};
+
+const SHOULDER_VOICE_PROFILES = {
+  S: { baseF0: 178, formantScale: 1.13 },
+  M: { baseF0: 128, formantScale: 1.00 },
+  L: { baseF0: 90,  formantScale: 0.87 }
+};
+
+/**
  * Zero-asset procedural Web Audio sound engine for Bailon.
- * Uses 2-layer subtractive synthesis (pitch-swept cavity thump + filtered noise slap)
- * scaled by physical impact energy, with randomized parameter micro-variation and stereo panning.
+ * Uses 2-layer subtractive synthesis for ball touches and 3-formant source-filter
+ * synthesis for mannequin vocalizations, with tanh camera-distance attenuation,
+ * stereo panning, random micro-variation, and a master soft limiter.
  */
 export class SoundEngine {
-  constructor() {
+  constructor({ getCameraPosition = null } = {}) {
     this.ctx = null;
     this.noiseBuffer = null;
     this.masterGain = null;
+    this.compressor = null;
+    this.getCameraPosition = getCameraPosition;
     this.enabled = true;   // User toggle in top bar
-    this.tabActive = false; // Sound plays only while the Play tab is active
+    this.tabActive = false; // Sound plays only while Play or Collisions tab is active
     this.lastDribbleTime = -1;
     this.lastBounceTime = -1;
 
@@ -19,6 +43,50 @@ export class SoundEngine {
     if (typeof window !== 'undefined') {
       window.addEventListener('pointerdown', this._onUserGesture, { passive: true });
       window.addEventListener('keydown', this._onUserGesture, { passive: true });
+    }
+  }
+
+  setCameraPositionProvider(fn) {
+    this.getCameraPosition = typeof fn === 'function' ? fn : null;
+  }
+
+  /**
+   * Unified event dispatcher for all field sound emissions.
+   * Accepts `{ type, position: { x, y, z }, ...params }`.
+   */
+  emit(event) {
+    if (!event || !event.type) return;
+    const pos = event.position || {};
+    const coords = {
+      x: pos.x ?? event.x ?? 0,
+      y: pos.y ?? event.y ?? 0.5,
+      z: pos.z ?? event.z ?? 0
+    };
+
+    switch (event.type) {
+      case SOUND_EVENTS.BALL_KICK:
+        this.playKick({ ...event, ...coords });
+        break;
+      case SOUND_EVENTS.BALL_BOUNCE:
+        this.playTurfBounce({ ...event, ...coords });
+        break;
+      case SOUND_EVENTS.BALL_CONTROL:
+        this.playBallControl({ ...event, ...coords });
+        break;
+      case SOUND_EVENTS.BALL_REBOUND:
+        this.playBallRebound({ ...event, ...coords });
+        break;
+      case SOUND_EVENTS.BALL_DRIBBLE:
+        this.playDribbleTap({ ...event, ...coords });
+        break;
+      case SOUND_EVENTS.VOICE_COLLISION:
+        this.playCollisionVocalization({ ...event, ...coords });
+        break;
+      case SOUND_EVENTS.VOICE_MAX_SHOT:
+        this.playMaxShotVocalization({ ...event, ...coords });
+        break;
+      default:
+        break;
     }
   }
 
@@ -54,7 +122,18 @@ export class SoundEngine {
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.#isAudible() ? 0.85 : 0.0;
-      this.masterGain.connect(this.ctx.destination);
+      if (typeof this.ctx.createDynamicsCompressor === 'function') {
+        this.compressor = this.ctx.createDynamicsCompressor();
+        this.compressor.threshold.value = -6;
+        this.compressor.knee.value = 12;
+        this.compressor.ratio.value = 6;
+        this.compressor.attack.value = 0.003;
+        this.compressor.release.value = 0.12;
+        this.masterGain.connect(this.compressor);
+        this.compressor.connect(this.ctx.destination);
+      } else {
+        this.masterGain.connect(this.ctx.destination);
+      }
       this.noiseBuffer = this.#createNoiseBuffer(this.ctx);
     }
 
@@ -86,16 +165,45 @@ export class SoundEngine {
     return Math.max(0, Math.min(1, Number(v) || 0));
   }
 
-  #createOutputNode(worldX = 0) {
+  /**
+   * Computes a smooth tanh distance attenuation factor centered at refDistance (gain = 1.0),
+   * bounded cleanly between [minDistanceGain, maxDistanceGain].
+   */
+  computeDistanceGain(x = 0, y = 0.5, z = 0) {
+    const aCfg = Config.audio || {};
+    const refDist = aCfg.refDistance ?? 15.0;
+    const scaleDist = Math.max(0.5, aCfg.distanceScale ?? 8.5);
+    const minGain = aCfg.minDistanceGain ?? 0.55;
+    const maxGain = aCfg.maxDistanceGain ?? 1.45;
+    const midGain = 0.5 * (minGain + maxGain); // 1.0 when min=0.55, max=1.45
+    const halfSpan = 0.5 * (maxGain - minGain);
+
+    const camPos = this.getCameraPosition?.();
+    if (!camPos) return 1.0;
+
+    const dx = x - (camPos.x || 0);
+    const dy = y - (camPos.y || 0);
+    const dz = z - (camPos.z || 0);
+    const dist = Math.hypot(dx, dy, dz);
+    return midGain + halfSpan * Math.tanh((refDist - dist) / scaleDist);
+  }
+
+  #createOutputNode(worldX = 0, worldY = 0.5, worldZ = 0) {
     if (!this.ctx || !this.masterGain) return null;
+
+    const distGainNode = this.ctx.createGain();
+    distGainNode.gain.value = this.computeDistanceGain(worldX, worldY, worldZ);
+
     if (typeof this.ctx.createStereoPanner === 'function') {
       const panner = this.ctx.createStereoPanner();
       const halfLen = (Config.field.length || 20) * 0.5;
       panner.pan.value = Math.max(-0.55, Math.min(0.55, (worldX / halfLen) * 0.52));
+      distGainNode.connect(panner);
       panner.connect(this.masterGain);
-      return panner;
+    } else {
+      distGainNode.connect(this.masterGain);
     }
-    return this.masterGain;
+    return distGainNode;
   }
 
   /**
@@ -105,6 +213,8 @@ export class SoundEngine {
    */
   #triggerBallTouch({
     worldX = 0,
+    worldY = 0.2,
+    worldZ = 0,
     thumpStartHz = 170,
     thumpEndHz = 62,
     thumpDecay = 0.055,
@@ -121,7 +231,7 @@ export class SoundEngine {
     if (!this.ctx || this.ctx.state !== 'running') return;
 
     const now = this.ctx.currentTime;
-    const out = this.#createOutputNode(worldX);
+    const out = this.#createOutputNode(worldX, worldY, worldZ);
     if (!out) return;
 
     const startHz = this.#jitter(thumpStartHz, 0.07);
@@ -190,7 +300,7 @@ export class SoundEngine {
   /**
    * Plays a pass (A) or shot (B) kick sound with distinct timbre and continuous power scaling.
    */
-  playKick({ action = 'pass', energy = 0.5, x = 0 } = {}) {
+  playKick({ action = 'pass', energy = 0.5, x = 0, y = 0.2, z = 0 } = {}) {
     const e = this.#clamp01(energy);
     const isShoot = action === 'shoot';
 
@@ -198,6 +308,8 @@ export class SoundEngine {
       // Shoot: deeper, punchier chest/boot crack with sub-bass weight and brighter slap at high power
       this.#triggerBallTouch({
         worldX: x,
+        worldY: y,
+        worldZ: z,
         thumpStartHz: 185 + 75 * e,
         thumpEndHz: 56 - 14 * e,
         thumpDecay: 0.045 + 0.028 * e,
@@ -213,6 +325,8 @@ export class SoundEngine {
       // Pass: tighter, cleaner instep tap with slightly higher cavity pitch and shorter tail
       this.#triggerBallTouch({
         worldX: x,
+        worldY: y,
+        worldZ: z,
         thumpStartHz: 165 + 48 * e,
         thumpEndHz: 76 - 12 * e,
         thumpDecay: 0.030 + 0.016 * e,
@@ -230,7 +344,7 @@ export class SoundEngine {
   /**
    * Plays a turf bounce sound scaled by vertical impact speed.
    */
-  playTurfBounce({ energy = 0.3, x = 0 } = {}) {
+  playTurfBounce({ energy = 0.3, x = 0, y = 0.11, z = 0 } = {}) {
     if (!this.#isAudible()) return;
     const now = this.ctx ? this.ctx.currentTime : performance.now() / 1000;
     if (now - this.lastBounceTime < 0.045) return;
@@ -241,6 +355,8 @@ export class SoundEngine {
 
     this.#triggerBallTouch({
       worldX: x,
+      worldY: y,
+      worldZ: z,
       thumpStartHz: 135 + 45 * e,
       thumpEndHz: 60 - 10 * e,
       thumpDecay: 0.032 + 0.020 * e,
@@ -256,10 +372,12 @@ export class SoundEngine {
   /**
    * Plays a cushioned ball-control / trap touch (foot SL or chest SH).
    */
-  playBallControl({ energy = 0.3, isHigh = false, x = 0 } = {}) {
+  playBallControl({ energy = 0.3, isHigh = false, x = 0, y = 0.5, z = 0 } = {}) {
     const e = this.#clamp01(energy);
     this.#triggerBallTouch({
       worldX: x,
+      worldY: y,
+      worldZ: z,
       thumpStartHz: isHigh ? (115 + 25 * e) : (145 + 35 * e),
       thumpEndHz: isHigh ? 48 : 66,
       thumpDecay: isHigh ? 0.042 : 0.028,
@@ -275,10 +393,12 @@ export class SoundEngine {
   /**
    * Plays a dull muffled body rebound when the ball bounces off a mannequin without control.
    */
-  playBallRebound({ energy = 0.4, x = 0 } = {}) {
+  playBallRebound({ energy = 0.4, x = 0, y = 0.6, z = 0 } = {}) {
     const e = this.#clamp01(energy);
     this.#triggerBallTouch({
       worldX: x,
+      worldY: y,
+      worldZ: z,
       thumpStartHz: 110 + 35 * e,
       thumpEndHz: 46,
       thumpDecay: 0.045,
@@ -294,7 +414,7 @@ export class SoundEngine {
   /**
    * Plays subtle rhythmic foot touches during dribbling (Wb, Rb) or juggling (SJb).
    */
-  playDribbleTap({ pose = 'walkingBall', x = 0 } = {}) {
+  playDribbleTap({ pose = 'walkingBall', x = 0, y = 0.15, z = 0 } = {}) {
     if (!this.#isAudible()) return;
     const now = this.ctx ? this.ctx.currentTime : performance.now() / 1000;
     if (now - this.lastDribbleTime < 0.14) return;
@@ -305,6 +425,8 @@ export class SoundEngine {
 
     this.#triggerBallTouch({
       worldX: x,
+      worldY: y,
+      worldZ: z,
       thumpStartHz: isJuggle ? 182 : isRun ? 164 : 146,
       thumpEndHz: isJuggle ? 82 : isRun ? 70 : 66,
       thumpDecay: isJuggle ? 0.024 : 0.028,
@@ -330,6 +452,8 @@ export class SoundEngine {
     fallPose = 'groundBack',
     intensity = 0.5,
     x = 0,
+    y = 1.1,
+    z = 0,
     delaySec = 0
   } = {}) {
     if (!this.#isAudible()) return;
@@ -337,7 +461,7 @@ export class SoundEngine {
     if (!this.ctx || this.ctx.state !== 'running') return;
 
     const now = this.ctx.currentTime + Math.max(0, delaySec);
-    const out = this.#createOutputNode(x);
+    const out = this.#createOutputNode(x, y, z);
     if (!out) return;
 
     const inten = this.#clamp01(intensity);
@@ -345,11 +469,7 @@ export class SoundEngine {
     const isFront = fallPose === 'groundFront';
 
     // Physique timbre scaling driven by shoulderWidth (S -> lighter/higher, L -> heavier/deeper)
-    const sizeProfile = shoulderWidth === 'S'
-      ? { baseF0: 178, formantScale: 1.13 }
-      : shoulderWidth === 'L'
-        ? { baseF0: 90, formantScale: 0.87 }
-        : { baseF0: 128, formantScale: 1.00 };
+    const sizeProfile = SHOULDER_VOICE_PROFILES[shoulderWidth] || SHOULDER_VOICE_PROFILES.M;
 
     // Wider randomization on pitch (±15%) and duration (±19%) for organic variety
     const f0 = this.#jitter(sizeProfile.baseF0 * (isFall && isFront ? 0.94 : 1.02), 0.15);
@@ -480,5 +600,179 @@ export class SoundEngine {
    */
   playFallVocalization(options = {}) {
     this.playCollisionVocalization({ ...options, kind: 'fall' });
+  }
+
+  /**
+   * Plays a signature vocalization exclusively on maximum-power Shoot (B at 100% bar):
+   * - syllable === 'bim': first-touch max-power shot (voiced bilabial /b/ -> bright /i/ -> nasal /m/)
+   * - syllable === 'pah': in-possession max-power shot (unvoiced aspirated /p/ burst -> open /a/ -> /h/ tail)
+   * Pitch and vocal-tract formants scale with mannequin shoulderWidth (S higher, L deeper) plus randomization.
+   */
+  playMaxShotVocalization({
+    shoulderWidth = 'M',
+    syllable = 'pah',
+    x = 0,
+    y = 1.3,
+    z = 0,
+    delaySec = 0
+  } = {}) {
+    if (!this.#isAudible()) return;
+    this.unlock();
+    if (!this.ctx || this.ctx.state !== 'running') return;
+
+    const now = this.ctx.currentTime + Math.max(0, delaySec);
+    const out = this.#createOutputNode(x, y, z);
+    if (!out) return;
+
+    const sizeProfile = SHOULDER_VOICE_PROFILES[shoulderWidth] || SHOULDER_VOICE_PROFILES.M;
+    const isBim = syllable === 'bim';
+    const f0 = this.#jitter(sizeProfile.baseF0 * (isBim ? 1.12 : 1.04), 0.13);
+    // Athletic tennis-grunt effort duration (~3.5x longer: ~0.65-0.89s) fading through the second half
+    const dur = this.#jitter(isBim ? 0.78 : 0.76, 0.14);
+    const gainPeak = this.#jitter(0.38, 0.08);
+
+    if (isBim) {
+      // === "BIM": voiced /b/ release -> sustained bright /i/ -> fading nasal /m/ coda ===
+      // 1. Short voiced bilabial /b/ pop
+      const popOsc = this.ctx.createOscillator();
+      popOsc.type = 'sine';
+      popOsc.frequency.setValueAtTime(this.#jitter(115 * sizeProfile.formantScale, 0.10), now);
+      popOsc.frequency.exponentialRampToValueAtTime(this.#jitter(250 * sizeProfile.formantScale, 0.10), now + 0.026);
+      const popGain = this.ctx.createGain();
+      popGain.gain.setValueAtTime(0.0001, now);
+      popGain.gain.linearRampToValueAtTime(gainPeak * 0.65, now + 0.006);
+      popGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.032);
+      popOsc.connect(popGain);
+      popGain.connect(out);
+      popOsc.start(now);
+      popOsc.stop(now + 0.038);
+
+      // 2. Voiced /i/ -> /m/ glottal source (strong effort first half, decreasing smoothly in second half)
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      const tVoice = now + 0.016;
+      const tHalf = tVoice + dur * 0.50;
+      const tNasal = tVoice + dur * 0.56;
+      const tEnd = tVoice + dur;
+      osc.frequency.setValueAtTime(f0 * 1.24, tVoice);
+      osc.frequency.linearRampToValueAtTime(f0 * 1.38, tVoice + dur * 0.18);
+      osc.frequency.exponentialRampToValueAtTime(f0 * 1.18, tHalf);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(48, f0 * 0.86), tEnd);
+
+      const glottalLP = this.ctx.createBiquadFilter();
+      glottalLP.type = 'lowpass';
+      glottalLP.frequency.setValueAtTime(this.#jitter(3200 * sizeProfile.formantScale, 0.08), tVoice);
+      glottalLP.frequency.setValueAtTime(this.#jitter(2750 * sizeProfile.formantScale, 0.08), tHalf);
+      glottalLP.frequency.exponentialRampToValueAtTime(this.#jitter(860 * sizeProfile.formantScale, 0.08), tNasal + 0.06);
+      glottalLP.Q.value = 0.7;
+
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0.0001, tVoice);
+      env.gain.linearRampToValueAtTime(gainPeak, tVoice + 0.020);
+      env.gain.linearRampToValueAtTime(gainPeak * 0.90, tHalf);
+      env.gain.linearRampToValueAtTime(gainPeak * 0.34, tVoice + dur * 0.78);
+      env.gain.exponentialRampToValueAtTime(0.0001, tEnd + 0.05);
+
+      osc.connect(glottalLP);
+      glottalLP.connect(env);
+
+      // /i/ ("ee") formants held through first half, closing into bilabial nasal /m/ through fading second half
+      const bimFormants = [
+        { fStart: 310,  fEnd: 255,  q: 5.0, gain: 1.00 },
+        { fStart: 2260, fEnd: 960,  q: 6.2, gain: 0.72 },
+        { fStart: 2950, fEnd: 2120, q: 6.5, gain: 0.34 }
+      ];
+      for (const fm of bimFormants) {
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        const fA = this.#jitter(fm.fStart * sizeProfile.formantScale, 0.07);
+        const fB = this.#jitter(fm.fEnd * sizeProfile.formantScale, 0.08);
+        bp.frequency.setValueAtTime(fA, tVoice);
+        bp.frequency.setValueAtTime(fA, tHalf);
+        bp.frequency.exponentialRampToValueAtTime(Math.max(150, fB), tNasal + 0.06);
+        bp.Q.value = this.#jitter(fm.q, 0.08);
+
+        const fg = this.ctx.createGain();
+        fg.gain.value = fm.gain;
+        env.connect(bp);
+        bp.connect(fg);
+        fg.connect(out);
+      }
+
+      osc.start(tVoice);
+      osc.stop(tEnd + 0.06);
+      return;
+    }
+
+    // === "PAH": sharp unvoiced /p/ puff -> sustained athletic /a/ ("PAAAAH") -> fading /h/ breath ===
+    // 1. Crisp voiceless bilabial /p/ plosive burst (VOT ~24ms before voicing)
+    if (this.noiseBuffer) {
+      const pBurst = this.ctx.createBufferSource();
+      pBurst.buffer = this.noiseBuffer;
+      const pFilter = this.ctx.createBiquadFilter();
+      pFilter.type = 'bandpass';
+      pFilter.frequency.setValueAtTime(this.#jitter(1250 * sizeProfile.formantScale, 0.10), now);
+      pFilter.Q.value = 1.1;
+      const pGain = this.ctx.createGain();
+      pGain.gain.setValueAtTime(0.0001, now);
+      pGain.gain.linearRampToValueAtTime(this.#jitter(0.28, 0.10), now + 0.004);
+      pGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.028);
+      pBurst.connect(pFilter);
+      pFilter.connect(pGain);
+      pGain.connect(out);
+      pBurst.start(now);
+      pBurst.stop(now + 0.034);
+    }
+
+    // 2. Sustained open resonant /a/ ("aa") glottal shout peaking in first half, tapering smoothly in second half
+    const tVoice = now + 0.024;
+    const tHalf = tVoice + dur * 0.48;
+    const tEnd = tVoice + dur;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(f0 * 1.40, tVoice);
+    osc.frequency.linearRampToValueAtTime(f0 * 1.50, tVoice + dur * 0.15);
+    osc.frequency.exponentialRampToValueAtTime(f0 * 1.24, tHalf);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(48, f0 * 0.86), tEnd);
+
+    const glottalLP = this.ctx.createBiquadFilter();
+    glottalLP.type = 'lowpass';
+    glottalLP.frequency.setValueAtTime(this.#jitter(2350 * sizeProfile.formantScale, 0.08), tVoice);
+    glottalLP.frequency.exponentialRampToValueAtTime(this.#jitter(1500 * sizeProfile.formantScale, 0.08), tEnd);
+    glottalLP.Q.value = 0.7;
+
+    const env = this.ctx.createGain();
+    env.gain.setValueAtTime(0.0001, tVoice);
+    env.gain.linearRampToValueAtTime(gainPeak * 1.06, tVoice + 0.018);
+    env.gain.linearRampToValueAtTime(gainPeak * 0.90, tHalf);
+    env.gain.linearRampToValueAtTime(gainPeak * 0.32, tVoice + dur * 0.78);
+    env.gain.exponentialRampToValueAtTime(0.0001, tEnd + 0.05);
+
+    osc.connect(glottalLP);
+    glottalLP.connect(env);
+
+    // Classic open /a/ ("ah") formants
+    const pahFormants = [
+      { freq: 760,  q: 4.2, gain: 1.00 },
+      { freq: 1220, q: 5.0, gain: 0.76 },
+      { freq: 2560, q: 6.0, gain: 0.30 }
+    ];
+    for (const fm of pahFormants) {
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      const fVal = this.#jitter(fm.freq * sizeProfile.formantScale, 0.07);
+      bp.frequency.setValueAtTime(fVal, tVoice);
+      bp.frequency.exponentialRampToValueAtTime(Math.max(180, fVal * 0.90), tEnd);
+      bp.Q.value = this.#jitter(fm.q, 0.08);
+
+      const fg = this.ctx.createGain();
+      fg.gain.value = fm.gain;
+      env.connect(bp);
+      bp.connect(fg);
+      fg.connect(out);
+    }
+
+    osc.start(tVoice);
+    osc.stop(tEnd + 0.06);
   }
 }
