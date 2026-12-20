@@ -2,7 +2,10 @@ import { Config } from '../config.js';
 import { Mannequin } from '../mannequin.js';
 import { Ball } from '../ball.js';
 import { SOUND_EVENTS } from '../sound.js';
-import { createControlSection } from '../ui-helpers.js';
+import {
+  buildRandomMannequinProfile,
+  buildRandomizeUniformSection
+} from '../ui-helpers.js';
 
 const SHOW_FIELD_LENGTH = 26.0;
 
@@ -65,27 +68,10 @@ export class PosesShowTab {
       this.rootEl = document.createElement('div');
       this.rootEl.className = 'space-y-2.5';
 
-      const section = createControlSection('Appearance');
-      const btnGroup = document.createElement('div');
-      btnGroup.className = 'flex flex-col gap-1.5';
-
-      const randomizeBtn = document.createElement('button');
-      randomizeBtn.type = 'button';
-      randomizeBtn.textContent = 'Randomize Appearance';
-      randomizeBtn.className =
-        'w-full px-2.5 py-1.5 text-xs font-medium rounded-md bg-slate-800 hover:bg-slate-700 text-white transition cursor-pointer';
-      randomizeBtn.addEventListener('click', () => this.#randomizeAllAppearances());
-
-      const uniformBtn = document.createElement('button');
-      uniformBtn.type = 'button';
-      uniformBtn.textContent = 'Uniform Appearance';
-      uniformBtn.className =
-        'w-full px-2.5 py-1.5 text-xs font-medium rounded-md bg-slate-200/80 hover:bg-slate-300/80 text-slate-700 transition cursor-pointer';
-      uniformBtn.addEventListener('click', () => this.#applyUniformAppearance());
-
-      btnGroup.appendChild(randomizeBtn);
-      btnGroup.appendChild(uniformBtn);
-      section.appendChild(btnGroup);
+      const { section } = buildRandomizeUniformSection('Physical + Sport + Kit', {
+        onRandomize: () => this.#randomizeAllAppearances(),
+        onUniform: () => this.#applyUniformAppearance()
+      });
       this.rootEl.appendChild(section);
     }
 
@@ -152,71 +138,11 @@ export class PosesShowTab {
     }
   }
 
-  #pickRandom(items) {
-    return items[Math.floor(Math.random() * items.length)];
-  }
-
-  #buildRandomProfile() {
-    const physique = {};
-    for (const [paramKey, sizes] of Object.entries(Config.physiquePresets)) {
-      physique[paramKey] = this.#pickRandom(Object.keys(sizes));
-    }
-
-    const headFeatures = {};
-    for (const [featureKey, values] of Object.entries(Config.headFeaturePresets)) {
-      headFeatures[featureKey] = this.#pickRandom(values);
-    }
-
-    const appearance = {
-      skinColor: this.#pickRandom(Config.skinPalette).hex,
-      hairColor: this.#pickRandom(Config.hairPalette).hex
-    };
-
-    const paletteHexes = Config.kitPalette.map((swatch) => swatch.hex);
-    const shirtPrimary = this.#pickRandom(paletteHexes);
-    const altPalette = paletteHexes.filter((hex) => hex !== shirtPrimary);
-    const shirtSecondary = this.#pickRandom(altPalette.length > 0 ? altPalette : paletteHexes);
-    const shirtTertiary = this.#pickRandom(altPalette.length > 0 ? altPalette : paletteHexes);
-
-    const kit = {
-      shirt: {
-        model: this.#pickRandom(Object.keys(Config.shirtModels)),
-        colors: [shirtPrimary, shirtSecondary, shirtTertiary]
-      },
-      shorts: {
-        model: this.#pickRandom(Object.keys(Config.shortsModels)),
-        color: this.#pickRandom(paletteHexes)
-      },
-      socks: {
-        model: this.#pickRandom(Object.keys(Config.socksModels)),
-        color: this.#pickRandom(paletteHexes)
-      }
-    };
-
-    const preferredFoot = Math.random() < 0.5 ? 'left' : 'right';
-    const minS = Config.sport.minStrength ?? 1;
-    const maxS = Config.sport.maxStrength ?? 5;
-    const strength = minS + Math.floor(Math.random() * (maxS - minS + 1));
-    const minT = Config.sport.minTechnique ?? 1;
-    const maxT = Config.sport.maxTechnique ?? 5;
-    const technique = minT + Math.floor(Math.random() * (maxT - minT + 1));
-    const minSp = Config.sport.minSpeed ?? 1;
-    const maxSp = Config.sport.maxSpeed ?? 5;
-    const speed = minSp + Math.floor(Math.random() * (maxSp - minSp + 1));
-    const minSt = Config.sport.minStamina ?? 1;
-    const maxSt = Config.sport.maxStamina ?? 5;
-    const stamina = minSt + Math.floor(Math.random() * (maxSt - minSt + 1));
-    const minAg = Config.sport.minAgility ?? 1;
-    const maxAg = Config.sport.maxAgility ?? 5;
-    const agility = minAg + Math.floor(Math.random() * (maxAg - minAg + 1));
-
-    return { physique, headFeatures, appearance, kit, preferredFoot, strength, technique, speed, stamina, agility };
-  }
-
   #randomizeAllAppearances() {
     this.isRandomized = true;
     for (const actor of this.actors) {
-      actor.mannequin.syncAestheticsFrom(this.#buildRandomProfile());
+      const profile = buildRandomMannequinProfile({ physical: true, sport: true, kit: true });
+      actor.mannequin.syncAestheticsFrom(profile, { physical: true, sport: true, kit: true });
       actor.ball?.update(0);
     }
   }
@@ -224,7 +150,7 @@ export class PosesShowTab {
   #applyUniformAppearance() {
     this.isRandomized = false;
     for (const actor of this.actors) {
-      actor.mannequin.syncAestheticsFrom(this.primaryMannequin);
+      actor.mannequin.syncAestheticsFrom(this.primaryMannequin, { physical: true, sport: true, kit: true });
       actor.ball?.update(0);
     }
   }

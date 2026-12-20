@@ -313,11 +313,32 @@ export const Config = {
     ballMannequinRecoil: 0.045,    // Minimal mannequin knockback from ball impact
     ballMannequinYawMax: 0.06      // Minimal mannequin yaw nudge (rad) from ball impact
   },
+  cpuLow: {
+    arriveStopRadius: 0.45,       // Distance (m) within which REACH_TARGET stops in S
+    arriveResumeRadius: 0.95,     // Hysteresis distance (m) beyond which a stopped agent resumes moving
+    sprintDistanceThreshold: 5.5, // Min target distance (m) to engage sprint (R) instead of walk (W)
+    sprintStaminaReserve: 0.25,   // Min stamina fraction (0..1) required to sprint toward target
+    sprintMaxTurnAngleDeg: 75     // Heading error (deg) above which agent walks (W) while turning
+  },
+  formations: {
+    flankBandThreshold: 1 / 3,      // Outer 33% width bands (|v| >= 1/3) activating flank possession shape
+    defenseWidthScale: 0.72,        // Lateral compression factor of outfield block out of possession
+    defenseFarPull: 0.34,           // Distance-weighted pull of far outfield players toward ball out of possession
+    attackWidthScale: 1.08,         // Base lateral expansion factor of outfield shape in possession
+    attackFlankFarStretch: 0.26,    // Extra outward stretch for opposite-flank players when ball is wide in possession
+    attackFlankNearSupport: 0.30,   // Extra inward support pull for nearby players when ball is wide in possession
+    attackNearRadius: 0.78,         // Normalized distance within which teammates step closer to support a wide ball
+    attackMinBallSpacing: 0.14      // Minimum normalized spacing kept from the ball during near-ball support
+  },
   field: {
-    length: 20.0, // meters along X
-    width: 12.0,  // meters along Z
+    length: 20.0, // meters along X (compact test pitch)
+    width: 12.0,  // meters along Z (compact test pitch)
     thickness: 0.25,
     turnMargin: 1.35
+  },
+  fullField: {
+    length: 105.0, // Standard regulation soccer pitch length along X (m)
+    width: 68.0    // Standard regulation soccer pitch width along Z (m)
   },
   // Ball geometry, free-physics parameters & elastic 'in-control' parameters
   ball: {

@@ -421,6 +421,11 @@ export class PlayerController {
         ctrl.requestPose(desiredPose);
       }
     } else {
+      if (Number.isFinite(input.faceHeading) && dt > 0) {
+        const diff = wrapPlayerAngle(input.faceHeading - m.heading);
+        const turnRate = computePlayerTurnRate(0, hasBall, m.agility);
+        m.heading += Math.sign(diff) * Math.min(Math.abs(diff), turnRate * dt);
+      }
       const desiredPose = hasBall ? 'standingBall' : 'standing';
       if (!ctrl.isTransitioning() && currentPose !== desiredPose && ctrl.canTransitionTo(desiredPose)) {
         ctrl.requestPose(desiredPose);

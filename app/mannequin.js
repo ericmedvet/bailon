@@ -134,6 +134,7 @@ export class Mannequin {
     this.lastTranslationalSpeed = 0;
     this.autoTurnAtBounds = spawnConfig.autoTurnAtBounds !== false;
     this.fieldLength = spawnConfig.fieldLength ?? Config.field.length;
+    this.fieldWidth = spawnConfig.fieldWidth ?? Config.field.width;
     this.visible = true;
     this.poseController = new DynamicPoseController(spawnConfig.pose || 'standing', onPoseStateChange);
     this.poseController.setBodyDimensions(this.dimensions);
@@ -420,38 +421,53 @@ export class Mannequin {
     }
   }
 
-  syncAestheticsFrom(source) {
+  syncAestheticsFrom(source, { physical = true, sport = true, kit = true } = {}) {
     if (!source) return;
     let physiqueChanged = false;
-    for (const key of Object.keys(this.physique)) {
-      if (this.physique[key] !== source.physique[key]) {
-        this.physique[key] = source.physique[key];
-        physiqueChanged = true;
+    if (physical) {
+      if (source.physique) {
+        for (const key of Object.keys(this.physique)) {
+          if (source.physique[key] && this.physique[key] !== source.physique[key]) {
+            this.physique[key] = source.physique[key];
+            physiqueChanged = true;
+          }
+        }
+      }
+      if (source.headFeatures) {
+        this.headFeatures = { ...source.headFeatures };
+      }
+      if (source.appearance) {
+        this.appearance = { ...source.appearance };
       }
     }
 
-    this.headFeatures = { ...source.headFeatures };
-    this.appearance = { ...source.appearance };
-    this.kit = {
-      shirt: { model: source.kit.shirt.model, colors: [...source.kit.shirt.colors] },
-      shorts: { ...source.kit.shorts },
-      socks: { ...source.kit.socks }
-    };
-    this.setPreferredFoot(source.preferredFoot);
-    if (typeof source.strength === 'number') {
-      this.setStrength(source.strength);
+    if (kit && source.kit) {
+      this.kit = {
+        shirt: { model: source.kit.shirt.model, colors: [...source.kit.shirt.colors] },
+        shorts: { ...source.kit.shorts },
+        socks: { ...source.kit.socks }
+      };
     }
-    if (typeof source.technique === 'number') {
-      this.setTechnique(source.technique);
-    }
-    if (typeof source.speed === 'number') {
-      this.setSpeed(source.speed);
-    }
-    if (typeof source.stamina === 'number') {
-      this.setStamina(source.stamina);
-    }
-    if (typeof source.agility === 'number') {
-      this.setAgility(source.agility);
+
+    if (sport) {
+      if (source.preferredFoot) {
+        this.setPreferredFoot(source.preferredFoot);
+      }
+      if (typeof source.strength === 'number') {
+        this.setStrength(source.strength);
+      }
+      if (typeof source.technique === 'number') {
+        this.setTechnique(source.technique);
+      }
+      if (typeof source.speed === 'number') {
+        this.setSpeed(source.speed);
+      }
+      if (typeof source.stamina === 'number') {
+        this.setStamina(source.stamina);
+      }
+      if (typeof source.agility === 'number') {
+        this.setAgility(source.agility);
+      }
     }
 
     if (physiqueChanged) {
@@ -460,11 +476,14 @@ export class Mannequin {
       this.#disposeSegments();
       this.#buildSegments();
       this.setVisible(this.visible);
-    } else {
+    } else if (physical) {
       this.#rebuildHeadFeatures();
     }
 
-    this.#syncAppearanceVisuals();
+    if (physical || kit) {
+      this.#syncAppearanceVisuals();
+      this.#syncKitVisuals();
+    }
     this.update(0);
   }
 
@@ -1127,8 +1146,8 @@ export class Mannequin {
 
     if (translationalSpeed > 0.0001) {
       if (this.autoTurnAtBounds) {
-        const halfLength = Config.field.length * 0.5 - Config.field.turnMargin;
-        const halfWidth = Config.field.width * 0.5 - Config.field.turnMargin;
+        const halfLength = this.fieldLength * 0.5 - Config.field.turnMargin;
+        const halfWidth = this.fieldWidth * 0.5 - Config.field.turnMargin;
 
         const forwardX = Math.sin(this.heading);
         const forwardZ = Math.cos(this.heading);
@@ -1155,7 +1174,7 @@ export class Mannequin {
     }
 
     const hardLimitX = this.fieldLength * 0.5 - 0.35;
-    const hardLimitZ = Config.field.width * 0.5 - 0.35;
+    const hardLimitZ = this.fieldWidth * 0.5 - 0.35;
     this.rootPosition.x = Math.max(-hardLimitX, Math.min(hardLimitX, this.rootPosition.x));
     this.rootPosition.z = Math.max(-hardLimitZ, Math.min(hardLimitZ, this.rootPosition.z));
   }

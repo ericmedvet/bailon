@@ -8,6 +8,8 @@ export const PARAM_CATEGORIES = [
   { id: 'locomotion',  label: 'Locomotion & Stamina',    description: 'Walk/sprint base speeds, steering turn rates, and stamina recovery.' },
   { id: 'kicks',       label: 'Kicks & First Touch',     description: 'Charge timing, aim cone, pass/shot speed curves, and first-touch reach.' },
   { id: 'collisions',  label: 'Collisions & Control',    description: 'Body-body knockback, fall thresholds, and ball capture/rebound rules.' },
+  { id: 'cpuLow',      label: 'CPU Low',                 description: 'Off-ball cpu-low target arrival hysteresis, sprint gating, and turn thresholds.' },
+  { id: 'formations',  label: 'Formations',              description: 'Elastic tactical shape rules shared across all team formations.' },
   { id: 'audio',               label: 'Audio',                   description: '3D camera-distance attenuation curve and spatial loudness bounds.' },
   { id: 'hud',                 label: 'HUD',                     description: 'On-screen and player-anchored placement for gameplay meters.' },
   { id: 'mannequinGeometrics', label: 'Mannequin Geometrics',    description: 'Parametric mannequin proportion rules shared across all actors.' },
@@ -551,7 +553,143 @@ export const CONFIGURABLE_PARAMS = [
   },
 
   // ===========================================================================
-  // 5. AUDIO
+  // 5. CPU LOW
+  // ===========================================================================
+
+  // Distance threshold within which a cpu-low player stops in S upon reaching its tactical target.
+  {
+    id: 'cpuLow.arriveStopRadius',
+    category: 'cpuLow',
+    label: 'Arrive Stop Radius',
+    description: 'Distance to target below which a cpu-low player stops moving and holds standing posture.',
+    type: 'number',
+    default: 0.45,
+    min: 0.15,
+    max: 1.50,
+    step: 0.05,
+    unit: 'm',
+    apply(v) { Config.cpuLow.arriveStopRadius = v; }
+  },
+  // Hysteresis distance above which a stopped cpu-low player resumes moving toward a shifted target.
+  {
+    id: 'cpuLow.arriveResumeRadius',
+    category: 'cpuLow',
+    label: 'Arrive Resume Radius',
+    description: 'Hysteresis distance beyond which a stopped cpu-low player starts moving again.',
+    type: 'number',
+    default: 0.95,
+    min: 0.30,
+    max: 2.50,
+    step: 0.05,
+    unit: 'm',
+    apply(v) { Config.cpuLow.arriveResumeRadius = v; }
+  },
+  // Minimum distance to tactical target required for cpu-low to engage sprint (R) instead of walk (W).
+  {
+    id: 'cpuLow.sprintDistanceThreshold',
+    category: 'cpuLow',
+    label: 'Sprint Distance Threshold',
+    description: 'Minimum target distance required for cpu-low to sprint (R) instead of walking (W).',
+    type: 'number',
+    default: 5.5,
+    min: 1.5,
+    max: 15.0,
+    step: 0.5,
+    unit: 'm',
+    apply(v) { Config.cpuLow.sprintDistanceThreshold = v; }
+  },
+  // Minimum stamina reserve percentage required before cpu-low engages sprint (R) toward a target.
+  {
+    id: 'cpuLow.sprintStaminaReserve',
+    category: 'cpuLow',
+    label: 'Sprint Stamina Reserve',
+    description: 'Minimum stamina percentage kept in reserve before cpu-low chooses to sprint.',
+    type: 'number',
+    default: 25,
+    min: 0,
+    max: 60,
+    step: 5,
+    unit: '%',
+    apply(v) { Config.cpuLow.sprintStaminaReserve = v / 100; }
+  },
+  // Heading error threshold above which cpu-low temporarily walks (W) instead of sprinting (R) while turning.
+  {
+    id: 'cpuLow.sprintMaxTurnAngleDeg',
+    category: 'cpuLow',
+    label: 'Sprint Max Turn Angle',
+    description: 'Heading error above which cpu-low walks while turning before sprinting (180° disables).',
+    type: 'number',
+    default: 75,
+    min: 30,
+    max: 180,
+    step: 5,
+    unit: '°',
+    apply(v) { Config.cpuLow.sprintMaxTurnAngleDeg = v; }
+  },
+
+  // ===========================================================================
+  // 6. FORMATIONS
+  // ===========================================================================
+
+  // Lateral compression factor narrowing the outfield block when out of possession.
+  {
+    id: 'formations.defenseWidthScale',
+    category: 'formations',
+    label: 'Defense Width Scale',
+    description: 'Lateral compression factor narrowing the outfield team block when out of possession.',
+    type: 'number',
+    default: 0.72,
+    min: 0.45,
+    max: 1.00,
+    step: 0.02,
+    unit: '×',
+    apply(v) { Config.formations.defenseWidthScale = v; }
+  },
+  // Distance-weighted pull compressing far-side outfield players toward the ball when defending.
+  {
+    id: 'formations.defenseFarPull',
+    category: 'formations',
+    label: 'Defense Far-Player Pull',
+    description: 'Strength of nonlinear pull drawing distant outfield players toward the ball when defending.',
+    type: 'number',
+    default: 0.34,
+    min: 0.00,
+    max: 0.65,
+    step: 0.02,
+    unit: '×',
+    apply(v) { Config.formations.defenseFarPull = v; }
+  },
+  // Extra outward stretch applied to opposite-flank players when the ball is in an outer 33% flank band in possession.
+  {
+    id: 'formations.attackFlankFarStretch',
+    category: 'formations',
+    label: 'Attack Far-Flank Stretch',
+    description: 'Outward lateral stretch for opposite-flank players when the ball is wide (outer 33%) in possession.',
+    type: 'number',
+    default: 0.26,
+    min: 0.00,
+    max: 0.55,
+    step: 0.02,
+    unit: null,
+    apply(v) { Config.formations.attackFlankFarStretch = v; }
+  },
+  // Extra support pull bringing nearby teammates closer when the ball is in an outer 33% flank band in possession.
+  {
+    id: 'formations.attackFlankNearSupport',
+    category: 'formations',
+    label: 'Attack Near-Ball Support',
+    description: 'Inward support pull for nearby players when the ball is wide (outer 33%) in possession.',
+    type: 'number',
+    default: 0.30,
+    min: 0.00,
+    max: 0.60,
+    step: 0.02,
+    unit: '×',
+    apply(v) { Config.formations.attackFlankNearSupport = v; }
+  },
+
+  // ===========================================================================
+  // 7. AUDIO
   // ===========================================================================
 
   // Enables or bypasses 3D camera-distance tanh attenuation on field sound events.

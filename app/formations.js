@@ -1,0 +1,375 @@
+import { Config } from './config.js';
+import { smoothstep } from './math.js';
+
+/**
+ * Tactical formations and normalized positioning laws.
+ *
+ * Normalized team-relative pitch coordinates (u, v) in [-1, 1]^2:
+ *   - u = -1: own goal line;    u = +1: opponent goal line
+ *   - v = -1: team left flank;  v = +1: team right flank
+ *
+ * World transform for a team attacking along `side` (+1 toward +X, -1 toward -X):
+ *   x = side * u * (fieldLength / 2)
+ *   z = side * v * (fieldWidth  / 2)
+ *
+ * Generic elastic shape rules applied across all formations (outfield roles):
+ *   1. Out of possession: narrower lateral block + nonlinear pull toward the ball
+ *      that increases with distance from the ball (far-side players tuck in most).
+ *   2. In possession: wider lateral spread; when the ball enters either outer 33%
+ *      flank band (|bv| >= 1/3), opposite-flank players stretch wider toward the far
+ *      touchline while nearby players step closer to offer passing support.
+ */
+
+function clampFormationCoord(val, min, max) {
+  return Math.max(min, Math.min(max, val));
+}
+
+export const FORMATIONS = {
+  '4-4-2': {
+    id: '4-4-2',
+    label: '4-4-2',
+    description: 'Classic 4-4-2 with wide full-backs (LB/RB), wide midfielders (LM/RM), and split left/right strikers (LF/RF).',
+    roles: [
+      {
+        code: 'GK',
+        name: 'Goalkeeper',
+        line: 'gk',
+        corridor: { uMin: -0.99, uMax: -0.895, vMin: -0.26, vMax: 0.26 },
+        attack:  { u: -0.91, v: 0.00 },
+        defense: { u: -0.96, v: 0.00 },
+        ballShift: { ku: 0.04, kv: 0.22 }
+      },
+      {
+        code: 'LB',
+        name: 'Left Back',
+        line: 'def',
+        corridor: { uMin: -0.82, uMax: 0.26, vMin: -0.96, vMax: -0.22 },
+        attack:  { u: -0.16, v: -0.82 },
+        defense: { u: -0.54, v: -0.72 },
+        ballShift: { ku: 0.34, kv: 0.24 }
+      },
+      {
+        code: 'LCB',
+        name: 'Left Center Back',
+        line: 'def',
+        corridor: { uMin: -0.86, uMax: 0.06, vMin: -0.58, vMax: 0.20 },
+        attack:  { u: -0.28, v: -0.26 },
+        defense: { u: -0.62, v: -0.22 },
+        ballShift: { ku: 0.32, kv: 0.26 }
+      },
+      {
+        code: 'RCB',
+        name: 'Right Center Back',
+        line: 'def',
+        corridor: { uMin: -0.86, uMax: 0.06, vMin: -0.20, vMax: 0.58 },
+        attack:  { u: -0.28, v: 0.26 },
+        defense: { u: -0.62, v: 0.22 },
+        ballShift: { ku: 0.32, kv: 0.26 }
+      },
+      {
+        code: 'RB',
+        name: 'Right Back',
+        line: 'def',
+        corridor: { uMin: -0.82, uMax: 0.26, vMin: 0.22, vMax: 0.96 },
+        attack:  { u: -0.16, v: 0.82 },
+        defense: { u: -0.54, v: 0.72 },
+        ballShift: { ku: 0.34, kv: 0.24 }
+      },
+      {
+        code: 'LM',
+        name: 'Left Midfielder',
+        line: 'mid',
+        corridor: { uMin: -0.54, uMax: 0.84, vMin: -0.96, vMax: -0.18 },
+        attack:  { u: 0.32, v: -0.84 },
+        defense: { u: -0.12, v: -0.70 },
+        ballShift: { ku: 0.36, kv: 0.22 }
+      },
+      {
+        code: 'LCM',
+        name: 'Left Central Midfielder',
+        line: 'mid',
+        corridor: { uMin: -0.62, uMax: 0.58, vMin: -0.65, vMax: 0.26 },
+        attack:  { u: 0.14, v: -0.26 },
+        defense: { u: -0.22, v: -0.22 },
+        ballShift: { ku: 0.36, kv: 0.28 }
+      },
+      {
+        code: 'RCM',
+        name: 'Right Central Midfielder',
+        line: 'mid',
+        corridor: { uMin: -0.62, uMax: 0.58, vMin: -0.26, vMax: 0.65 },
+        attack:  { u: 0.14, v: 0.26 },
+        defense: { u: -0.22, v: 0.22 },
+        ballShift: { ku: 0.36, kv: 0.28 }
+      },
+      {
+        code: 'RM',
+        name: 'Right Midfielder',
+        line: 'mid',
+        corridor: { uMin: -0.54, uMax: 0.84, vMin: 0.18, vMax: 0.96 },
+        attack:  { u: 0.32, v: 0.84 },
+        defense: { u: -0.12, v: 0.70 },
+        ballShift: { ku: 0.36, kv: 0.22 }
+      },
+      {
+        code: 'LF',
+        name: 'Left Forward',
+        line: 'fwd',
+        corridor: { uMin: -0.14, uMax: 0.92, vMin: -0.78, vMax: 0.14 },
+        attack:  { u: 0.62, v: -0.32 },
+        defense: { u: 0.14, v: -0.24 },
+        ballShift: { ku: 0.32, kv: 0.24 }
+      },
+      {
+        code: 'RF',
+        name: 'Right Forward',
+        line: 'fwd',
+        corridor: { uMin: -0.14, uMax: 0.92, vMin: -0.14, vMax: 0.78 },
+        attack:  { u: 0.62, v: 0.32 },
+        defense: { u: 0.14, v: 0.24 },
+        ballShift: { ku: 0.32, kv: 0.24 }
+      }
+    ]
+  },
+  '3-5-2': {
+    id: '3-5-2',
+    label: '3-5-2',
+    description: 'Three center-backs (LCB/CB/RCB), two full-flank wing-backs (LWB/RWB), holding CDM + two central midfielders (LCM/RCM), and split strikers (LF/RF).',
+    roles: [
+      {
+        code: 'GK',
+        name: 'Goalkeeper',
+        line: 'gk',
+        corridor: { uMin: -0.99, uMax: -0.895, vMin: -0.26, vMax: 0.26 },
+        attack:  { u: -0.91, v: 0.00 },
+        defense: { u: -0.96, v: 0.00 },
+        ballShift: { ku: 0.04, kv: 0.22 }
+      },
+      {
+        code: 'LCB',
+        name: 'Left Center Back',
+        line: 'def',
+        corridor: { uMin: -0.86, uMax: 0.12, vMin: -0.78, vMax: -0.02 },
+        attack:  { u: -0.28, v: -0.44 },
+        defense: { u: -0.62, v: -0.38 },
+        ballShift: { ku: 0.32, kv: 0.24 }
+      },
+      {
+        code: 'CB',
+        name: 'Center Back',
+        line: 'def',
+        corridor: { uMin: -0.88, uMax: 0.02, vMin: -0.36, vMax: 0.36 },
+        attack:  { u: -0.36, v: 0.00 },
+        defense: { u: -0.68, v: 0.00 },
+        ballShift: { ku: 0.30, kv: 0.26 }
+      },
+      {
+        code: 'RCB',
+        name: 'Right Center Back',
+        line: 'def',
+        corridor: { uMin: -0.86, uMax: 0.12, vMin: 0.02, vMax: 0.78 },
+        attack:  { u: -0.28, v: 0.44 },
+        defense: { u: -0.62, v: 0.38 },
+        ballShift: { ku: 0.32, kv: 0.24 }
+      },
+      {
+        code: 'LWB',
+        name: 'Left Wing-Back',
+        line: 'mid',
+        corridor: { uMin: -0.76, uMax: 0.78, vMin: -0.96, vMax: -0.22 },
+        attack:  { u: 0.24, v: -0.86 },
+        defense: { u: -0.42, v: -0.74 },
+        ballShift: { ku: 0.38, kv: 0.22 }
+      },
+      {
+        code: 'LCM',
+        name: 'Left Central Midfielder',
+        line: 'mid',
+        corridor: { uMin: -0.58, uMax: 0.66, vMin: -0.70, vMax: 0.18 },
+        attack:  { u: 0.22, v: -0.32 },
+        defense: { u: -0.18, v: -0.28 },
+        ballShift: { ku: 0.36, kv: 0.26 }
+      },
+      {
+        code: 'CDM',
+        name: 'Central Defensive Midfielder',
+        line: 'mid',
+        corridor: { uMin: -0.66, uMax: 0.38, vMin: -0.42, vMax: 0.42 },
+        attack:  { u: -0.02, v: 0.00 },
+        defense: { u: -0.34, v: 0.00 },
+        ballShift: { ku: 0.34, kv: 0.28 }
+      },
+      {
+        code: 'RCM',
+        name: 'Right Central Midfielder',
+        line: 'mid',
+        corridor: { uMin: -0.58, uMax: 0.66, vMin: -0.18, vMax: 0.70 },
+        attack:  { u: 0.22, v: 0.32 },
+        defense: { u: -0.18, v: 0.28 },
+        ballShift: { ku: 0.36, kv: 0.26 }
+      },
+      {
+        code: 'RWB',
+        name: 'Right Wing-Back',
+        line: 'mid',
+        corridor: { uMin: -0.76, uMax: 0.78, vMin: 0.22, vMax: 0.96 },
+        attack:  { u: 0.24, v: 0.86 },
+        defense: { u: -0.42, v: 0.74 },
+        ballShift: { ku: 0.38, kv: 0.22 }
+      },
+      {
+        code: 'LF',
+        name: 'Left Forward',
+        line: 'fwd',
+        corridor: { uMin: -0.12, uMax: 0.92, vMin: -0.76, vMax: 0.14 },
+        attack:  { u: 0.64, v: -0.30 },
+        defense: { u: 0.14, v: -0.24 },
+        ballShift: { ku: 0.32, kv: 0.24 }
+      },
+      {
+        code: 'RF',
+        name: 'Right Forward',
+        line: 'fwd',
+        corridor: { uMin: -0.12, uMax: 0.92, vMin: -0.14, vMax: 0.76 },
+        attack:  { u: 0.64, v: 0.30 },
+        defense: { u: 0.14, v: 0.24 },
+        ballShift: { ku: 0.32, kv: 0.24 }
+      }
+    ]
+  }
+};
+
+export const DEFAULT_FORMATION_ID = '4-4-2';
+
+export function getFormation(formationId = DEFAULT_FORMATION_ID) {
+  return FORMATIONS[formationId] || FORMATIONS[DEFAULT_FORMATION_ID];
+}
+
+export function listFormations() {
+  return Object.values(FORMATIONS);
+}
+
+/**
+ * Converts a world pitch position (x, z) to team-normalized coordinates (u, v) in [-1, 1]^2.
+ */
+export function worldToTeamNormalized(worldPos, side, fieldLength, fieldWidth) {
+  const halfL = Math.max(1, fieldLength * 0.5);
+  const halfW = Math.max(1, fieldWidth * 0.5);
+  return {
+    u: clampFormationCoord((side * worldPos.x) / halfL, -1, 1),
+    v: clampFormationCoord((side * worldPos.z) / halfW, -1, 1)
+  };
+}
+
+/**
+ * Converts team-normalized coordinates (u, v) in [-1, 1]^2 back to world pitch coordinates (x, z).
+ */
+export function teamNormalizedToWorld(normPos, side, fieldLength, fieldWidth) {
+  const halfL = fieldLength * 0.5;
+  const halfW = fieldWidth * 0.5;
+  return {
+    x: side * normPos.u * halfL,
+    z: side * normPos.v * halfW
+  };
+}
+
+/**
+ * Evaluates a role's normalized tactical target (u, v) from team possession and team-normalized ball (bu, bv),
+ * applying the universal out-of-possession compactness / far-pull rule and in-possession width / flank rules.
+ */
+export function evaluateRoleNormalizedTarget(role, hasTeamPossession, ballTeamNorm) {
+  const fCfg = Config.formations || {};
+  const anchor = hasTeamPossession ? role.attack : role.defense;
+  const ku = role.ballShift?.ku ?? 0.32;
+  const kv = role.ballShift?.kv ?? 0.24;
+  const c = role.corridor;
+
+  let u = anchor.u + ku * ballTeamNorm.u;
+  let v = anchor.v + kv * ballTeamNorm.v;
+
+  // Apply formation-wide elastic deformation rules to outfield players only (GK stays goal-anchored)
+  if (role.line !== 'gk') {
+    const bu = ballTeamNorm.u;
+    const bv = ballTeamNorm.v;
+
+    if (!hasTeamPossession) {
+      // Rule 1 (Out of possession): narrower block + far players compress more strongly toward the ball
+      const widthScale = fCfg.defenseWidthScale ?? 0.72;
+      const blockCenterV = bv * kv;
+      v = blockCenterV + (v - blockCenterV) * widthScale;
+
+      const du = bu - u;
+      const dv = bv - v;
+      const dist = Math.hypot(du, dv);
+      const farPull = fCfg.defenseFarPull ?? 0.34;
+      const distNorm = Math.min(1, dist / 1.45);
+      const pullAlpha = farPull * Math.pow(distNorm, 1.35);
+
+      u += du * pullAlpha * 0.80;
+      v += dv * pullAlpha;
+    } else {
+      // Rule 2 (In possession): wider base shape + flank-channel (outer 33%) far-side stretch & near-ball support
+      const attackWidthScale = fCfg.attackWidthScale ?? 1.08;
+      v *= attackWidthScale;
+
+      const flankThresh = fCfg.flankBandThreshold ?? (1 / 3);
+      const absBv = Math.abs(bv);
+      if (absBv > flankThresh) {
+        const flankWeight = smoothstep(Math.min(1, (absBv - flankThresh) / Math.max(0.05, 0.90 - flankThresh)));
+        const ballSide = Math.sign(bv); // -1 left flank, +1 right flank
+
+        // 2a. Opposite-flank players stretch wider toward the far touchline to open switching space
+        const isOppositeSide = anchor.v * ballSide < -0.05;
+        if (isOppositeSide) {
+          const farStretch = fCfg.attackFlankFarStretch ?? 0.26;
+          const oppDir = -ballSide;
+          const oppExtent = Math.min(1, Math.abs(anchor.v) / 0.75);
+          // Cancel generic ball-side drift and push genuinely outward toward the opposite flank
+          v -= kv * bv * flankWeight;
+          v += oppDir * flankWeight * farStretch * (0.55 + 0.45 * oppExtent);
+        }
+
+        // 2b. Players close to the ball move closer to build short passing triangles (keeping minimum spacing)
+        const du = bu - u;
+        const dv = bv - v;
+        const dist = Math.hypot(du, dv);
+        const nearRadius = fCfg.attackNearRadius ?? 0.78;
+        const minSpacing = fCfg.attackMinBallSpacing ?? 0.14;
+        if (dist > minSpacing && dist < nearRadius) {
+          const nearSupport = fCfg.attackFlankNearSupport ?? 0.30;
+          const proximity = 1 - (dist - minSpacing) / Math.max(0.05, nearRadius - minSpacing);
+          const supportAlpha = flankWeight * nearSupport * smoothstep(proximity);
+          const maxStep = Math.max(0, dist - minSpacing);
+          const stepDist = Math.min(maxStep, dist * supportAlpha);
+          u += (du / dist) * stepDist;
+          v += (dv / dist) * stepDist;
+        }
+      }
+    }
+  }
+
+  return {
+    u: clampFormationCoord(u, c.uMin, c.uMax),
+    v: clampFormationCoord(v, c.vMin, c.vMax)
+  };
+}
+
+/**
+ * Evaluates a role's world-space tactical target (x, z) from the 4 formation-law factors:
+ *   1. teamSide (+1 attacks +X, -1 attacks -X)
+ *   2. hasTeamPossession (boolean)
+ *   3. role (role definition from FORMATIONS)
+ *   4. ballWorldPos ({ x, z })
+ */
+export function evaluateRoleWorldTarget({
+  role,
+  teamSide,
+  hasTeamPossession,
+  ballWorldPos,
+  fieldLength,
+  fieldWidth
+}) {
+  const ballTeamNorm = worldToTeamNormalized(ballWorldPos, teamSide, fieldLength, fieldWidth);
+  const targetNorm = evaluateRoleNormalizedTarget(role, hasTeamPossession, ballTeamNorm);
+  return teamNormalizedToWorld(targetNorm, teamSide, fieldLength, fieldWidth);
+}

@@ -8,7 +8,9 @@ import { SOUND_EVENTS } from '../sound.js';
 import {
   createControlSection,
   styleToggleButton,
-  buildSportCharacteristicsSection
+  buildSportCharacteristicsSection,
+  buildRandomMannequinProfile,
+  buildRandomizeUniformSection
 } from '../ui-helpers.js';
 
 const INPUT_MODE_OPTIONS = [
@@ -57,6 +59,7 @@ export class PlayTab {
 
     this.rootEl = null;
     this.isActive = false;
+    this.isRandomized = false;
     this.inputModeButtons = {};
     this.keyboardDiagramEl = null;
     this.gamepadDiagramEl = null;
@@ -128,7 +131,11 @@ export class PlayTab {
       this.#createEntities();
     }
 
-    this.playMannequin.syncAestheticsFrom(this.primaryMannequin);
+    this.playMannequin.syncAestheticsFrom(this.primaryMannequin, {
+      physical: !this.isRandomized,
+      sport: true,
+      kit: !this.isRandomized
+    });
     this.playMannequin.setVisible(true);
     this.playBall.setEnabled(true);
     this.isActive = true;
@@ -172,7 +179,9 @@ export class PlayTab {
 
   onReset() {
     if (!this.playMannequin || !this.playBall || !this.playerController) return;
-    this.playMannequin.syncAestheticsFrom(this.primaryMannequin);
+    if (!this.isRandomized) {
+      this.playMannequin.syncAestheticsFrom(this.primaryMannequin, { physical: true, sport: false, kit: true });
+    }
     this.playMannequin.clearCollisionMotion();
     this.playMannequin.rootPosition.set(-2.2, 0, 0);
     this.playMannequin.heading = Math.PI * 0.5;
@@ -488,11 +497,27 @@ export class PlayTab {
     }));
     container.appendChild(barsSec);
 
-    // 3. Sport Characteristics (Preferred Foot, Strength, Technique, Speed, Stamina)
+    // 3. Sport Characteristics (Preferred Foot, Strength, Technique, Speed, Stamina, Agility)
     this.sportControl = buildSportCharacteristicsSection(this.playMannequin);
     container.appendChild(this.sportControl.section);
 
-    // 4. Quick Ball Action + Live Status Readout
+    // 4. Physical + Kit Randomize / Uniform (preserves Sport Characteristics)
+    const { section: physKitSec } = buildRandomizeUniformSection('Physical + Kit', {
+      onRandomize: () => {
+        this.isRandomized = true;
+        const profile = buildRandomMannequinProfile({ physical: true, sport: false, kit: true });
+        this.playMannequin?.syncAestheticsFrom(profile, { physical: true, sport: false, kit: true });
+        this.playBall?.update(0);
+      },
+      onUniform: () => {
+        this.isRandomized = false;
+        this.playMannequin?.syncAestheticsFrom(this.primaryMannequin, { physical: true, sport: false, kit: true });
+        this.playBall?.update(0);
+      }
+    });
+    container.appendChild(physKitSec);
+
+    // 5. Quick Ball Action + Live Status Readout
     const statusSec = createControlSection('Live State');
     const dropBtn = document.createElement('button');
     dropBtn.type = 'button';

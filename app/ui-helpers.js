@@ -366,3 +366,103 @@ export function updatePoseButtonStyles(poseButtons, mannequin, stateSummary) {
     }
   }
 }
+
+function pickRandomItem(items) {
+  return items[Math.floor(Math.random() * items.length)];
+}
+
+function randomSportInt(min, max) {
+  return min + Math.floor(Math.random() * (max - min + 1));
+}
+
+/**
+ * Generates a randomized profile across the requested mannequin domains:
+ * physical (dimensions + head features + skin/hair colors), sport (foot + 5-star ratings),
+ * and kit (shirt/shorts/socks models & colors).
+ */
+export function buildRandomMannequinProfile({ physical = true, sport = true, kit = true } = {}) {
+  const profile = {};
+
+  if (physical) {
+    const physique = {};
+    for (const [paramKey, sizes] of Object.entries(Config.physiquePresets)) {
+      physique[paramKey] = pickRandomItem(Object.keys(sizes));
+    }
+    const headFeatures = {};
+    for (const [featureKey, values] of Object.entries(Config.headFeaturePresets)) {
+      headFeatures[featureKey] = pickRandomItem(values);
+    }
+    profile.physique = physique;
+    profile.headFeatures = headFeatures;
+    profile.appearance = {
+      skinColor: pickRandomItem(Config.skinPalette).hex,
+      hairColor: pickRandomItem(Config.hairPalette).hex
+    };
+  }
+
+  if (kit) {
+    const paletteHexes = Config.kitPalette.map((swatch) => swatch.hex);
+    const shirtPrimary = pickRandomItem(paletteHexes);
+    const altPalette = paletteHexes.filter((hex) => hex !== shirtPrimary);
+    const shirtSecondary = pickRandomItem(altPalette.length > 0 ? altPalette : paletteHexes);
+    const shirtTertiary = pickRandomItem(altPalette.length > 0 ? altPalette : paletteHexes);
+
+    profile.kit = {
+      shirt: {
+        model: pickRandomItem(Object.keys(Config.shirtModels)),
+        colors: [shirtPrimary, shirtSecondary, shirtTertiary]
+      },
+      shorts: {
+        model: pickRandomItem(Object.keys(Config.shortsModels)),
+        color: pickRandomItem(paletteHexes)
+      },
+      socks: {
+        model: pickRandomItem(Object.keys(Config.socksModels)),
+        color: pickRandomItem(paletteHexes)
+      }
+    };
+  }
+
+  if (sport) {
+    profile.preferredFoot = Math.random() < 0.5 ? 'left' : 'right';
+    profile.strength  = randomSportInt(Config.sport.minStrength ?? 1,  Config.sport.maxStrength ?? 5);
+    profile.technique = randomSportInt(Config.sport.minTechnique ?? 1, Config.sport.maxTechnique ?? 5);
+    profile.speed     = randomSportInt(Config.sport.minSpeed ?? 1,     Config.sport.maxSpeed ?? 5);
+    profile.stamina   = randomSportInt(Config.sport.minStamina ?? 1,   Config.sport.maxStamina ?? 5);
+    profile.agility   = randomSportInt(Config.sport.minAgility ?? 1,   Config.sport.maxAgility ?? 5);
+  }
+
+  return profile;
+}
+
+/**
+ * Builds a consistent compact sidebar section with a descriptive scope label
+ * (e.g. "Physical + Sport + Kit", "Physical + Kit", "Physical + Sport")
+ * and paired Randomize / Uniform buttons.
+ */
+export function buildRandomizeUniformSection(scopeLabel, { onRandomize, onUniform } = {}) {
+  const section = createControlSection(scopeLabel);
+  const btnRow = document.createElement('div');
+  btnRow.className = 'flex gap-1.5';
+
+  const randomizeBtn = document.createElement('button');
+  randomizeBtn.type = 'button';
+  randomizeBtn.textContent = 'Randomize';
+  randomizeBtn.title = `Randomize ${scopeLabel}`;
+  randomizeBtn.className =
+    'flex-1 px-2.5 py-1.5 text-xs font-medium rounded-md bg-slate-800 hover:bg-slate-700 text-white transition cursor-pointer';
+  randomizeBtn.addEventListener('click', () => onRandomize?.());
+
+  const uniformBtn = document.createElement('button');
+  uniformBtn.type = 'button';
+  uniformBtn.textContent = 'Uniform';
+  uniformBtn.title = `Restore ${scopeLabel} from Aesthetics`;
+  uniformBtn.className =
+    'flex-1 px-2.5 py-1.5 text-xs font-medium rounded-md bg-slate-200/80 hover:bg-slate-300/80 text-slate-700 transition cursor-pointer';
+  uniformBtn.addEventListener('click', () => onUniform?.());
+
+  btnRow.appendChild(randomizeBtn);
+  btnRow.appendChild(uniformBtn);
+  section.appendChild(btnRow);
+  return { section, randomizeBtn, uniformBtn };
+}

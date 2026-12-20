@@ -36,13 +36,14 @@ export class SceneRenderer {
     this.controls.maxPolarAngle = Math.PI * 0.49;
 
     this.fieldLength = Config.field.length;
+    this.fieldWidth = Config.field.width;
     this.fieldGroup = null;
     this.measurementGrid = null;
     this.measurementGridVisible = true;
     this.dirLight = null;
 
     this.#setupLights();
-    this.#setupField(this.fieldLength);
+    this.#setupField(this.fieldLength, this.fieldWidth);
     this.resetCameraView();
     window.addEventListener('resize', () => this.#onResize());
     if (typeof ResizeObserver !== 'undefined') {
@@ -83,26 +84,52 @@ export class SceneRenderer {
   }
 
   setFieldLength(length) {
+    this.setFieldDimensions(length || Config.field.length, Config.field.width);
+  }
+
+  setFieldDimensions(length = Config.field.length, width = Config.field.width) {
     const targetLength = length || Config.field.length;
-    if (Math.abs(targetLength - this.fieldLength) < 0.001) return;
+    const targetWidth = width || Config.field.width;
+    if (
+      Math.abs(targetLength - this.fieldLength) < 0.001 &&
+      Math.abs(targetWidth - this.fieldWidth) < 0.001
+    ) {
+      return;
+    }
+
     this.fieldLength = targetLength;
+    this.fieldWidth = targetWidth;
     this.#disposeFieldGroup();
-    this.#setupField(this.fieldLength);
+    this.#setupField(this.fieldLength, this.fieldWidth);
+
+    const maxSpan = Math.max(this.fieldLength, this.fieldWidth);
+    this.camera.far = Math.max(120, maxSpan * 3.4);
+    this.camera.updateProjectionMatrix();
+    if (this.scene.fog) {
+      this.scene.fog.near = Math.max(32, maxSpan * 1.25);
+      this.scene.fog.far = Math.max(68, maxSpan * 2.75);
+    }
+    this.controls.maxDistance = Math.max(46.0, maxSpan * 1.65);
+
     if (this.dirLight) {
-      const shadowHalf = Math.max(13, this.fieldLength * 0.58);
+      const shadowHalf = Math.max(13, maxSpan * 0.58);
+      const lightScale = Math.max(1.0, maxSpan / 28.0);
+      this.dirLight.position.set(8 * lightScale, 16 * lightScale, 11 * lightScale);
+      this.dirLight.shadow.camera.far = Math.max(45, maxSpan * 2.2);
       this.dirLight.shadow.camera.left = -shadowHalf;
       this.dirLight.shadow.camera.right = shadowHalf;
       this.dirLight.shadow.camera.top = shadowHalf;
       this.dirLight.shadow.camera.bottom = -shadowHalf;
       this.dirLight.shadow.camera.updateProjectionMatrix();
     }
-    if (this.cameraMode === 'field') {
+    if (this.cameraMode === 'field' || this.cameraMode === 'broadcast') {
       this.resetCameraView();
     }
   }
 
-  #setupField(length = Config.field.length) {
-    const { width, thickness } = Config.field;
+  #setupField(length = Config.field.length, width = Config.field.width) {
+    const { thickness } = Config.field;
+    const isFullPitch = length >= 60 && width >= 40;
     this.fieldGroup = new THREE.Group();
 
     const slabGeometry = new THREE.BoxGeometry(length, thickness, width);
@@ -124,41 +151,92 @@ export class SceneRenderer {
     this.fieldGroup.add(borderLines);
 
     const lineMaterial = new THREE.MeshBasicMaterial({ color: Config.colors.fieldLine });
-    const lineWidth = 0.05;
+    const lineWidth = isFullPitch ? 0.14 : 0.05;
+    const yLine = 0.004;
 
-    const halfwayMesh = new THREE.Mesh(new THREE.PlaneGeometry(lineWidth, width), lineMaterial);
-    halfwayMesh.rotation.x = -Math.PI * 0.5;
-    halfwayMesh.position.y = 0.0022;
-    this.fieldGroup.add(halfwayMesh);
+    const addRectLine = (cx, cz, w, h) => {
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), lineMaterial);
+      mesh.rotation.x = -Math.PI * 0.5;
+      mesh.position.set(cx, yLine, cz);
+      this.fieldGroup.add(mesh);
+    };
 
-    const circleMesh = new THREE.Mesh(new THREE.RingGeometry(0.95, 1.0, 48), lineMaterial);
+    // Halfway line & center circle
+    addRectLine(0, 0, lineWidth, width);
+    const centerRadius = isFullPitch ? 9.15 : 1.0;
+    const circleMesh = new THREE.Mesh(
+      new THREE.RingGeometry(centerRadius - lineWidth, centerRadius, 64),
+      lineMaterial
+    );
     circleMesh.rotation.x = -Math.PI * 0.5;
-    circleMesh.position.y = 0.0022;
+    circleMesh.position.y = yLine;
     this.fieldGroup.add(circleMesh);
 
-    this.#setupMeasurementGrid(length, width);
+    if (isFullPitch) {
+      const halfL = length * 0.5;
+      const halfW = width * 0.5;
+      // Touchlines & goal lines
+      addRectLine(0, -halfW + lineWidth * 0.5, length, lineWidth);
+      addRectLine(0,  halfW - lineWidth * 0.5, length, lineWidth);
+      addRectLine(-halfL + lineWidth * 0.5, 0, lineWidth, width);
+      addRectLine( halfL - lineWidth * 0.5, 0, lineWidth, width);
+
+      // Center spot
+      const spotMesh = new THREE.Mesh(new THREE.CircleGeometry(0.32, 20), lineMaterial);
+      spotMesh.rotation.x = -Math.PI * 0.5;
+      spotMesh.position.y = yLine;
+      this.fieldGroup.add(spotMesh);
+
+      // Penalty areas (16.5m x 40.32m), 6-yard goal areas (5.5m x 18.32m), and penalty spots (11m)
+      const penDepth = 16.5;
+      const penHalfW = 20.16;
+      const boxDepth = 5.5;
+      const boxHalfW = 9.16;
+
+      for (const side of [-1, 1]) {
+        const goalX = side * halfL;
+        const penInnerX = goalX - side * penDepth;
+        const penMidX = goalX - side * (penDepth * 0.5);
+        addRectLine(penInnerX, 0, lineWidth, penHalfW * 2);
+        addRectLine(penMidX, -penHalfW, penDepth, lineWidth);
+        addRectLine(penMidX,  penHalfW, penDepth, lineWidth);
+
+        const boxInnerX = goalX - side * boxDepth;
+        const boxMidX = goalX - side * (boxDepth * 0.5);
+        addRectLine(boxInnerX, 0, lineWidth, boxHalfW * 2);
+        addRectLine(boxMidX, -boxHalfW, boxDepth, lineWidth);
+        addRectLine(boxMidX,  boxHalfW, boxDepth, lineWidth);
+
+        const penSpot = new THREE.Mesh(new THREE.CircleGeometry(0.28, 16), lineMaterial);
+        penSpot.rotation.x = -Math.PI * 0.5;
+        penSpot.position.set(goalX - side * 11.0, yLine, 0);
+        this.fieldGroup.add(penSpot);
+      }
+    }
+
+    this.#setupMeasurementGrid(length, width, isFullPitch);
     this.scene.add(this.fieldGroup);
   }
 
-  #setupMeasurementGrid(length, width) {
+  #setupMeasurementGrid(length, width, isFullPitch = false) {
     const halfX = length * 0.5;
     const halfZ = width * 0.5;
-    const subStep = 0.2;
-    const subPerMeter = 5;
+    const subStep = isFullPitch ? 1.0 : 0.2;
+    const subPerMajor = 5;
     const primaryVerts = [];
     const secondaryVerts = [];
 
     const maxIx = Math.round(halfX / subStep);
     for (let i = -maxIx; i <= maxIx; i++) {
       const x = i * subStep;
-      const target = i % subPerMeter === 0 ? primaryVerts : secondaryVerts;
+      const target = i % subPerMajor === 0 ? primaryVerts : secondaryVerts;
       target.push(x, 0, -halfZ, x, 0, halfZ);
     }
 
     const maxIz = Math.round(halfZ / subStep);
     for (let i = -maxIz; i <= maxIz; i++) {
       const z = i * subStep;
-      const target = i % subPerMeter === 0 ? primaryVerts : secondaryVerts;
+      const target = i % subPerMajor === 0 ? primaryVerts : secondaryVerts;
       target.push(-halfX, 0, z, halfX, 0, z);
     }
 
@@ -238,9 +316,9 @@ export class SceneRenderer {
 
   #computeBroadcastPose(targetPosition) {
     // Fixed midfield sideline gantry at 30 deg elevation taking the entire pitch height in frame,
-    // rotating smoothly left/right to follow the player along the pitch.
-    const distZ = 13.0;
-    const heightY = distZ * Math.tan((30 * Math.PI) / 180); // ~7.51 m
+    // rotating smoothly left/right to follow the target along the pitch.
+    const distZ = Math.max(13.0, this.fieldWidth * 1.12);
+    const heightY = distZ * Math.tan((30 * Math.PI) / 180);
     this._desiredCamPos.set(0, heightY, distZ);
 
     const tx = targetPosition ? targetPosition.x : 0;
@@ -260,8 +338,12 @@ export class SceneRenderer {
       this.controls.update();
       return;
     }
-    const scale = Math.max(1.0, this.fieldLength / Config.field.length);
-    const dist = 16.2 * (1 + (scale - 1) * 0.72);
+    const lenScale = Math.max(1.0, this.fieldLength / Config.field.length);
+    const widScale = Math.max(1.0, this.fieldWidth / Config.field.width);
+    const scale = Math.max(lenScale, widScale);
+    const dist = this.fieldLength >= 60
+      ? Math.max(this.fieldLength * 0.72, this.fieldWidth * 1.08)
+      : 16.2 * (1 + (scale - 1) * 0.72);
     this.camera.position.set(0, dist, dist);
     this.controls.target.set(0, 0.3, 0);
     this.controls.update();

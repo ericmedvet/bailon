@@ -10,6 +10,7 @@ import { PosesTab } from './tabs/poses-tab.js';
 import { PosesShowTab } from './tabs/poses-show-tab.js';
 import { CollisionsTab } from './tabs/collisions-tab.js';
 import { PlayTab } from './tabs/play-tab.js';
+import { TacticsTab } from './tabs/tactics-tab.js';
 import { ParamsTab } from './tabs/params-tab.js';
 
 /**
@@ -78,6 +79,7 @@ export class SimulationApp {
       new PosesShowTab(context),
       new CollisionsTab(context),
       new PlayTab(context),
+      new TacticsTab(context),
       new ParamsTab(context)
     ];
   }
