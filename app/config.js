@@ -667,6 +667,13 @@ export const Config = {
     'walking->groundFront':  FALL_WALK_TO_GROUND_FRONT_TRANSITION,
     'running->groundFront':  FALL_RUN_TO_GROUND_FRONT_TRANSITION,
 
+    'standingBall->groundBack':  FALL_TO_GROUND_BACK_TRANSITION,
+    'walkingBall->groundBack':   FALL_TO_GROUND_BACK_TRANSITION,
+    'runningBall->groundBack':   FALL_TO_GROUND_BACK_TRANSITION,
+    'standingBall->groundFront': FALL_TO_GROUND_FRONT_TRANSITION,
+    'walkingBall->groundFront':  FALL_WALK_TO_GROUND_FRONT_TRANSITION,
+    'runningBall->groundFront':  FALL_RUN_TO_GROUND_FRONT_TRANSITION,
+
     'standing->standingBall': TRAP_TO_STANDING_BALL_TRANSITION,
     'walking->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,
     'running->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,

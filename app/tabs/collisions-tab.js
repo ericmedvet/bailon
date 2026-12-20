@@ -28,6 +28,17 @@ const COLLISION_OFFSET_OPTIONS = [
   { key: 'offCenter', label: 'Off-Center' }
 ];
 
+const BALL_POSSESSION_OPTIONS = [
+  { key: false, label: 'No' },
+  { key: true,  label: 'Yes' }
+];
+
+const POSE_WITH_BALL_MAP = {
+  standing: 'standingBall',
+  walking:  'walkingBall',
+  running:  'runningBall'
+};
+
 const BALL_SPEED_OPTIONS = [
   { key: 'L', label: 'L', speed: 6.5 },
   { key: 'M', label: 'M', speed: 11.5 },
@@ -66,9 +77,11 @@ export class CollisionsTab {
       opponent: 'mannequin', // 'mannequin' | 'ball'
       poseA: 'running',
       poseB: 'running',
+      hasBallB: false,
       strengthA: Config.sport.defaultStrength,
       techniqueA: Config.sport.defaultTechnique,
       strengthB: Config.sport.defaultStrength,
+      techniqueB: Config.sport.defaultTechnique,
       incidenceDeg: 30,
       offsetMode: 'center',
       ballSpeed: 'M',
@@ -80,6 +93,7 @@ export class CollisionsTab {
     this.opponentButtons = {};
     this.poseAButtons = {};
     this.poseBButtons = {};
+    this.hasBallBButtons = {};
     this.angleButtons = {};
     this.offsetButtons = {};
     this.ballSpeedButtons = {};
@@ -88,6 +102,7 @@ export class CollisionsTab {
     this.strengthAControl = null;
     this.techniqueAControl = null;
     this.strengthBControl = null;
+    this.techniqueBControl = null;
     this.mannequinOpponentPanel = null;
     this.ballOpponentPanel = null;
     this.readoutEl = null;
@@ -146,7 +161,6 @@ export class CollisionsTab {
       this.testBall.setEnabled(true);
       this.#spawnBallCollisionScenario();
     } else {
-      this.testBall.setEnabled(false);
       this.mannequinB.setVisible(true);
       this.#spawnMannequinCollisionScenario();
     }
@@ -202,9 +216,17 @@ export class CollisionsTab {
       }
     }
 
+    for (const opt of BALL_POSSESSION_OPTIONS) {
+      const btn = this.hasBallBButtons[String(opt.key)];
+      if (btn) {
+        styleToggleButton(btn, opt.key === this.setup.hasBallB, 'px-2 py-0.5');
+      }
+    }
+
     this.strengthAControl?.sync();
     this.techniqueAControl?.sync();
     this.strengthBControl?.sync();
+    this.techniqueBControl?.sync();
   }
 
   getCameraTarget() {
@@ -241,6 +263,17 @@ export class CollisionsTab {
       this.lastEvent = events[events.length - 1];
       this.#updateReadout();
     }
+
+    if (this.setup.hasBallB) {
+      this.testBall.update(dt);
+      if (this.testBall.mode === 'free') {
+        this.collisionEngine.resolveBallMannequinCollisions(
+          this.testBall,
+          [this.mannequinA, this.mannequinB],
+          dt
+        );
+      }
+    }
   }
 
   #createTestEntities() {
@@ -258,6 +291,8 @@ export class CollisionsTab {
       autoTurnAtBounds: false
     });
     this.testBall = new Ball(this.sceneRenderer.scene, this.physicsWorld);
+    this.testBall.releaseToFreePhysics = true;
+    this.testBall.bounceAtFieldBounds = true;
     this.testBall.setEnabled(false);
   }
 
@@ -276,7 +311,7 @@ export class CollisionsTab {
       appearance: { ...this.primaryMannequin.appearance },
       preferredFoot: this.primaryMannequin.preferredFoot,
       strength: this.setup.strengthB,
-      technique: this.primaryMannequin.technique,
+      technique: this.setup.techniqueB,
       kit: {
         shirt: { model: 'solid', colors: [oppShirtHex, 0xf8fafc, 0xfacc15] },
         shorts: { model: this.primaryMannequin.kit.shorts.model, color: 0xf8fafc },
@@ -394,9 +429,14 @@ export class CollisionsTab {
     mA.setStrength(this.setup.strengthA);
     mA.setTechnique(this.setup.techniqueA);
     mB.setStrength(this.setup.strengthB);
+    mB.setTechnique(this.setup.techniqueB);
+
+    const actualPoseB = this.setup.hasBallB
+      ? (POSE_WITH_BALL_MAP[this.setup.poseB] || this.setup.poseB)
+      : this.setup.poseB;
 
     const vA = this.#getPoseSpeed(mA, this.setup.poseA);
-    const vB = this.#getPoseSpeed(mB, this.setup.poseB);
+    const vB = this.#getPoseSpeed(mB, actualPoseB);
     const rA = mA.getCollisionProxy().radius;
     const rB = mB.getCollisionProxy().radius;
     const contactDist = rA + rB;
@@ -462,9 +502,19 @@ export class CollisionsTab {
     }
 
     mA.poseController.reset(this.setup.poseA);
-    mB.poseController.reset(this.setup.poseB);
+    mB.poseController.reset(actualPoseB);
     mA.update(0);
     mB.update(0);
+
+    if (this.setup.hasBallB) {
+      this.testBall.releaseToFreePhysics = true;
+      this.testBall.bounceAtFieldBounds = true;
+      this.testBall.setOwner(mB);
+      this.testBall.setEnabled(true);
+      this.testBall.reset();
+    } else {
+      this.testBall.setEnabled(false);
+    }
   }
 
   #buildControls(container) {
@@ -528,8 +578,39 @@ export class CollisionsTab {
         this.onReset();
       }
     );
+    this.techniqueBControl = buildTechniqueStarsRow(
+      () => this.setup.techniqueB,
+      (val) => {
+        this.setup.techniqueB = val;
+        this.onReset();
+      }
+    );
+    const hasBallBRow = document.createElement('div');
+    hasBallBRow.className = 'flex items-center justify-between gap-2';
+    const hasBallBLabel = document.createElement('span');
+    hasBallBLabel.className = 'text-xs text-slate-600';
+    hasBallBLabel.textContent = 'Has Ball';
+    const hasBallBGroup = document.createElement('div');
+    hasBallBGroup.className = 'flex gap-1';
+    BALL_POSSESSION_OPTIONS.forEach((opt) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = opt.label;
+      btn.addEventListener('click', () => {
+        if (this.setup.hasBallB === opt.key) return;
+        this.setup.hasBallB = opt.key;
+        this.onReset();
+      });
+      hasBallBGroup.appendChild(btn);
+      this.hasBallBButtons[String(opt.key)] = btn;
+    });
+    hasBallBRow.appendChild(hasBallBLabel);
+    hasBallBRow.appendChild(hasBallBGroup);
+
     secB.appendChild(poseBRow);
+    secB.appendChild(hasBallBRow);
     secB.appendChild(this.strengthBControl.row);
+    secB.appendChild(this.techniqueBControl.row);
     this.mannequinOpponentPanel.appendChild(secB);
 
     const geoSec = createControlSection('Mannequin vs Mannequin');

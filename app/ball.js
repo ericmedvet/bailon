@@ -422,6 +422,64 @@ export class Ball {
     this.lastLaunchedTransition = tr;
   }
 
+  /**
+   * Detaches the ball loosely when a ball-carrying mannequin falls (Sb/Wb/Rb -> GB/GF).
+   * In gameplay mode switches to real free physics; in preview tabs plays a short loose roll.
+   */
+  #launchDroppedBallOnFall(tr, dropLocalPos) {
+    const owner = this.owner;
+    const headingQuat = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(0, 1, 0),
+      owner.heading
+    );
+    const startWorldPos = dropLocalPos.clone().applyQuaternion(headingQuat).add(owner.rootPosition);
+    startWorldPos.y = Math.max(this.radius, startWorldPos.y);
+
+    const isFrontFall = tr.customCurve === 'fallToGroundFront';
+    const prefSign = owner.preferredFoot === 'left' ? 1 : -1;
+    const preSpeed = owner.lastTranslationalSpeed || Config.poses[tr.fromPose]?.translationalSpeed || 0;
+
+    // Forward & gentle outward scatter so the loose ball rolls clear of the falling body and outstretched arms
+    const fwdSpeed = isFrontFall
+      ? Math.max(4.4, preSpeed * 1.45)
+      : Math.max(1.6, preSpeed * 0.72);
+    const latSpeed = prefSign * (isFrontFall ? 1.75 : 0.45);
+    const upSpeed = isFrontFall ? 0.95 : 0.45;
+
+    const fwdX = Math.sin(owner.heading);
+    const fwdZ = Math.cos(owner.heading);
+    const leftX = Math.cos(owner.heading);
+    const leftZ = -Math.sin(owner.heading);
+
+    const vx = fwdX * fwdSpeed + leftX * latSpeed;
+    const vz = fwdZ * fwdSpeed + leftZ * latSpeed;
+
+    if (this.releaseToFreePhysics) {
+      this.lastLaunchedTransition = tr;
+      this.launchFree(startWorldPos, { x: vx, y: upSpeed, z: vz }, {
+        bounceAtBounds: this.bounceAtFieldBounds,
+        fieldLength: this.fieldLength,
+        fieldWidth: this.fieldWidth
+      });
+      this.lastKickerId = owner.spawnConfig?.id || null;
+      this.kickIgnoreTimer = 0.45;
+      return;
+    }
+
+    const horizSpeed = Math.hypot(vx, vz) || 1;
+    const duration = isFrontFall ? 0.76 : 0.72;
+    this.releasedFlight = {
+      startWorldPos,
+      forwardDir: new THREE.Vector3(vx / horizSpeed, 0, vz / horizSpeed),
+      distance: horizSpeed * duration * 0.85,
+      peakY: isFrontFall ? 0.10 : 0.05,
+      arcSpan: 1.0,
+      duration,
+      elapsed: 0
+    };
+    this.lastLaunchedTransition = tr;
+  }
+
   #evaluateReleasedFlightWorldPos(dt) {
     if (!this.releasedFlight) return null;
     const flight = this.releasedFlight;
@@ -508,6 +566,19 @@ export class Ball {
       }
       if (this.lastLaunchedTransition !== tr) {
         this.#launchReleasedFlight(tr, strikeLocal);
+      }
+      return null;
+    }
+
+    if (
+      (tr.customCurve === 'fallToGroundBack' || tr.customCurve === 'fallToGroundFront') &&
+      Config.poses[tr.fromPose]?.hasBall
+    ) {
+      if (this.lastLaunchedTransition !== tr) {
+        const dropLocal = this.#evaluatePoseBallLocalPos(tr.fromPose, tr.fromPhase);
+        if (dropLocal) {
+          this.#launchDroppedBallOnFall(tr, dropLocal);
+        }
       }
       return null;
     }

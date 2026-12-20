@@ -58,6 +58,16 @@ function requestPoseIfIdle(mannequin, targetPose) {
   return false;
 }
 
+function hasBallPossession(mannequin) {
+  const ctrl = mannequin.poseController;
+  const poseName = ctrl.transition ? ctrl.transition.toPose : ctrl.currentPose;
+  return Boolean(Config.poses[poseName]?.hasBall);
+}
+
+function getStopPoseFor(mannequin) {
+  return hasBallPossession(mannequin) ? 'standingBall' : 'standing';
+}
+
 /**
  * Smooth proxy-volume collision resolver for mannequins (and later free ball impacts).
  * Keeps pose kinematics intact while applying root-level knockback, heading deflection,
@@ -196,8 +206,10 @@ export class CollisionEngine {
     let regime = 'Contact';
     let outcomeA = gaitA;
     let outcomeB = gaitB;
+    const hadBallA = hasBallPossession(a);
+    const hadBallB = hasBallPossession(b);
 
-    // 1. Both Walking (W vs W): stop to S with clean separation recoil and slight rotation
+    // 1. Both Walking (W vs W): stop to S (or Sb if carrying ball) with clean separation recoil
     if (gaitA === 'W' && gaitB === 'W') {
       regime = 'W vs W -> Both Stop';
       const kb = Math.max(1.8, vRelN) * (cfg.walkStopKnockbackScale ?? 0.95);
@@ -209,8 +221,10 @@ export class CollisionEngine {
 
       a.applyCollisionImpulse(-nx * kb * factorA, -nz * kb * factorA, yawA);
       b.applyCollisionImpulse(nx * kb * factorB, nz * kb * factorB, yawB);
-      if (requestPoseIfIdle(a, 'standing')) outcomeA = '->S';
-      if (requestPoseIfIdle(b, 'standing')) outcomeB = '->S';
+      const stopA = getStopPoseFor(a);
+      const stopB = getStopPoseFor(b);
+      if (requestPoseIfIdle(a, stopA)) outcomeA = hadBallA ? '->Sb (keeps)' : '->S';
+      if (requestPoseIfIdle(b, stopB)) outcomeB = hadBallB ? '->Sb (keeps)' : '->S';
     }
     // 2. Both Running (R vs R)
     else if (gaitA === 'R' && gaitB === 'R') {
@@ -221,15 +235,15 @@ export class CollisionEngine {
         const dHeadingB = computeBilliardHeadingDelta(b.heading, -nx, -nz, shareB, maxDeflectRad);
         a.applyCollisionImpulse(-nx * kb * factorA, -nz * kb * factorA, dHeadingA);
         b.applyCollisionImpulse(nx * kb * factorB, nz * kb * factorB, dHeadingB);
-        outcomeA = `Deflect ${Math.round((dHeadingA * 180) / Math.PI)}°`;
-        outcomeB = `Deflect ${Math.round((dHeadingB * 180) / Math.PI)}°`;
+        outcomeA = `Deflect ${Math.round((dHeadingA * 180) / Math.PI)}°${hadBallA ? ' (keeps)' : ''}`;
+        outcomeB = `Deflect ${Math.round((dHeadingB * 180) / Math.PI)}°${hadBallB ? ' (keeps)' : ''}`;
       } else if (incidenceDeg >= (cfg.headOnAngleMinDeg ?? 135)) {
         regime = 'R vs R Head-On -> Both GB';
         const kb = vRelN * 0.44;
         a.applyCollisionImpulse(-nx * kb * factorA, -nz * kb * factorA, 0);
         b.applyCollisionImpulse(nx * kb * factorB, nz * kb * factorB, 0);
-        if (requestPoseIfIdle(a, 'groundBack')) outcomeA = '->GB';
-        if (requestPoseIfIdle(b, 'groundBack')) outcomeB = '->GB';
+        if (requestPoseIfIdle(a, 'groundBack')) outcomeA = hadBallA ? '->GB (lost ball)' : '->GB';
+        if (requestPoseIfIdle(b, 'groundBack')) outcomeB = hadBallB ? '->GB (lost ball)' : '->GB';
       } else {
         // Intermediate oblique angle (45 deg < incidence < 135 deg)
         const strengthGap = a.strength - b.strength;
@@ -238,6 +252,8 @@ export class CollisionEngine {
           regime = 'R vs R Oblique (Strength Overpower)';
           const weaker = strengthGap > 0 ? b : a;
           const stronger = strengthGap > 0 ? a : b;
+          const weakerHadBall = weaker === a ? hadBallA : hadBallB;
+          const strongerHadBall = stronger === a ? hadBallA : hadBallB;
           const nStrongToWeakX = strengthGap > 0 ? nx : -nx;
           const nStrongToWeakZ = strengthGap > 0 ? nz : -nz;
           const fWeakX = Math.sin(weaker.heading);
@@ -254,12 +270,13 @@ export class CollisionEngine {
           a.applyCollisionImpulse(-nx * kb * factorA, -nz * kb * factorA, stronger === a ? dStrong : 0);
           b.applyCollisionImpulse(nx * kb * factorB, nz * kb * factorB, stronger === b ? dStrong : 0);
           requestPoseIfIdle(weaker, fallPose);
-          const fallCode = fallPose === 'groundFront' ? '->GF' : '->GB';
+          const fallCode = `${fallPose === 'groundFront' ? '->GF' : '->GB'}${weakerHadBall ? ' (lost ball)' : ''}`;
+          const strongCode = `Deflect ${Math.round((dStrong * 180) / Math.PI)}°${strongerHadBall ? ' (keeps)' : ''}`;
           if (weaker === a) {
             outcomeA = fallCode;
-            outcomeB = `Deflect ${Math.round((dStrong * 180) / Math.PI)}°`;
+            outcomeB = strongCode;
           } else {
-            outcomeA = `Deflect ${Math.round((dStrong * 180) / Math.PI)}°`;
+            outcomeA = strongCode;
             outcomeB = fallCode;
           }
         } else {
@@ -268,8 +285,8 @@ export class CollisionEngine {
           const dHeadingB = computeBilliardHeadingDelta(b.heading, -nx, -nz, shareB, maxDeflectRad);
           a.applyCollisionImpulse(-nx * kb * factorA, -nz * kb * factorA, dHeadingA);
           b.applyCollisionImpulse(nx * kb * factorB, nz * kb * factorB, dHeadingB);
-          outcomeA = `Deflect ${Math.round((dHeadingA * 180) / Math.PI)}°`;
-          outcomeB = `Deflect ${Math.round((dHeadingB * 180) / Math.PI)}°`;
+          outcomeA = `Deflect ${Math.round((dHeadingA * 180) / Math.PI)}°${hadBallA ? ' (keeps)' : ''}`;
+          outcomeB = `Deflect ${Math.round((dHeadingB * 180) / Math.PI)}°${hadBallB ? ' (keeps)' : ''}`;
         }
       }
     }
@@ -278,6 +295,8 @@ export class CollisionEngine {
       const aIsFast = gaitA === 'R';
       const fast = aIsFast ? a : b;
       const slow = aIsFast ? b : a;
+      const fastHadBall = aIsFast ? hadBallA : hadBallB;
+      const slowHadBall = aIsFast ? hadBallB : hadBallA;
       const wFast = aIsFast ? wA : wB;
       const wSlow = aIsFast ? wB : wA;
       const factorFast = aIsFast ? factorA : factorB;
@@ -291,10 +310,11 @@ export class CollisionEngine {
       const impactScore = vRelN * (wFast / wSlow);
       const fallThreshold = cfg.asymmetricFallThreshold ?? 3.8;
 
-      // Strong recoil on fast runner counteracts R->S forward braking drift so it stops clear of the target
+      // Strong recoil on fast runner counteracts R->S/Rb->Sb forward braking drift so it stops clear
       const fastRecoil = vRelN * 0.88 * Math.max(0.45, factorFast);
       fast.applyCollisionImpulse(-nX * fastRecoil, -nZ * fastRecoil, 0);
-      requestPoseIfIdle(fast, 'standing');
+      requestPoseIfIdle(fast, getStopPoseFor(fast));
+      const fastOutcome = fastHadBall ? '->Sb (keeps)' : '->S';
 
       let slowOutcome;
       if (impactScore >= fallThreshold) {
@@ -302,24 +322,24 @@ export class CollisionEngine {
         regime = `R vs ${aIsFast ? gaitB : gaitA} -> Target Falls (${fallPose === 'groundFront' ? 'GF' : 'GB'})`;
         slow.applyCollisionImpulse(nX * vRelN * 0.65 * factorSlow, nZ * vRelN * 0.65 * factorSlow, 0);
         requestPoseIfIdle(slow, fallPose);
-        slowOutcome = fallPose === 'groundFront' ? '->GF' : '->GB';
+        slowOutcome = `${fallPose === 'groundFront' ? '->GF' : '->GB'}${slowHadBall ? ' (lost ball)' : ''}`;
       } else {
         regime = `R vs ${aIsFast ? gaitB : gaitA} -> Target Holds`;
         slow.applyCollisionImpulse(nX * vRelN * 0.92 * factorSlow, nZ * vRelN * 0.92 * factorSlow, 0);
         if (classifyMannequinGait(slow) === 'W') {
-          requestPoseIfIdle(slow, 'standing');
-          slowOutcome = '->S (holds)';
+          requestPoseIfIdle(slow, getStopPoseFor(slow));
+          slowOutcome = slowHadBall ? '->Sb (keeps)' : '->S (holds)';
         } else {
-          slowOutcome = 'S (holds)';
+          slowOutcome = slowHadBall ? 'Sb (keeps)' : 'S (holds)';
         }
       }
 
       if (aIsFast) {
-        outcomeA = '->S';
+        outcomeA = fastOutcome;
         outcomeB = slowOutcome;
       } else {
         outcomeA = slowOutcome;
-        outcomeB = '->S';
+        outcomeB = fastOutcome;
       }
     }
     // 4. Low-speed asymmetric: W vs S
@@ -328,8 +348,12 @@ export class CollisionEngine {
       const kb = Math.max(1.6, vRelN) * (cfg.walkStopKnockbackScale ?? 0.95);
       a.applyCollisionImpulse(-nx * kb * factorA, -nz * kb * factorA, 0);
       b.applyCollisionImpulse(nx * kb * factorB, nz * kb * factorB, 0);
-      if (gaitA === 'W' && requestPoseIfIdle(a, 'standing')) outcomeA = '->S';
-      if (gaitB === 'W' && requestPoseIfIdle(b, 'standing')) outcomeB = '->S';
+      if (gaitA === 'W' && requestPoseIfIdle(a, getStopPoseFor(a))) {
+        outcomeA = hadBallA ? '->Sb (keeps)' : '->S';
+      }
+      if (gaitB === 'W' && requestPoseIfIdle(b, getStopPoseFor(b))) {
+        outcomeB = hadBallB ? '->Sb (keeps)' : '->S';
+      }
     }
 
     return {

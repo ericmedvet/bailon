@@ -236,6 +236,18 @@ export class PoseGraphView {
       ctrl = { x: midX - 12, y: midY - 4 };
     } else if (fromKey === 'groundFront' && toKey === 'running') {
       ctrl = { x: midX + 8, y: midY + 4 };
+    } else if (fromKey === 'standingBall' && toKey === 'groundFront') {
+      ctrl = { x: 135, y: 20 };
+    } else if (fromKey === 'standingBall' && toKey === 'groundBack') {
+      ctrl = { x: 152, y: 112 };
+    } else if (fromKey === 'walkingBall' && toKey === 'groundFront') {
+      ctrl = { x: 148, y: 95 };
+    } else if (fromKey === 'walkingBall' && toKey === 'groundBack') {
+      ctrl = { x: 135, y: 192 };
+    } else if (fromKey === 'runningBall' && toKey === 'groundFront') {
+      ctrl = { x: 156, y: 132 };
+    } else if (fromKey === 'runningBall' && toKey === 'groundBack') {
+      ctrl = { x: 135, y: 266 };
     } else if (hasReverse) {
       ctrl = { x: midX + nx * -11, y: midY + ny * -11 };
     } else {
