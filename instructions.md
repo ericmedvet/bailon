@@ -20,7 +20,7 @@ The current directory is under Git version control and we work directly on the l
 
 ## 2. Modular Architecture ("Watertight Compartments")
 While remaining a single-page application, keep the code organized into independent blocks with clear interfaces:
-1. **`Config`**: all numerical parameters, poses, transitions, and physics settings in a single place.
+1. **`Config` & `ParamRegistry`**: `app/config.js` holds all base numerical parameters, poses, transitions, and physics settings; `app/params.js` authoritatively catalogs the high-impact runtime-configurable subset (with role comments, defaults, units, and numeric ranges or categorical domains) and binds live in-memory overrides into `Config` and active subsystems.
 2. **`PhysicsWorld`**: `cannon-es` world management, contact materials (ball-turf bounce/friction), and collisions.
 3. **`DynamicPoseController` & `Mannequin`**: **locked/frozen** unless animations are explicitly being modified; they only expose rigid-body positions/velocities and receive movement commands.
 4. **`Ball`**: ball entity (mesh + spherical `CANNON.Body` with rolling friction and bounce).
@@ -43,3 +43,14 @@ Whenever a pose or transition is created or modified, run these routine checks b
 2. **Finite-value check (`NaN`/`Inf`):** evaluate all poses and transition variants to ensure no joint or root parameter ever becomes `NaN` or non-finite.
 3. **Ground-clearance check:** verify across `S`, `M`, and `L` physiques that no mannequin segment violates the global ground penetration tolerance (`groundPenetrationTolerance = 0.02 m`).
 4. **Ball–mannequin interpenetration check:** verify across all ball poses and ball-involved transitions (and `S`, `M`, `L` physiques) that the ball never interpenetrates any mannequin rigid body by more than **`0.02 m` for longer than `0.10 s`** continuously.
+
+---
+
+## 5. Configurable Parameter Governance
+Whenever a future change introduces a new parameter that has a clearly significant impact on physics, locomotion, kicks, collisions, audio, HUD, or visuals:
+1. Explicitly ask the user **(i) whether the parameter should be runtime-configurable** (exposed in `app/params.js` and the `Parameters` UI tab), and **(ii) which category** it should be placed in (or whether a new category is warranted).
+2. When adding a configurable parameter to `app/params.js`, always declare together:
+   * a concise **role comment & description**,
+   * its **default** value (matching `app/config.js`),
+   * its **type** (`number` with `{ min, max, step, unit }` — always specifying the unit when dimensional — or `categorical` with a predetermined `options` domain), and
+   * a live `apply(value, runtime)` binding so changes take immediate online effect without persistence.

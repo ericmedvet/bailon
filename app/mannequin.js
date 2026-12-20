@@ -75,7 +75,16 @@ function createTruncatedPyramidShapes({
  * 13-rigid-body parametric mannequin driven by DynamicPoseController.
  */
 export class Mannequin {
+  static instances = new Set();
+
+  static refreshAllDimensions() {
+    for (const m of Mannequin.instances) {
+      m.refreshDimensions();
+    }
+  }
+
   constructor(scene, physicsWorld, spawnConfig, onPoseStateChange = null) {
+    Mannequin.instances.add(this);
     this.scene = scene;
     this.physicsWorld = physicsWorld;
     this.spawnConfig = spawnConfig;
@@ -318,15 +327,20 @@ export class Mannequin {
     };
   }
 
-  setPhysiqueParameter(paramKey, sizeValue) {
-    if (!Config.physiquePresets[paramKey] || !Config.physiquePresets[paramKey][sizeValue]) return;
-    this.physique[paramKey] = sizeValue;
+  refreshDimensions() {
     this.dimensions = computeBodyDimensions(this.physique);
     this.poseController.setBodyDimensions(this.dimensions);
 
     this.#disposeSegments();
     this.#buildSegments();
+    this.setVisible(this.visible);
     this.update(0);
+  }
+
+  setPhysiqueParameter(paramKey, sizeValue) {
+    if (!Config.physiquePresets[paramKey] || !Config.physiquePresets[paramKey][sizeValue]) return;
+    this.physique[paramKey] = sizeValue;
+    this.refreshDimensions();
   }
 
   setHeadFeature(featureKey, value) {

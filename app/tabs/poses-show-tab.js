@@ -1,6 +1,7 @@
 import { Config } from '../config.js';
 import { Mannequin } from '../mannequin.js';
 import { Ball } from '../ball.js';
+import { SOUND_EVENTS } from '../sound.js';
 import { createControlSection } from '../ui-helpers.js';
 
 const SHOW_FIELD_LENGTH = 26.0;
@@ -43,7 +44,7 @@ const FALL_STAND_HOLD = 1.0;
  * (9 ball-interaction lanes + 3 fall/stand-up lanes) inheriting Aesthetics settings.
  */
 export class PosesShowTab {
-  constructor({ mannequin, ball, sceneRenderer, physicsWorld }) {
+  constructor({ mannequin, ball, sceneRenderer, physicsWorld, soundEngine = null }) {
     this.id = 'poses-show';
     this.label = 'Poses Show';
     this.managesSimulation = true;
@@ -52,6 +53,7 @@ export class PosesShowTab {
     this.primaryBall = ball;
     this.sceneRenderer = sceneRenderer;
     this.physicsWorld = physicsWorld;
+    this.soundEngine = soundEngine;
 
     this.actors = [];
     this.rootEl = null;
@@ -146,6 +148,7 @@ export class PosesShowTab {
       actor.trapToggle = 0;
       actor.fallToggle = 0;
       actor.timer = 0;
+      actor.lastFallTr = null;
     }
   }
 
@@ -241,6 +244,24 @@ export class PosesShowTab {
         this.#updateMovingLane(actor, dt);
       }
       actor.mannequin.update(dt);
+      const activeTr = actor.mannequin.poseController.transition;
+      if (
+        this.soundEngine &&
+        activeTr &&
+        activeTr !== actor.lastFallTr &&
+        (activeTr.customCurve === 'fallToGroundBack' || activeTr.customCurve === 'fallToGroundFront')
+      ) {
+        actor.lastFallTr = activeTr;
+        const rp = actor.mannequin.rootPosition;
+        this.soundEngine.emit({
+          type: SOUND_EVENTS.VOICE_COLLISION,
+          kind: 'fall',
+          shoulderWidth: actor.mannequin.physique?.shoulderWidth || 'M',
+          fallPose: activeTr.toPose,
+          intensity: 0.5,
+          position: { x: rp.x, y: 1.0, z: rp.z }
+        });
+      }
       actor.ball?.update(dt);
     }
   }
@@ -265,6 +286,7 @@ export class PosesShowTab {
       if (spec.mode === 'ball') {
         ball = new Ball(this.sceneRenderer.scene, this.physicsWorld);
         ball.setOwner(mannequin);
+        ball.onSoundEvent = (evt) => this.soundEngine?.emit(evt);
       }
 
       return {
@@ -275,7 +297,8 @@ export class PosesShowTab {
         actionDoneOnLap: false,
         trapToggle: 0,
         fallToggle: 0,
-        timer: 0
+        timer: 0,
+        lastFallTr: null
       };
     });
   }

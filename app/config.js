@@ -226,10 +226,23 @@ export const Config = {
     groundPenetrationTolerance: 0.02
   },
   audio: {
+    distanceAttenuationMode: 'on', // 'on' | 'off' — toggle 3D camera-distance attenuation
     refDistance: 15.0,     // Medium camera distance (m) where distance gain equals 1.0
     distanceScale: 8.5,    // Smoothness scale (m) inside tanh((refDistance - dist) / distanceScale)
     minDistanceGain: 0.55, // Lower floor for distant field sounds
     maxDistanceGain: 1.45  // Upper ceiling for close-up field sounds
+  },
+  hud: {
+    staminaBarPosition: 'bottom', // 'bottom' | 'above' | 'below'
+    powerBarPosition: 'above'     // 'bottom' | 'above' | 'below'
+  },
+  visual: {
+    measurementGrid: 'on',  // 'on' | 'off'
+    shadowQuality: 'soft',  // 'off' | 'soft'
+    cameraFov: 42           // Vertical perspective camera FOV (deg)
+  },
+  mannequinGeometrics: {
+    variableHeadSize: 'off' // 'on' (scales with body proportions) | 'off' (fixed M reference head)
   },
   sport: {
     defaultStrength: 3,
@@ -307,10 +320,10 @@ export const Config = {
   ball: {
     radius: 0.11, // Standard size-5 soccer ball (~22 cm diameter)
     freePhysics: {
-      airDrag: 0.16,              // Light aerodynamic drag (1/s)
+      airDrag: 0.60,              // Aerodynamic drag slowing airborne free balls (1/s)
       groundRestitution: 0.62,    // Vertical bounce restitution on turf
       groundBounceFriction: 0.84, // Horizontal speed retained on each turf bounce
-      rollingFriction: 1.55,      // Grass rolling deceleration (m/s^2)
+      rollingFriction: 4.0,       // Grass rolling deceleration (m/s^2)
       stopSpeed: 0.08,            // Snap to rest below this horizontal speed (m/s)
       bounceStopVy: 0.38,         // Transition from micro-bounce to rolling below this vy (m/s)
       wallRestitution: 0.68       // Soft rebound off invisible pitch boundary walls in test mode
@@ -766,7 +779,12 @@ export function computeBodyDimensions(physique) {
   const hipHeight = H * R;
   const upperBodyHeight = H - hipHeight;
 
-  const headRadius = upperBodyHeight * pr.headRadiusRatio;
+  const refUpperBodyHeight =
+    Config.physiquePresets.totalHeight.M * (1 - Config.physiquePresets.hipRatio.M);
+  const headRadius =
+    Config.mannequinGeometrics?.variableHeadSize === 'off'
+      ? refUpperBodyHeight * pr.headRadiusRatio
+      : upperBodyHeight * pr.headRadiusRatio;
   const neckLength = upperBodyHeight * pr.neckLengthRatio;
   const torsoHeight = Math.max(0.24, upperBodyHeight - headRadius * 2 - neckLength);
 

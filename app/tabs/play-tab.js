@@ -18,8 +18,9 @@ const INPUT_MODE_OPTIONS = [
 ];
 
 const BAR_PLACEMENT_OPTIONS = [
-  { key: 'hud',      label: 'HUD' },
-  { key: 'floating', label: 'Floating' }
+  { key: 'bottom', label: 'Bottom' },
+  { key: 'above',  label: 'Above' },
+  { key: 'below',  label: 'Below' }
 ];
 
 /**
@@ -28,7 +29,7 @@ const BAR_PLACEMENT_OPTIONS = [
  * (in-control -> free), Stamina/Speed mechanics, and configurable HUD/Floating bars.
  */
 export class PlayTab {
-  constructor({ mannequin, ball, sceneRenderer, physicsWorld, soundEngine = null }) {
+  constructor({ mannequin, ball, sceneRenderer, physicsWorld, soundEngine = null, paramRegistry = null }) {
     this.id = 'play';
     this.label = 'Play';
     this.managesSimulation = true;
@@ -38,6 +39,7 @@ export class PlayTab {
     this.sceneRenderer = sceneRenderer;
     this.physicsWorld = physicsWorld;
     this.soundEngine = soundEngine;
+    this.paramRegistry = paramRegistry;
 
     this.keyboardProvider = new KeyboardInputProvider('wasd');
     this.gamepadProvider = new GamepadInputProvider(0, {
@@ -50,9 +52,7 @@ export class PlayTab {
     this.lastVocalizedFallTr = null;
 
     this.settings = {
-      inputMode: 'wasd', // 'wasd' | 'arrows' | 'gamepad1'
-      staminaPlacement: 'hud',
-      powerPlacement: 'floating'
+      inputMode: 'wasd' // 'wasd' | 'arrows' | 'gamepad1'
     };
 
     this.rootEl = null;
@@ -69,13 +69,23 @@ export class PlayTab {
     this.powerPlacementButtons = {};
     this.sportControl = null;
     this.statusReadoutEl = null;
+    this.unsubscribeParams = null;
 
-    // Viewport overlays (HUD & Floating bars)
+    // Viewport overlays (HUD bottom & player-anchored Above / Below bars)
     this.overlayRoot = null;
     this.hudBox = null;
-    this.floatingBox = null;
+    this.floatingAboveBox = null;
+    this.floatingBelowBox = null;
     this.staminaBar = null;
     this.powerBar = null;
+  }
+
+  #getStaminaPlacement() {
+    return Config.hud?.staminaBarPosition || 'bottom';
+  }
+
+  #getPowerPlacement() {
+    return Config.hud?.powerBarPosition || 'above';
   }
 
   mount(container) {
@@ -89,6 +99,13 @@ export class PlayTab {
     }
     if (!this.overlayRoot) {
       this.#buildViewportOverlays();
+    }
+    if (!this.unsubscribeParams && this.paramRegistry) {
+      this.unsubscribeParams = this.paramRegistry.subscribe((id) => {
+        if (id === '*' || id === 'hud.staminaBarPosition' || id === 'hud.powerBarPosition') {
+          this.syncAll();
+        }
+      });
     }
 
     container.innerHTML = '';
@@ -115,7 +132,6 @@ export class PlayTab {
     this.playMannequin.setVisible(true);
     this.playBall.setEnabled(true);
     this.isActive = true;
-    this.soundEngine?.setTabActive(true);
     this.#syncActiveInputProvider();
 
     const viewport = document.getElementById('viewport-container');
@@ -140,7 +156,6 @@ export class PlayTab {
     }
 
     this.isActive = false;
-    this.soundEngine?.setTabActive(false);
     this.keyboardProvider.setEnabled(false);
     this.gamepadProvider.setEnabled(false);
     this.playMannequin?.setVisible(false);
@@ -184,12 +199,14 @@ export class PlayTab {
     if (this.gamepadDiagramEl) {
       this.gamepadDiagramEl.classList.toggle('hidden', !isGamepad);
     }
+    const staminaPos = this.#getStaminaPlacement();
+    const powerPos = this.#getPowerPlacement();
     for (const opt of BAR_PLACEMENT_OPTIONS) {
       if (this.staminaPlacementButtons[opt.key]) {
-        styleToggleButton(this.staminaPlacementButtons[opt.key], opt.key === this.settings.staminaPlacement, 'px-2 py-0.5');
+        styleToggleButton(this.staminaPlacementButtons[opt.key], opt.key === staminaPos, 'px-1.5 py-0.5');
       }
       if (this.powerPlacementButtons[opt.key]) {
-        styleToggleButton(this.powerPlacementButtons[opt.key], opt.key === this.settings.powerPlacement, 'px-2 py-0.5');
+        styleToggleButton(this.powerPlacementButtons[opt.key], opt.key === powerPos, 'px-1.5 py-0.5');
       }
     }
     this.#syncActiveInputProvider();
@@ -450,15 +467,23 @@ export class PlayTab {
 
     container.appendChild(ctrlSec);
 
-    // 2. Bars Placement (HUD vs Floating)
+    // 2. Bars Placement (Bottom / Above / Below — synced with Parameters -> HUD)
     const barsSec = createControlSection('Meters Placement');
-    barsSec.appendChild(this.#buildPlacementRow('Stamina Bar', this.staminaPlacementButtons, (mode) => {
-      this.settings.staminaPlacement = mode;
-      this.syncAll();
+    barsSec.appendChild(this.#buildPlacementRow('Stamina', this.staminaPlacementButtons, (mode) => {
+      if (this.paramRegistry) {
+        this.paramRegistry.set('hud.staminaBarPosition', mode);
+      } else {
+        Config.hud.staminaBarPosition = mode;
+        this.syncAll();
+      }
     }));
-    barsSec.appendChild(this.#buildPlacementRow('Kick Power Bar', this.powerPlacementButtons, (mode) => {
-      this.settings.powerPlacement = mode;
-      this.syncAll();
+    barsSec.appendChild(this.#buildPlacementRow('Power', this.powerPlacementButtons, (mode) => {
+      if (this.paramRegistry) {
+        this.paramRegistry.set('hud.powerBarPosition', mode);
+      } else {
+        Config.hud.powerBarPosition = mode;
+        this.syncAll();
+      }
     }));
     container.appendChild(barsSec);
 
@@ -541,15 +566,20 @@ export class PlayTab {
     this.hudBox = document.createElement('div');
     this.hudBox.className = 'absolute bottom-4 left-4 flex flex-col gap-2 w-48';
 
-    // Floating container (compact, bar-only, dynamically positioned above player)
-    this.floatingBox = document.createElement('div');
-    this.floatingBox.className = 'absolute flex flex-col gap-0.5 w-14 -translate-x-1/2 -translate-y-full';
+    // Compact floating container above player's head
+    this.floatingAboveBox = document.createElement('div');
+    this.floatingAboveBox.className = 'absolute flex flex-col gap-0.5 w-14 -translate-x-1/2 -translate-y-full';
+
+    // Compact floating container below player's feet
+    this.floatingBelowBox = document.createElement('div');
+    this.floatingBelowBox.className = 'absolute flex flex-col gap-0.5 w-14 -translate-x-1/2 mt-1.5';
 
     this.staminaBar = this.#createMeterWidget('STAMINA', 'bg-emerald-500');
     this.powerBar = this.#createMeterWidget('POWER', 'bg-sky-500');
 
     this.overlayRoot.appendChild(this.hudBox);
-    this.overlayRoot.appendChild(this.floatingBox);
+    this.overlayRoot.appendChild(this.floatingAboveBox);
+    this.overlayRoot.appendChild(this.floatingBelowBox);
   }
 
   #createMeterWidget(title, fillColorClass) {
@@ -582,10 +612,18 @@ export class PlayTab {
   }
 
   #attachBarsToContainers() {
-    if (!this.hudBox || !this.floatingBox || !this.staminaBar || !this.powerBar) return;
+    if (!this.hudBox || !this.floatingAboveBox || !this.floatingBelowBox || !this.staminaBar || !this.powerBar) return;
 
-    const staminaParent = this.settings.staminaPlacement === 'hud' ? this.hudBox : this.floatingBox;
-    const powerParent = this.settings.powerPlacement === 'hud' ? this.hudBox : this.floatingBox;
+    const pickContainer = (pos) => (
+      pos === 'above' ? this.floatingAboveBox
+        : pos === 'below' ? this.floatingBelowBox
+          : this.hudBox
+    );
+
+    const staminaPos = this.#getStaminaPlacement();
+    const powerPos = this.#getPowerPlacement();
+    const staminaParent = pickContainer(staminaPos);
+    const powerParent = pickContainer(powerPos);
 
     if (this.staminaBar.wrap.parentNode !== staminaParent) {
       staminaParent.appendChild(this.staminaBar.wrap);
@@ -594,7 +632,7 @@ export class PlayTab {
       powerParent.appendChild(this.powerBar.wrap);
     }
 
-    // Floating bars are half-size, minimal bar-only (no text or percentage)
+    // Floating bars (Above / Below) are half-size, minimal bar-only (no text or percentage)
     const styleBar = (bar, isFloating) => {
       bar.header.classList.toggle('hidden', isFloating);
       bar.track.className = isFloating
@@ -604,8 +642,8 @@ export class PlayTab {
         ? 'p-0.5 rounded bg-slate-900/70 border border-white/20 shadow-xs'
         : 'px-2.5 py-1.5 rounded-lg bg-slate-900/80 backdrop-blur-xs border border-white/15 shadow-sm';
     };
-    styleBar(this.staminaBar, this.settings.staminaPlacement === 'floating');
-    styleBar(this.powerBar, this.settings.powerPlacement === 'floating');
+    styleBar(this.staminaBar, staminaPos !== 'bottom');
+    styleBar(this.powerBar, powerPos !== 'bottom');
   }
 
   #updateBarsAndStatus(input) {
@@ -657,10 +695,12 @@ export class PlayTab {
         : 'bg-emerald-500';
     this.staminaBar.fill.className = `h-full rounded-full ${stamColor}`;
 
-    // 3. Kick Power bar update (visible while charging A or B, or dim/idle in HUD)
+    // 3. Kick Power bar update (visible while charging A or B, or dim/idle in bottom HUD)
+    const staminaPos = this.#getStaminaPlacement();
+    const powerPos = this.#getPowerPlacement();
     const isCharging = Boolean(pc.chargeAction);
     const powPct = Math.round(pc.chargeLevel * 100);
-    if (this.settings.powerPlacement === 'floating') {
+    if (powerPos !== 'bottom') {
       this.powerBar.wrap.classList.toggle('hidden', !isCharging);
     } else {
       this.powerBar.wrap.classList.remove('hidden');
@@ -682,22 +722,37 @@ export class PlayTab {
       this.powerBar.fill.className = 'h-full rounded-full bg-slate-400';
     }
 
-    // 4. Floating overlay projection above player's head
-    const anyFloating = this.settings.staminaPlacement === 'floating' || (this.settings.powerPlacement === 'floating' && isCharging);
-    if (anyFloating) {
-      const anchor = {
+    // 4. Floating overlay projections (above head / below feet)
+    const anyAbove = staminaPos === 'above' || (powerPos === 'above' && isCharging);
+    if (anyAbove) {
+      const pt = this.sceneRenderer.projectWorldToViewport({
         x: m.rootPosition.x,
         y: m.dimensions.totalHeight + 0.36,
         z: m.rootPosition.z
-      };
-      const pt = this.sceneRenderer.projectWorldToViewport(anchor);
-      this.floatingBox.classList.toggle('hidden', !pt.visible);
+      });
+      this.floatingAboveBox.classList.toggle('hidden', !pt.visible);
       if (pt.visible) {
-        this.floatingBox.style.left = `${pt.x.toFixed(1)}px`;
-        this.floatingBox.style.top = `${pt.y.toFixed(1)}px`;
+        this.floatingAboveBox.style.left = `${pt.x.toFixed(1)}px`;
+        this.floatingAboveBox.style.top = `${pt.y.toFixed(1)}px`;
       }
     } else {
-      this.floatingBox.classList.add('hidden');
+      this.floatingAboveBox.classList.add('hidden');
+    }
+
+    const anyBelow = staminaPos === 'below' || (powerPos === 'below' && isCharging);
+    if (anyBelow) {
+      const pt = this.sceneRenderer.projectWorldToViewport({
+        x: m.rootPosition.x,
+        y: 0.0,
+        z: m.rootPosition.z
+      });
+      this.floatingBelowBox.classList.toggle('hidden', !pt.visible);
+      if (pt.visible) {
+        this.floatingBelowBox.style.left = `${pt.x.toFixed(1)}px`;
+        this.floatingBelowBox.style.top = `${pt.y.toFixed(1)}px`;
+      }
+    } else {
+      this.floatingBelowBox.classList.add('hidden');
     }
 
     // 5. Sidebar live state readout

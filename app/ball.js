@@ -95,6 +95,8 @@ export class Ball {
     this.onSoundEvent = null;
     this._prevDribblePushing = false;
     this._prevJugglePhase = 0;
+    this._lastTrapSoundTr = null;
+    this._lastTrapDropBounceTr = null;
 
     const geometry = new THREE.SphereGeometry(this.radius, 28, 22);
     const material = new THREE.MeshStandardMaterial({
@@ -147,6 +149,8 @@ export class Ball {
     this.kickIgnoreTimer = 0;
     this._prevDribblePushing = false;
     this._prevJugglePhase = 0;
+    this._lastTrapSoundTr = null;
+    this._lastTrapDropBounceTr = null;
     this.bounceAtFieldBounds = Boolean(bounceAtBounds);
     this.fieldLength = fieldLength;
     this.fieldWidth = fieldWidth;
@@ -217,6 +221,8 @@ export class Ball {
     this.kickIgnoreTimer = 0;
     this._prevDribblePushing = false;
     this._prevJugglePhase = 0;
+    this._lastTrapSoundTr = null;
+    this._lastTrapDropBounceTr = null;
     if (this.mode === 'in-control' && this.owner) {
       this.update(0);
     }
@@ -369,6 +375,17 @@ export class Ball {
         return pos;
       }
 
+      if (!this.releaseToFreePhysics && !tr.liveCatch && this.onSoundEvent && this._lastTrapSoundTr !== tr) {
+        this._lastTrapSoundTr = tr;
+        const energy = Math.max(0.20, Math.min(0.65, 0.55 / Math.max(0.5, tr.duration || 1.0)));
+        this.onSoundEvent({
+          type: SOUND_EVENTS.BALL_CONTROL,
+          energy,
+          isHigh: true,
+          position: { x: this.owner.rootPosition.x, y: chestContact.y, z: this.owner.rootPosition.z }
+        });
+      }
+
       const afterContact = Math.max(0.001, 1 - contactT);
       const dropEndT = contactT + afterContact * 0.70;
       if (rawT <= dropEndT) {
@@ -379,6 +396,15 @@ export class Ball {
           lerp(chestContact.y, dropPoint.y, v * v) + 0.18 * Math.sin(v * Math.PI),
           lerp(chestContact.z, dropPoint.z, horizT)
         );
+      }
+
+      if (!this.releaseToFreePhysics && !tr.liveCatch && this.onSoundEvent && this._lastTrapDropBounceTr !== tr) {
+        this._lastTrapDropBounceTr = tr;
+        this.onSoundEvent({
+          type: SOUND_EVENTS.BALL_BOUNCE,
+          energy: 0.28,
+          position: { x: this.owner.rootPosition.x, y: this.radius, z: this.owner.rootPosition.z }
+        });
       }
 
       const w = (rawT - dropEndT) / Math.max(0.001, 1 - dropEndT);
@@ -407,6 +433,17 @@ export class Ball {
       const pos = arrival.clone().lerp(footContact, u);
       pos.y += arcHeight * Math.sin(u * Math.PI);
       return pos;
+    }
+
+    if (!this.releaseToFreePhysics && !tr.liveCatch && this.onSoundEvent && this._lastTrapSoundTr !== tr) {
+      this._lastTrapSoundTr = tr;
+      const energy = Math.max(0.20, Math.min(0.65, 0.55 / Math.max(0.5, tr.duration || 1.0)));
+      this.onSoundEvent({
+        type: SOUND_EVENTS.BALL_CONTROL,
+        energy,
+        isHigh: false,
+        position: { x: this.owner.rootPosition.x, y: footContact.y, z: this.owner.rootPosition.z }
+      });
     }
 
     const v = (rawT - contactT) / Math.max(0.001, 1 - contactT);
@@ -486,6 +523,19 @@ export class Ball {
       elapsed: 0
     };
     this.lastLaunchedTransition = tr;
+
+    // Preview-mode kick touch (Poses / Poses Show): always non-max energy, so no bim/pah max-shot vocalization
+    if (this.onSoundEvent) {
+      const action = tr.kickType === 'pass' ? 'pass' : 'shoot';
+      const energy = tr.kickType === 'power' ? 0.82 : tr.kickType === 'soft' ? 0.52 : 0.30;
+      this.onSoundEvent({
+        type: SOUND_EVENTS.BALL_KICK,
+        action,
+        kickType: tr.kickType,
+        energy,
+        position: { x: startWorldPos.x, y: startWorldPos.y, z: startWorldPos.z }
+      });
+    }
   }
 
   /**

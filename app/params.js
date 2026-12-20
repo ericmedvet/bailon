@@ -1,0 +1,832 @@
+import { Config } from './config.js';
+
+/**
+ * Ordered categories for high-impact runtime-configurable parameters exposed in the Parameters UI tab.
+ */
+export const PARAM_CATEGORIES = [
+  { id: 'ballPhysics', label: 'Ball Physics',            description: 'Free-ball aerodynamics, gravity, bounce, and turf rolling.' },
+  { id: 'locomotion',  label: 'Locomotion & Stamina',    description: 'Walk/sprint base speeds, steering turn rates, and stamina recovery.' },
+  { id: 'kicks',       label: 'Kicks & First Touch',     description: 'Charge timing, aim cone, pass/shot speed curves, and first-touch reach.' },
+  { id: 'collisions',  label: 'Collisions & Control',    description: 'Body-body knockback, fall thresholds, and ball capture/rebound rules.' },
+  { id: 'audio',               label: 'Audio',                   description: '3D camera-distance attenuation curve and spatial loudness bounds.' },
+  { id: 'hud',                 label: 'HUD',                     description: 'On-screen and player-anchored placement for gameplay meters.' },
+  { id: 'mannequinGeometrics', label: 'Mannequin Geometrics',    description: 'Parametric mannequin proportion rules shared across all actors.' },
+  { id: 'visual',              label: 'Visual & Pitch',          description: 'Pitch grid overlay, shadow rendering, and camera lens FOV.' }
+];
+
+const HUD_BAR_POSITION_OPTIONS = [
+  { value: 'bottom', label: 'Screen Bottom' },
+  { value: 'above',  label: 'Above Player' },
+  { value: 'below',  label: 'Below Player' }
+];
+
+const ON_OFF_OPTIONS = [
+  { value: 'on',  label: 'On' },
+  { value: 'off', label: 'Off' }
+];
+
+/**
+ * Single authoritative catalog of the project's most impactful configurable parameters.
+ * Each entry explicitly defines:
+ *   - Role description (comment + `description`),
+ *   - Default value (`default`),
+ *   - Domain: numeric `{ min, max, step, unit }` or categorical `{ options }`,
+ *   - Live `apply(value, runtime)` binding into `Config` and active subsystems.
+ */
+export const CONFIGURABLE_PARAMS = [
+  // ===========================================================================
+  // 1. BALL PHYSICS
+  // ===========================================================================
+
+  // Vertical gravitational acceleration affecting airborne balls and cannon-es world bodies.
+  {
+    id: 'physics.gravity',
+    category: 'ballPhysics',
+    label: 'Gravity',
+    description: 'Vertical gravitational acceleration affecting airborne ball arcs and physics bodies.',
+    type: 'number',
+    default: -9.81,
+    min: -16.0,
+    max: -4.0,
+    step: 0.1,
+    unit: 'm/s²',
+    apply(v, rt) {
+      Config.physics.gravity = v;
+      if (rt?.physicsWorld?.world) {
+        rt.physicsWorld.world.gravity.set(0, v, 0);
+      }
+    }
+  },
+  // Exponential air drag decelerating airborne free balls.
+  {
+    id: 'ball.airDrag',
+    category: 'ballPhysics',
+    label: 'Air Drag',
+    description: 'Exponential aerodynamic drag rate slowing airborne free balls.',
+    type: 'number',
+    default: 0.60,
+    min: 0.00,
+    max: 1.50,
+    step: 0.05,
+    unit: '1/s',
+    apply(v) { Config.ball.freePhysics.airDrag = v; }
+  },
+  // Vertical restitution coefficient when a free ball bounces off the turf.
+  {
+    id: 'ball.groundRestitution',
+    category: 'ballPhysics',
+    label: 'Turf Bounce Restitution',
+    description: 'Fraction of vertical speed preserved when a free ball bounces on grass.',
+    type: 'number',
+    default: 0.62,
+    min: 0.10,
+    max: 0.95,
+    step: 0.02,
+    unit: null,
+    apply(v) { Config.ball.freePhysics.groundRestitution = v; }
+  },
+  // Horizontal speed retention factor applied on each turf bounce.
+  {
+    id: 'ball.groundBounceFriction',
+    category: 'ballPhysics',
+    label: 'Bounce Speed Retention',
+    description: 'Fraction of horizontal speed retained each time the ball bounces on turf.',
+    type: 'number',
+    default: 0.84,
+    min: 0.50,
+    max: 1.00,
+    step: 0.02,
+    unit: null,
+    apply(v) { Config.ball.freePhysics.groundBounceFriction = v; }
+  },
+  // Linear grass rolling deceleration slowing ground balls to rest.
+  {
+    id: 'ball.rollingFriction',
+    category: 'ballPhysics',
+    label: 'Turf Rolling Friction',
+    description: 'Linear deceleration slowing a rolling ball on the pitch surface.',
+    type: 'number',
+    default: 4.0,
+    min: 0.5,
+    max: 8.0,
+    step: 0.1,
+    unit: 'm/s²',
+    apply(v) { Config.ball.freePhysics.rollingFriction = v; }
+  },
+  // Restitution factor on invisible perimeter walls in test sandboxes.
+  {
+    id: 'ball.wallRestitution',
+    category: 'ballPhysics',
+    label: 'Perimeter Wall Restitution',
+    description: 'Bounce elasticity when a free ball rebounds off the invisible pitch boundary.',
+    type: 'number',
+    default: 0.68,
+    min: 0.10,
+    max: 1.00,
+    step: 0.02,
+    unit: null,
+    apply(v) { Config.ball.freePhysics.wallRestitution = v; }
+  },
+
+  // ===========================================================================
+  // 2. LOCOMOTION & STAMINA
+  // ===========================================================================
+
+  // Base translational walking speed for both W and Wb poses (independent of Speed rating).
+  {
+    id: 'poses.walkSpeed',
+    category: 'locomotion',
+    label: 'Walk Speed (W / Wb)',
+    description: 'Base translational speed when walking with or without the ball.',
+    type: 'number',
+    default: 1.56,
+    min: 0.80,
+    max: 3.00,
+    step: 0.04,
+    unit: 'm/s',
+    apply(v) {
+      Config.poses.walking.translationalSpeed = v;
+      Config.poses.walkingBall.translationalSpeed = v;
+    }
+  },
+  // Base 3-star sprint translational speed without ball (R), further scaled by player Speed stars.
+  {
+    id: 'poses.runSpeed',
+    category: 'locomotion',
+    label: 'Sprint Speed (R, 3★)',
+    description: 'Baseline sprint speed without the ball for a 3-star Speed player.',
+    type: 'number',
+    default: 5.25,
+    min: 3.00,
+    max: 8.00,
+    step: 0.05,
+    unit: 'm/s',
+    apply(v) { Config.poses.running.translationalSpeed = v; }
+  },
+  // Base 3-star dribbling sprint speed with ball (Rb), further scaled by player Speed stars.
+  {
+    id: 'poses.runBallSpeed',
+    category: 'locomotion',
+    label: 'Dribble Sprint Speed (Rb, 3★)',
+    description: 'Baseline sprint speed while dribbling the ball for a 3-star Speed player.',
+    type: 'number',
+    default: 4.15,
+    min: 2.50,
+    max: 6.50,
+    step: 0.05,
+    unit: 'm/s',
+    apply(v) { Config.poses.runningBall.translationalSpeed = v; }
+  },
+  // Angular steering responsiveness while walking.
+  {
+    id: 'player.turnRateWalk',
+    category: 'locomotion',
+    label: 'Walk Turn Rate',
+    description: 'Maximum yaw turning rate when changing direction while walking.',
+    type: 'number',
+    default: 9.2,
+    min: 3.0,
+    max: 16.0,
+    step: 0.2,
+    unit: 'rad/s',
+    apply(v) { Config.player.turnRateWalk = v; }
+  },
+  // Angular steering responsiveness while sprinting (tighter turning radius at lower values).
+  {
+    id: 'player.turnRateRun',
+    category: 'locomotion',
+    label: 'Sprint Turn Rate',
+    description: 'Maximum yaw turning rate when steering at full sprint speed.',
+    type: 'number',
+    default: 6.2,
+    min: 2.0,
+    max: 12.0,
+    step: 0.2,
+    unit: 'rad/s',
+    apply(v) { Config.player.turnRateRun = v; }
+  },
+  // Percentage of stamina recovered per second while standing still.
+  {
+    id: 'player.staminaRecoverStandRate',
+    category: 'locomotion',
+    label: 'Stamina Recovery (Stand)',
+    description: 'Stamina recharge rate per second while standing still.',
+    type: 'number',
+    default: 24,
+    min: 5,
+    max: 60,
+    step: 1,
+    unit: '%/s',
+    apply(v) { Config.player.staminaRecoverStandRate = v / 100; }
+  },
+  // Percentage of stamina recovered per second while walking.
+  {
+    id: 'player.staminaRecoverWalkRate',
+    category: 'locomotion',
+    label: 'Stamina Recovery (Walk)',
+    description: 'Stamina recharge rate per second while walking.',
+    type: 'number',
+    default: 14,
+    min: 2,
+    max: 40,
+    step: 1,
+    unit: '%/s',
+    apply(v) { Config.player.staminaRecoverWalkRate = v / 100; }
+  },
+  // Minimum stamina percentage required after exhaustion before sprinting is re-enabled.
+  {
+    id: 'player.staminaExhaustedThreshold',
+    category: 'locomotion',
+    label: 'Exhaustion Recovery Gate',
+    description: 'Stamina level required after emptying before sprint can resume.',
+    type: 'number',
+    default: 18,
+    min: 5,
+    max: 50,
+    step: 1,
+    unit: '%',
+    apply(v) { Config.player.staminaExhaustedThreshold = v / 100; }
+  },
+
+  // ===========================================================================
+  // 3. KICKS & FIRST TOUCH
+  // ===========================================================================
+
+  // Hold time required to fill the pass/shoot power bar from 0% to 100%.
+  {
+    id: 'player.kickChargeDuration',
+    category: 'kicks',
+    label: 'Full Charge Time',
+    description: 'Seconds holding Pass (A) or Shoot (B) to reach 100% power.',
+    type: 'number',
+    default: 0.375,
+    min: 0.15,
+    max: 1.20,
+    step: 0.025,
+    unit: 's',
+    apply(v) { Config.player.kickChargeDuration = v; }
+  },
+  // Maximum left/right aiming deflection relative to locked player heading during kick charge.
+  {
+    id: 'player.maxKickAimAngleDeg',
+    category: 'kicks',
+    label: 'Max Kick Aim Deflection',
+    description: 'Maximum left/right angular deflection while aiming a charged pass or shot.',
+    type: 'number',
+    default: 45,
+    min: 15,
+    max: 75,
+    step: 5,
+    unit: '°',
+    apply(v) { Config.player.maxKickAimAngleDeg = v; }
+  },
+  // Launch speed of a minimum-charge tap pass.
+  {
+    id: 'player.passMinSpeed',
+    category: 'kicks',
+    label: 'Pass Min Speed',
+    description: 'Initial ball speed for a quick tap pass (A).',
+    type: 'number',
+    default: 6.5,
+    min: 3.0,
+    max: 12.0,
+    step: 0.5,
+    unit: 'm/s',
+    apply(v) { Config.player.passMinSpeed = v; }
+  },
+  // Launch speed of a 100%-charged pass.
+  {
+    id: 'player.passMaxSpeed',
+    category: 'kicks',
+    label: 'Pass Max Speed',
+    description: 'Initial ball speed for a fully charged pass (A).',
+    type: 'number',
+    default: 15.5,
+    min: 10.0,
+    max: 24.0,
+    step: 0.5,
+    unit: 'm/s',
+    apply(v) { Config.player.passMaxSpeed = v; }
+  },
+  // Launch speed of a minimum-charge tap shot.
+  {
+    id: 'player.shootMinSpeed',
+    category: 'kicks',
+    label: 'Shot Min Speed',
+    description: 'Initial ball speed for a quick tap shot (B).',
+    type: 'number',
+    default: 10.0,
+    min: 5.0,
+    max: 18.0,
+    step: 0.5,
+    unit: 'm/s',
+    apply(v) { Config.player.shootMinSpeed = v; }
+  },
+  // 3-star maximum shot speed; shifts the entire 1★–5★ Strength curve preserving ±2.5 m/s per star.
+  {
+    id: 'player.shootMaxSpeedBase',
+    category: 'kicks',
+    label: 'Shot Max Speed (3★ Strength)',
+    description: 'Full-charge shot speed for 3★ Strength (shifts the 1★–5★ Strength curve uniformly).',
+    type: 'number',
+    default: 23.0,
+    min: 15.0,
+    max: 35.0,
+    step: 0.5,
+    unit: 'm/s',
+    apply(v) {
+      const spread = 2.5;
+      Config.player.shootMaxSpeedByStrength = [
+        Math.max(8, v - 2 * spread),
+        Math.max(9, v - spread),
+        v,
+        v + spread,
+        v + 2 * spread
+      ];
+    }
+  },
+  // Maximum horizontal distance from a free ball at which holding A/B starts arming a first-touch kick.
+  {
+    id: 'player.firstTouchChargeRange',
+    category: 'kicks',
+    label: 'First-Touch Charge Range',
+    description: 'Max horizontal distance to a free ball to start charging a first-touch kick.',
+    type: 'number',
+    default: 2.6,
+    min: 1.2,
+    max: 5.0,
+    step: 0.1,
+    unit: 'm',
+    apply(v) {
+      Config.player.firstTouchChargeRange = v;
+      Config.player.firstTouchCancelRange = Math.max(v + 0.8, 3.4);
+    }
+  },
+  // Maximum horizontal distance from a free ball at which releasing A/B fires the first-touch kick.
+  {
+    id: 'player.firstTouchStrikeRange',
+    category: 'kicks',
+    label: 'First-Touch Strike Range',
+    description: 'Max horizontal distance to the ball to execute a first-touch strike on release.',
+    type: 'number',
+    default: 1.45,
+    min: 0.80,
+    max: 2.50,
+    step: 0.05,
+    unit: 'm',
+    apply(v) { Config.player.firstTouchStrikeRange = v; }
+  },
+  // Maximum ball elevation playable with a first-touch foot kick.
+  {
+    id: 'player.firstTouchMaxHeight',
+    category: 'kicks',
+    label: 'First-Touch Max Height',
+    description: 'Highest ball height eligible for a live first-touch foot kick.',
+    type: 'number',
+    default: 1.35,
+    min: 0.60,
+    max: 2.20,
+    step: 0.05,
+    unit: 'm',
+    apply(v) { Config.player.firstTouchMaxHeight = v; }
+  },
+
+  // ===========================================================================
+  // 4. COLLISIONS & BALL CONTROL
+  // ===========================================================================
+
+  // Global multiplier converting normal relative impact velocity into body knockback displacement.
+  {
+    id: 'collisions.knockbackScale',
+    category: 'collisions',
+    label: 'Body Knockback Scale',
+    description: 'Global scaling of relative impact speed into mannequin knockback impulse.',
+    type: 'number',
+    default: 0.82,
+    min: 0.20,
+    max: 1.80,
+    step: 0.04,
+    unit: null,
+    apply(v) { Config.collisions.knockbackScale = v; }
+  },
+  // Exponential turf damping decaying root knockback velocity after a collision.
+  {
+    id: 'collisions.knockbackDamping',
+    category: 'collisions',
+    label: 'Knockback Turf Damping',
+    description: 'Decay rate braking post-collision sliding velocity back to zero.',
+    type: 'number',
+    default: 5.2,
+    min: 2.0,
+    max: 10.0,
+    step: 0.2,
+    unit: '1/s',
+    apply(v) { Config.collisions.knockbackDamping = v; }
+  },
+  // Upper incidence angle threshold for billiard-style glancing deflections between sprinters.
+  {
+    id: 'collisions.shallowAngleMaxDeg',
+    category: 'collisions',
+    label: 'Glancing Incidence Limit',
+    description: 'Max trajectory incidence angle for high-speed glancing shoulder deflections.',
+    type: 'number',
+    default: 45,
+    min: 20,
+    max: 70,
+    step: 5,
+    unit: '°',
+    apply(v) { Config.collisions.shallowAngleMaxDeg = v; }
+  },
+  // Lower incidence angle threshold defining head-on collisions.
+  {
+    id: 'collisions.headOnAngleMinDeg',
+    category: 'collisions',
+    label: 'Head-On Incidence Limit',
+    description: 'Min trajectory incidence angle treated as a direct head-on clash.',
+    type: 'number',
+    default: 135,
+    min: 110,
+    max: 165,
+    step: 5,
+    unit: '°',
+    apply(v) { Config.collisions.headOnAngleMinDeg = v; }
+  },
+  // Strength-weighted impact score above which a standing/walking player falls (GB) when hit by a runner.
+  {
+    id: 'collisions.asymmetricFallThreshold',
+    category: 'collisions',
+    label: 'R-vs-S/W Fall Threshold',
+    description: 'Impact score above which a standing or walking player falls when struck by a sprinter.',
+    type: 'number',
+    default: 3.8,
+    min: 1.5,
+    max: 7.0,
+    step: 0.1,
+    unit: null,
+    apply(v) { Config.collisions.asymmetricFallThreshold = v; }
+  },
+  // Extra radial foot reach added when capturing a free ball into possession.
+  {
+    id: 'collisions.ballControlReachExtra',
+    category: 'collisions',
+    label: 'Ball Control Extra Reach',
+    description: 'Extra horizontal foot reach added around the mannequin when trapping a free ball.',
+    type: 'number',
+    default: 0.28,
+    min: 0.00,
+    max: 0.60,
+    step: 0.02,
+    unit: 'm',
+    apply(v) { Config.collisions.ballControlReachExtra = v; }
+  },
+  // Half-angle of the frontal cone where an upright player always traps an incoming ball.
+  {
+    id: 'collisions.ballFrontalConeDeg',
+    category: 'collisions',
+    label: 'Frontal Auto-Control Cone',
+    description: 'Frontal arrival half-angle within which an upright player always controls the ball.',
+    type: 'number',
+    default: 45,
+    min: 15,
+    max: 90,
+    step: 5,
+    unit: '°',
+    apply(v) { Config.collisions.ballFrontalConeDeg = v; }
+  },
+  // Rear arrival angle above which a high ball can never be controlled regardless of Technique.
+  {
+    id: 'collisions.ballRearBlockDeg',
+    category: 'collisions',
+    label: 'Rear No-Control Angle',
+    description: 'Rear arrival angle above which high balls always rebound instead of being trapped.',
+    type: 'number',
+    default: 150,
+    min: 110,
+    max: 175,
+    step: 5,
+    unit: '°',
+    apply(v) { Config.collisions.ballRearBlockDeg = v; }
+  },
+  // Damped restitution when a free ball rebounds off a mannequin body without control.
+  {
+    id: 'collisions.ballReboundRestitution',
+    category: 'collisions',
+    label: 'Body Rebound Restitution',
+    description: 'Elasticity of a free ball bouncing off a mannequin without being controlled.',
+    type: 'number',
+    default: 0.30,
+    min: 0.05,
+    max: 0.80,
+    step: 0.05,
+    unit: null,
+    apply(v) { Config.collisions.ballReboundRestitution = v; }
+  },
+
+  // ===========================================================================
+  // 5. AUDIO
+  // ===========================================================================
+
+  // Enables or bypasses 3D camera-distance tanh attenuation on field sound events.
+  {
+    id: 'audio.distanceAttenuationMode',
+    category: 'audio',
+    label: 'Distance Attenuation',
+    description: 'Toggle smooth 3D camera-distance volume scaling on field sounds.',
+    type: 'categorical',
+    default: 'on',
+    options: ON_OFF_OPTIONS,
+    apply(v) { Config.audio.distanceAttenuationMode = v; }
+  },
+  // Camera distance at which field sound gain equals the midpoint (1.0x baseline).
+  {
+    id: 'audio.refDistance',
+    category: 'audio',
+    label: 'Attenuation Center Distance',
+    description: '3D camera distance where field sound volume equals the 1.0× reference baseline.',
+    type: 'number',
+    default: 15.0,
+    min: 5.0,
+    max: 30.0,
+    step: 0.5,
+    unit: 'm',
+    apply(v) { Config.audio.refDistance = v; }
+  },
+  // Smoothness transition scale inside the tanh distance curve.
+  {
+    id: 'audio.distanceScale',
+    category: 'audio',
+    label: 'Attenuation Softness',
+    description: 'Distance scale controlling how gradually volume transitions from close to far.',
+    type: 'number',
+    default: 8.5,
+    min: 2.0,
+    max: 20.0,
+    step: 0.5,
+    unit: 'm',
+    apply(v) { Config.audio.distanceScale = v; }
+  },
+  // Minimum volume multiplier for distant field events.
+  {
+    id: 'audio.minDistanceGain',
+    category: 'audio',
+    label: 'Min Distant Gain',
+    description: 'Lower volume floor for far-away pitch sounds.',
+    type: 'number',
+    default: 0.55,
+    min: 0.10,
+    max: 1.00,
+    step: 0.05,
+    unit: '×',
+    apply(v) { Config.audio.minDistanceGain = v; }
+  },
+  // Maximum volume multiplier for close-up field events.
+  {
+    id: 'audio.maxDistanceGain',
+    category: 'audio',
+    label: 'Max Close-Up Gain',
+    description: 'Upper volume ceiling for close-up pitch sounds.',
+    type: 'number',
+    default: 1.45,
+    min: 1.00,
+    max: 2.20,
+    step: 0.05,
+    unit: '×',
+    apply(v) { Config.audio.maxDistanceGain = v; }
+  },
+
+  // ===========================================================================
+  // 6. HUD
+  // ===========================================================================
+
+  // Screen or player-anchored position for the stamina meter in Play mode.
+  {
+    id: 'hud.staminaBarPosition',
+    category: 'hud',
+    label: 'Stamina Bar Position',
+    description: 'Placement of the stamina meter: fixed at screen bottom, or floating above/below the player.',
+    type: 'categorical',
+    default: 'bottom',
+    options: HUD_BAR_POSITION_OPTIONS,
+    apply(v) { Config.hud.staminaBarPosition = v; }
+  },
+  // Screen or player-anchored position for the kick power meter in Play mode.
+  {
+    id: 'hud.powerBarPosition',
+    category: 'hud',
+    label: 'Kick Power Bar Position',
+    description: 'Placement of the kick power meter: fixed at screen bottom, or floating above/below the player.',
+    type: 'categorical',
+    default: 'above',
+    options: HUD_BAR_POSITION_OPTIONS,
+    apply(v) { Config.hud.powerBarPosition = v; }
+  },
+
+  // ===========================================================================
+  // 7. MANNEQUIN GEOMETRICS
+  // ===========================================================================
+
+  // Controls whether head size scales with upper-body physique proportions ('on') or stays fixed at reference M size ('off').
+  {
+    id: 'mannequin.variableHeadSize',
+    category: 'mannequinGeometrics',
+    label: 'Variable Head Size',
+    description: 'On: head scales with mannequin height/hip proportions; Off: fixed reference (M) head size.',
+    type: 'categorical',
+    default: 'off',
+    options: ON_OFF_OPTIONS,
+    apply(v, rt) {
+      Config.mannequinGeometrics.variableHeadSize = v;
+      rt?.refreshMannequinDimensions?.();
+    }
+  },
+
+  // ===========================================================================
+  // 8. VISUAL & PITCH
+  // ===========================================================================
+
+  // Toggles the light-green 1 m / 20 cm pitch measurement grid overlay.
+  {
+    id: 'visual.measurementGrid',
+    category: 'visual',
+    label: 'Pitch Measurement Grid',
+    description: 'Show or hide the 1 m primary / 20 cm secondary measurement grid on the turf.',
+    type: 'categorical',
+    default: 'on',
+    options: ON_OFF_OPTIONS,
+    apply(v, rt) {
+      Config.visual.measurementGrid = v;
+      rt?.sceneRenderer?.setMeasurementGridVisible(v === 'on');
+    }
+  },
+  // Enables or disables dynamic directional shadow casting in the 3D scene.
+  {
+    id: 'visual.shadowQuality',
+    category: 'visual',
+    label: 'Shadow Quality',
+    description: 'Enable soft directional shadows or disable shadows for flat inspection.',
+    type: 'categorical',
+    default: 'soft',
+    options: [
+      { value: 'off',  label: 'Off' },
+      { value: 'soft', label: 'Soft' }
+    ],
+    apply(v, rt) {
+      Config.visual.shadowQuality = v;
+      rt?.sceneRenderer?.setShadowQuality(v);
+    }
+  },
+  // Vertical perspective field-of-view angle of the Three.js camera.
+  {
+    id: 'visual.cameraFov',
+    category: 'visual',
+    label: 'Camera Field of View',
+    description: 'Vertical perspective FOV angle of the 3D viewport camera.',
+    type: 'number',
+    default: 42,
+    min: 28,
+    max: 65,
+    step: 1,
+    unit: '°',
+    apply(v, rt) {
+      Config.visual.cameraFov = v;
+      rt?.sceneRenderer?.setCameraFov(v);
+    }
+  }
+];
+
+function countStepDecimals(step) {
+  if (!Number.isFinite(step)) return 2;
+  const s = String(step);
+  const dot = s.indexOf('.');
+  return dot === -1 ? 0 : s.length - dot - 1;
+}
+
+/**
+ * Formats a parameter value cleanly with its unit (when dimensional) or categorical label.
+ */
+export function formatParamValue(param, value) {
+  if (!param) return String(value ?? '');
+  if (param.type === 'categorical') {
+    const match = param.options?.find((o) => o.value === value);
+    return match ? match.label : String(value);
+  }
+  const decimals = countStepDecimals(param.step ?? 0.01);
+  const numStr = Number(value).toFixed(decimals);
+  if (!param.unit) return numStr;
+  return param.unit === '°' || param.unit === '%' || param.unit === '×'
+    ? `${numStr}${param.unit}`
+    : `${numStr} ${param.unit}`;
+}
+
+/**
+ * Live runtime registry managing all configurable parameters in memory (no persistence).
+ * Applies every edit immediately to `Config` and live subsystems, and notifies UI subscribers.
+ */
+export class ParamRegistry {
+  constructor(runtime = {}) {
+    this.runtime = runtime;
+    this.paramMap = new Map();
+    this.values = new Map();
+    this.listeners = new Set();
+
+    for (const def of CONFIGURABLE_PARAMS) {
+      this.paramMap.set(def.id, def);
+      this.values.set(def.id, def.default);
+      def.apply(def.default, this.runtime);
+    }
+  }
+
+  getDefinition(id) {
+    return this.paramMap.get(id) || null;
+  }
+
+  get(id) {
+    return this.values.get(id);
+  }
+
+  set(id, rawValue) {
+    const def = this.paramMap.get(id);
+    if (!def) return false;
+
+    let nextValue;
+    if (def.type === 'categorical') {
+      const valid = def.options?.some((o) => o.value === rawValue);
+      if (!valid) return false;
+      nextValue = rawValue;
+    } else {
+      const n = Number(rawValue);
+      if (!Number.isFinite(n)) return false;
+      const clamped = Math.max(def.min, Math.min(def.max, n));
+      const decimals = countStepDecimals(def.step ?? 0.01);
+      nextValue = Number(clamped.toFixed(decimals));
+    }
+
+    if (this.values.get(id) === nextValue) return false;
+    this.values.set(id, nextValue);
+    def.apply(nextValue, this.runtime);
+    this.#notify(id, nextValue);
+    return true;
+  }
+
+  reset(id) {
+    const def = this.paramMap.get(id);
+    if (!def) return false;
+    return this.set(id, def.default);
+  }
+
+  resetCategory(categoryId) {
+    let changed = false;
+    for (const def of CONFIGURABLE_PARAMS) {
+      if (def.category === categoryId && this.values.get(def.id) !== def.default) {
+        this.values.set(def.id, def.default);
+        def.apply(def.default, this.runtime);
+        changed = true;
+      }
+    }
+    if (changed) this.#notify('*', null);
+    return changed;
+  }
+
+  resetAll() {
+    let changed = false;
+    for (const def of CONFIGURABLE_PARAMS) {
+      if (this.values.get(def.id) !== def.default) {
+        this.values.set(def.id, def.default);
+        def.apply(def.default, this.runtime);
+        changed = true;
+      }
+    }
+    if (changed) this.#notify('*', null);
+    return changed;
+  }
+
+  isModified(id) {
+    const def = this.paramMap.get(id);
+    if (!def) return false;
+    if (def.type === 'number') {
+      return Math.abs(Number(this.values.get(id)) - Number(def.default)) > 1e-6;
+    }
+    return this.values.get(id) !== def.default;
+  }
+
+  getModifiedCount(categoryId = null) {
+    let count = 0;
+    for (const def of CONFIGURABLE_PARAMS) {
+      if (categoryId && def.category !== categoryId) continue;
+      if (this.isModified(def.id)) count++;
+    }
+    return count;
+  }
+
+  subscribe(listener) {
+    if (typeof listener !== 'function') return () => {};
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  #notify(id, value) {
+    for (const fn of this.listeners) {
+      fn(id, value);
+    }
+  }
+}

@@ -140,12 +140,10 @@ export class CollisionsTab {
 
     this.#syncAppearanceFromPrimary();
     this.mannequinA.setVisible(true);
-    this.soundEngine?.setTabActive(true);
     this.onReset();
   }
 
   onDeactivate() {
-    this.soundEngine?.setTabActive(false);
     this.mannequinA?.setVisible(false);
     this.mannequinB?.setVisible(false);
     this.testBall?.setEnabled(false);

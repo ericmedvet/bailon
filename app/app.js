@@ -3,12 +3,14 @@ import { PhysicsWorld } from './physics.js';
 import { Mannequin } from './mannequin.js';
 import { Ball } from './ball.js';
 import { SceneRenderer } from './renderer.js';
-import { SoundEngine } from './sound.js';
+import { SoundEngine, SOUND_EVENTS } from './sound.js';
+import { ParamRegistry } from './params.js';
 import { AestheticsTab } from './tabs/aesthetics-tab.js';
 import { PosesTab } from './tabs/poses-tab.js';
 import { PosesShowTab } from './tabs/poses-show-tab.js';
 import { CollisionsTab } from './tabs/collisions-tab.js';
 import { PlayTab } from './tabs/play-tab.js';
+import { ParamsTab } from './tabs/params-tab.js';
 
 /**
  * Application orchestrator for simulation loop, shared controls, and workspace tabs.
@@ -20,6 +22,12 @@ export class SimulationApp {
     this.sceneRenderer = new SceneRenderer(viewport);
     this.soundEngine = new SoundEngine({
       getCameraPosition: () => this.sceneRenderer.camera.position
+    });
+    this.paramRegistry = new ParamRegistry({
+      physicsWorld: this.physicsWorld,
+      sceneRenderer: this.sceneRenderer,
+      soundEngine: this.soundEngine,
+      refreshMannequinDimensions: () => Mannequin.refreshAllDimensions()
     });
 
     this.tabs = [];
@@ -37,6 +45,8 @@ export class SimulationApp {
 
     this.ball = new Ball(this.sceneRenderer.scene, this.physicsWorld);
     this.ball.setOwner(this.mannequins[0]);
+    this.ball.onSoundEvent = (evt) => this.soundEngine.emit(evt);
+    this.lastPrimaryFallTr = null;
 
     this.isPaused = false;
     this.timeScale = 1.0;
@@ -45,6 +55,7 @@ export class SimulationApp {
     this.#registerTabs();
     this.#buildTabBar();
     this.#bindSharedUI();
+    this.paramRegistry.subscribe(() => this.#updateTabBarStyles());
 
     if (this.tabs.length > 0) {
       this.activateTab(this.tabs[0].id);
@@ -57,7 +68,8 @@ export class SimulationApp {
       ball: this.ball,
       sceneRenderer: this.sceneRenderer,
       physicsWorld: this.physicsWorld,
-      soundEngine: this.soundEngine
+      soundEngine: this.soundEngine,
+      paramRegistry: this.paramRegistry
     };
 
     this.tabs = [
@@ -65,7 +77,8 @@ export class SimulationApp {
       new PosesTab(context),
       new PosesShowTab(context),
       new CollisionsTab(context),
-      new PlayTab(context)
+      new PlayTab(context),
+      new ParamsTab(context)
     ];
   }
 
@@ -99,16 +112,25 @@ export class SimulationApp {
     this.activeTab = nextTab;
     this.activeTab.mount(panelContainer);
     this.activeTab.onActivate?.();
-    this.sceneRenderer.setMeasurementGridVisible(this.activeTab.showMeasurementGrid !== false);
+    this.sceneRenderer.setMeasurementGridVisible(
+      Config.visual.measurementGrid !== 'off' && this.activeTab.showMeasurementGrid !== false
+    );
     this.#updateTabBarStyles();
   }
 
   #updateTabBarStyles() {
+    const modParams = this.paramRegistry?.getModifiedCount() || 0;
     for (const [tabId, btn] of this.tabButtons.entries()) {
+      const tab = this.tabs.find((t) => t.id === tabId);
       const isActive = this.activeTab && this.activeTab.id === tabId;
+      if (tabId === 'params' && tab) {
+        btn.textContent = modParams > 0 ? `${tab.label} (${modParams})` : tab.label;
+      }
       btn.className = isActive
         ? 'px-3 py-1 text-xs font-semibold rounded-md bg-slate-900 text-white transition cursor-pointer'
-        : 'px-3 py-1 text-xs font-medium rounded-md text-slate-600 hover:bg-slate-100 transition cursor-pointer';
+        : tabId === 'params' && modParams > 0
+          ? 'px-3 py-1 text-xs font-semibold rounded-md text-amber-800 bg-amber-50 hover:bg-amber-100 transition cursor-pointer'
+          : 'px-3 py-1 text-xs font-medium rounded-md text-slate-600 hover:bg-slate-100 transition cursor-pointer';
     }
   }
 
@@ -194,7 +216,7 @@ export class SimulationApp {
       const syncSoundBtn = () => {
         const on = this.soundEngine.enabled;
         soundBtn.textContent = on ? '🔊' : '🔇';
-        soundBtn.title = on ? 'Sound On (Play & Collisions)' : 'Sound Off (Play & Collisions)';
+        soundBtn.title = on ? 'Sound On' : 'Sound Off';
         soundBtn.setAttribute('aria-pressed', String(on));
         soundBtn.className = on
           ? 'inline-flex items-center justify-center w-7 h-7 rounded-md border border-slate-900 bg-slate-900 text-white text-xs transition cursor-pointer'
@@ -222,6 +244,22 @@ export class SimulationApp {
         } else {
           for (const mannequin of this.mannequins) {
             mannequin.update(dt);
+            const activeTr = mannequin.poseController.transition;
+            if (
+              activeTr &&
+              activeTr !== this.lastPrimaryFallTr &&
+              (activeTr.customCurve === 'fallToGroundBack' || activeTr.customCurve === 'fallToGroundFront')
+            ) {
+              this.lastPrimaryFallTr = activeTr;
+              this.soundEngine.emit({
+                type: SOUND_EVENTS.VOICE_COLLISION,
+                kind: 'fall',
+                shoulderWidth: mannequin.physique?.shoulderWidth || 'M',
+                fallPose: activeTr.toPose,
+                intensity: 0.5,
+                position: { x: mannequin.rootPosition.x, y: 1.0, z: mannequin.rootPosition.z }
+              });
+            }
           }
           this.ball.update(dt);
           this.activeTab?.onUpdate?.(dt);

@@ -34,8 +34,8 @@ export class SoundEngine {
     this.masterGain = null;
     this.compressor = null;
     this.getCameraPosition = getCameraPosition;
-    this.enabled = true;   // User toggle in top bar
-    this.tabActive = false; // Sound plays only while Play or Collisions tab is active
+    this.enabled = true;   // User toggle in top bar (active across all tabs)
+    this.tabActive = true;
     this.lastDribbleTime = -1;
     this.lastBounceTime = -1;
 
@@ -171,6 +171,7 @@ export class SoundEngine {
    */
   computeDistanceGain(x = 0, y = 0.5, z = 0) {
     const aCfg = Config.audio || {};
+    if (aCfg.distanceAttenuationMode === 'off') return 1.0;
     const refDist = aCfg.refDistance ?? 15.0;
     const scaleDist = Math.max(0.5, aCfg.distanceScale ?? 8.5);
     const minGain = aCfg.minDistanceGain ?? 0.55;
@@ -347,7 +348,7 @@ export class SoundEngine {
   playTurfBounce({ energy = 0.3, x = 0, y = 0.11, z = 0 } = {}) {
     if (!this.#isAudible()) return;
     const now = this.ctx ? this.ctx.currentTime : performance.now() / 1000;
-    if (now - this.lastBounceTime < 0.045) return;
+    if (now - this.lastBounceTime < 0.035) return;
     this.lastBounceTime = now;
 
     const e = this.#clamp01(energy);
@@ -417,7 +418,7 @@ export class SoundEngine {
   playDribbleTap({ pose = 'walkingBall', x = 0, y = 0.15, z = 0 } = {}) {
     if (!this.#isAudible()) return;
     const now = this.ctx ? this.ctx.currentTime : performance.now() / 1000;
-    if (now - this.lastDribbleTime < 0.14) return;
+    if (now - this.lastDribbleTime < 0.045) return;
     this.lastDribbleTime = now;
 
     const isRun = pose === 'runningBall';

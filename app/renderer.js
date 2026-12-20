@@ -14,7 +14,7 @@ export class SceneRenderer {
     this.scene.background = new THREE.Color(Config.colors.background);
     this.scene.fog = new THREE.Fog(Config.colors.background, 32, 68);
 
-    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 120);
+    this.camera = new THREE.PerspectiveCamera(Config.visual?.cameraFov ?? 42, width / height, 0.1, 120);
     this.cameraMode = 'field'; // 'field' (45 deg) | 'broadcast' (30 deg TV pan) | 'follow' (tight close-up)
     this.followTarget = false;
     this._followOffset = new THREE.Vector3(0, 3.6, 5.4);
@@ -189,6 +189,25 @@ export class SceneRenderer {
     this.measurementGridVisible = Boolean(visible);
     if (this.measurementGrid) {
       this.measurementGrid.visible = this.measurementGridVisible;
+    }
+  }
+
+  setShadowQuality(mode) {
+    const enabled = mode !== 'off';
+    if (this.dirLight) {
+      this.dirLight.castShadow = enabled;
+    }
+    if (this.renderer) {
+      this.renderer.shadowMap.enabled = enabled;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+  }
+
+  setCameraFov(fovDeg) {
+    const clamped = Math.max(20, Math.min(85, Number(fovDeg) || 42));
+    if (this.camera && Math.abs(this.camera.fov - clamped) > 0.01) {
+      this.camera.fov = clamped;
+      this.camera.updateProjectionMatrix();
     }
   }
 
