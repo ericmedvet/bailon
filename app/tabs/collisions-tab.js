@@ -58,7 +58,7 @@ const BALL_HEIGHT_OPTIONS = [
  * Strength, and Technique.
  */
 export class CollisionsTab {
-  constructor({ mannequin, ball, sceneRenderer, physicsWorld }) {
+  constructor({ mannequin, ball, sceneRenderer, physicsWorld, soundEngine = null }) {
     this.id = 'collisions';
     this.label = 'Collisions';
     this.managesSimulation = true;
@@ -67,6 +67,7 @@ export class CollisionsTab {
     this.primaryBall = ball;
     this.sceneRenderer = sceneRenderer;
     this.physicsWorld = physicsWorld;
+    this.soundEngine = soundEngine;
 
     this.collisionEngine = new CollisionEngine();
     this.mannequinA = null;
@@ -138,10 +139,12 @@ export class CollisionsTab {
 
     this.#syncAppearanceFromPrimary();
     this.mannequinA.setVisible(true);
+    this.soundEngine?.setTabActive(true);
     this.onReset();
   }
 
   onDeactivate() {
+    this.soundEngine?.setTabActive(false);
     this.mannequinA?.setVisible(false);
     this.mannequinB?.setVisible(false);
     this.testBall?.setEnabled(false);
@@ -245,6 +248,7 @@ export class CollisionsTab {
         dt
       );
       if (events.length > 0) {
+        this.#playBallCollisionSounds(events, this.mannequinA.rootPosition.x);
         this.lastEvent = events[events.length - 1];
         this.#updateReadout();
       }
@@ -260,6 +264,7 @@ export class CollisionsTab {
       dt
     );
     if (events.length > 0) {
+      this.#playMannequinFallSounds(events);
       this.lastEvent = events[events.length - 1];
       this.#updateReadout();
     }
@@ -267,12 +272,57 @@ export class CollisionsTab {
     if (this.setup.hasBallB) {
       this.testBall.update(dt);
       if (this.testBall.mode === 'free') {
-        this.collisionEngine.resolveBallMannequinCollisions(
+        const bEvents = this.collisionEngine.resolveBallMannequinCollisions(
           this.testBall,
           [this.mannequinA, this.mannequinB],
           dt
         );
+        if (bEvents.length > 0) {
+          this.#playBallCollisionSounds(bEvents, this.testBall.freePosition.x);
+        }
       }
+    }
+  }
+
+  #playBallCollisionSounds(events, fallbackX = 0) {
+    if (!this.soundEngine) return;
+    for (const ev of events) {
+      const energy = Math.max(0.08, Math.min(1, (ev.relSpeed || 0) / 18.0));
+      if (ev.controlled) {
+        this.soundEngine.playBallControl({ energy, isHigh: ev.variantCode === 'SH', x: fallbackX });
+      } else {
+        this.soundEngine.playBallRebound({ energy, x: fallbackX });
+      }
+    }
+  }
+
+  #playMannequinFallSounds(events) {
+    if (!this.soundEngine) return;
+    let voiceIdx = 0;
+    for (const ev of events) {
+      const list = ev.vocalizations || ev.falls || [];
+      for (const v of list) {
+        this.soundEngine.playCollisionVocalization({
+          shoulderWidth: v.mannequin.physique?.shoulderWidth || 'M',
+          kind: v.kind || 'fall',
+          fallPose: v.fallPose || 'groundBack',
+          intensity: v.intensity ?? 0.5,
+          x: v.mannequin.rootPosition.x,
+          delaySec: voiceIdx === 0 ? 0 : (0.025 + Math.random() * 0.025) * voiceIdx
+        });
+        voiceIdx++;
+      }
+    }
+  }
+
+  #handleBallSoundEvent(evt) {
+    if (!this.soundEngine || !evt) return;
+    if (evt.type === 'kick') {
+      this.soundEngine.playKick(evt);
+    } else if (evt.type === 'bounce') {
+      this.soundEngine.playTurfBounce(evt);
+    } else if (evt.type === 'dribble') {
+      this.soundEngine.playDribbleTap(evt);
     }
   }
 
@@ -293,6 +343,7 @@ export class CollisionsTab {
     this.testBall = new Ball(this.sceneRenderer.scene, this.physicsWorld);
     this.testBall.releaseToFreePhysics = true;
     this.testBall.bounceAtFieldBounds = true;
+    this.testBall.onSoundEvent = (evt) => this.#handleBallSoundEvent(evt);
     this.testBall.setEnabled(false);
   }
 

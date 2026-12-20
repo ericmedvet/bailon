@@ -208,6 +208,11 @@ export class CollisionEngine {
     let outcomeB = gaitB;
     const hadBallA = hasBallPossession(a);
     const hadBallB = hasBallPossession(b);
+    const falls = [];
+    const computeFallIntensity = (otherWeight, selfWeight) => {
+      const force = vRelN * (otherWeight / Math.max(0.4, selfWeight));
+      return Math.max(0.20, Math.min(1.0, (force - 2.0) / 10.5));
+    };
 
     // 1. Both Walking (W vs W): stop to S (or Sb if carrying ball) with clean separation recoil
     if (gaitA === 'W' && gaitB === 'W') {
@@ -242,8 +247,14 @@ export class CollisionEngine {
         const kb = vRelN * 0.44;
         a.applyCollisionImpulse(-nx * kb * factorA, -nz * kb * factorA, 0);
         b.applyCollisionImpulse(nx * kb * factorB, nz * kb * factorB, 0);
-        if (requestPoseIfIdle(a, 'groundBack')) outcomeA = hadBallA ? '->GB (lost ball)' : '->GB';
-        if (requestPoseIfIdle(b, 'groundBack')) outcomeB = hadBallB ? '->GB (lost ball)' : '->GB';
+        if (requestPoseIfIdle(a, 'groundBack')) {
+          outcomeA = hadBallA ? '->GB (lost ball)' : '->GB';
+          falls.push({ mannequin: a, fallPose: 'groundBack', intensity: computeFallIntensity(wB, wA) });
+        }
+        if (requestPoseIfIdle(b, 'groundBack')) {
+          outcomeB = hadBallB ? '->GB (lost ball)' : '->GB';
+          falls.push({ mannequin: b, fallPose: 'groundBack', intensity: computeFallIntensity(wA, wB) });
+        }
       } else {
         // Intermediate oblique angle (45 deg < incidence < 135 deg)
         const strengthGap = a.strength - b.strength;
@@ -269,7 +280,11 @@ export class CollisionEngine {
           );
           a.applyCollisionImpulse(-nx * kb * factorA, -nz * kb * factorA, stronger === a ? dStrong : 0);
           b.applyCollisionImpulse(nx * kb * factorB, nz * kb * factorB, stronger === b ? dStrong : 0);
-          requestPoseIfIdle(weaker, fallPose);
+          if (requestPoseIfIdle(weaker, fallPose)) {
+            const wStrong = stronger === a ? wA : wB;
+            const wWeak = weaker === a ? wA : wB;
+            falls.push({ mannequin: weaker, fallPose, intensity: computeFallIntensity(wStrong, wWeak) });
+          }
           const fallCode = `${fallPose === 'groundFront' ? '->GF' : '->GB'}${weakerHadBall ? ' (lost ball)' : ''}`;
           const strongCode = `Deflect ${Math.round((dStrong * 180) / Math.PI)}°${strongerHadBall ? ' (keeps)' : ''}`;
           if (weaker === a) {
@@ -321,7 +336,9 @@ export class CollisionEngine {
         const fallPose = hitFromBehind ? 'groundFront' : 'groundBack';
         regime = `R vs ${aIsFast ? gaitB : gaitA} -> Target Falls (${fallPose === 'groundFront' ? 'GF' : 'GB'})`;
         slow.applyCollisionImpulse(nX * vRelN * 0.65 * factorSlow, nZ * vRelN * 0.65 * factorSlow, 0);
-        requestPoseIfIdle(slow, fallPose);
+        if (requestPoseIfIdle(slow, fallPose)) {
+          falls.push({ mannequin: slow, fallPose, intensity: computeFallIntensity(wFast, wSlow) });
+        }
         slowOutcome = `${fallPose === 'groundFront' ? '->GF' : '->GB'}${slowHadBall ? ' (lost ball)' : ''}`;
       } else {
         regime = `R vs ${aIsFast ? gaitB : gaitA} -> Target Holds`;
@@ -356,12 +373,27 @@ export class CollisionEngine {
       }
     }
 
+    // Build vocalization list for all involved mannequins:
+    // fallen mannequins get longer two-note 'fall' vocalizations; non-fallen mannequins get short 'bump' grunts.
+    const fallenSet = new Set(falls.map((f) => f.mannequin));
+    const vocalizations = [...falls.map((f) => ({ ...f, kind: 'fall' }))];
+    if (!fallenSet.has(a)) {
+      const bumpIntA = Math.max(0.15, Math.min(0.85, (vRelN * (wB / Math.max(0.4, wA)) - 0.6) / 9.5));
+      vocalizations.push({ mannequin: a, kind: 'bump', fallPose: 'groundBack', intensity: bumpIntA });
+    }
+    if (!fallenSet.has(b)) {
+      const bumpIntB = Math.max(0.15, Math.min(0.85, (vRelN * (wA / Math.max(0.4, wB)) - 0.6) / 9.5));
+      vocalizations.push({ mannequin: b, kind: 'bump', fallPose: 'groundBack', intensity: bumpIntB });
+    }
+
     return {
       regime,
       incidenceDeg: Math.round(incidenceDeg),
       vRelN: Number(vRelN.toFixed(2)),
       outcomeA,
-      outcomeB
+      outcomeB,
+      falls,
+      vocalizations
     };
   }
 

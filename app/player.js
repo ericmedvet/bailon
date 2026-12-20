@@ -506,6 +506,7 @@ export class PlayerController {
 
     ctrl.requestPose(targetPose, {
       kickSpeed: params.kickSpeedKey,
+      kickAction: params.isShoot ? 'shoot' : 'pass',
       angleRad: this.aimAngleRad,
       freeLaunchVelocity: params.freeLaunchVelocity
     });
@@ -537,6 +538,7 @@ export class PlayerController {
 
     const started = ctrl.requestPose(currentPose, {
       kickSpeed: params.kickSpeedKey,
+      kickAction: params.isShoot ? 'shoot' : 'pass',
       angleRad: snap.aimAngleRad,
       liveFirstTouch: true,
       arrivalWorldPos: ballWorldPos,

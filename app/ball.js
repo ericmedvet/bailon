@@ -91,6 +91,9 @@ export class Ball {
     this.fieldLength = Config.field.length;
     this.fieldWidth = Config.field.width;
     this.liveCatch = null;
+    this.onSoundEvent = null;
+    this._prevDribblePushing = false;
+    this._prevJugglePhase = 0;
 
     const geometry = new THREE.SphereGeometry(this.radius, 28, 22);
     const material = new THREE.MeshStandardMaterial({
@@ -141,6 +144,8 @@ export class Ball {
     this.liveCatch = null;
     this.lastKickerId = null;
     this.kickIgnoreTimer = 0;
+    this._prevDribblePushing = false;
+    this._prevJugglePhase = 0;
     this.bounceAtFieldBounds = Boolean(bounceAtBounds);
     this.fieldLength = fieldLength;
     this.fieldWidth = fieldWidth;
@@ -209,6 +214,8 @@ export class Ball {
     this.liveCatch = null;
     this.lastKickerId = null;
     this.kickIgnoreTimer = 0;
+    this._prevDribblePushing = false;
+    this._prevJugglePhase = 0;
     if (this.mode === 'in-control' && this.owner) {
       this.update(0);
     }
@@ -271,7 +278,13 @@ export class Ball {
     const legScale = d.hipHeight / REFERENCE_LEG_LENGTH;
 
     if (params.juggling) {
-      const u = ((phase % TWO_PI) + TWO_PI) % TWO_PI / TWO_PI;
+      const normPhi = ((phase % TWO_PI) + TWO_PI) % TWO_PI;
+      if (this.onSoundEvent && this._prevJugglePhase > Math.PI * 1.5 && normPhi < Math.PI * 0.5) {
+        this.onSoundEvent({ type: 'dribble', pose: poseName, x: this.owner.rootPosition.x });
+      }
+      this._prevJugglePhase = normPhi;
+
+      const u = normPhi / TWO_PI;
       const parabola = 4 * u * (1 - u); // exact ballistic arc: 0 at foot tap, 1 at hip-height apex
       const anchor = computeJugglingAnchor(d);
       const contactBallY = anchor.tapInstepTopY + this.radius + (params.tapClearance ?? 0.015);
@@ -282,6 +295,10 @@ export class Ball {
     }
 
     const { extension: s, isPushing, outboundT } = this.#evaluateElasticExtension(phase, params);
+    if (this.onSoundEvent && isPushing && !this._prevDribblePushing) {
+      this.onSoundEvent({ type: 'dribble', pose: poseName, x: this.owner.rootPosition.x });
+    }
+    this._prevDribblePushing = isPushing;
     const minGap = params.minGap;
     const maxGap = params.maxGap * legScale;
     const gap = lerp(minGap, maxGap, s);
@@ -421,6 +438,14 @@ export class Ball {
       });
       this.lastKickerId = kicker.spawnConfig?.id || null;
       this.kickIgnoreTimer = Config.player?.kickIgnoreSeconds ?? 0.28;
+
+      if (this.onSoundEvent) {
+        const launchSpeed = Math.hypot(vel.x, vel.y, vel.z);
+        const action = tr.kickAction || (tr.kickType === 'pass' ? 'pass' : 'shoot');
+        const maxRef = action === 'shoot' ? 28.0 : 16.0;
+        const energy = Math.max(0.08, Math.min(1, (launchSpeed - 4.0) / Math.max(1, maxRef - 4.0)));
+        this.onSoundEvent({ type: 'kick', action, kickType: tr.kickType, energy, x: startWorldPos.x });
+      }
       return;
     }
 
@@ -735,6 +760,11 @@ export class Ball {
       if (this.freePosition.y <= r) {
         this.freePosition.y = r;
         if (this.freeVelocity.y < -bounceStopVy) {
+          const impactVy = Math.abs(this.freeVelocity.y);
+          if (this.onSoundEvent) {
+            const energy = Math.max(0.05, Math.min(1, (impactVy - bounceStopVy) / 8.5));
+            this.onSoundEvent({ type: 'bounce', energy, x: this.freePosition.x });
+          }
           this.freeVelocity.y = -this.freeVelocity.y * restitution;
           this.freeVelocity.x *= bounceFriction;
           this.freeVelocity.z *= bounceFriction;

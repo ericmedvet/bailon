@@ -27,7 +27,7 @@ const BAR_PLACEMENT_OPTIONS = [
  * (in-control -> free), Stamina/Speed mechanics, and configurable HUD/Floating bars.
  */
 export class PlayTab {
-  constructor({ mannequin, ball, sceneRenderer, physicsWorld }) {
+  constructor({ mannequin, ball, sceneRenderer, physicsWorld, soundEngine = null }) {
     this.id = 'play';
     this.label = 'Play';
     this.managesSimulation = true;
@@ -36,6 +36,7 @@ export class PlayTab {
     this.primaryBall = ball;
     this.sceneRenderer = sceneRenderer;
     this.physicsWorld = physicsWorld;
+    this.soundEngine = soundEngine;
 
     this.keyboardProvider = new KeyboardInputProvider('wasd');
     this.gamepadProvider = new GamepadInputProvider(0, {
@@ -45,6 +46,7 @@ export class PlayTab {
     this.playMannequin = null;
     this.playBall = null;
     this.playerController = null;
+    this.lastVocalizedFallTr = null;
 
     this.settings = {
       inputMode: 'wasd', // 'wasd' | 'arrows' | 'gamepad1'
@@ -112,6 +114,7 @@ export class PlayTab {
     this.playMannequin.setVisible(true);
     this.playBall.setEnabled(true);
     this.isActive = true;
+    this.soundEngine?.setTabActive(true);
     this.#syncActiveInputProvider();
 
     const viewport = document.getElementById('viewport-container');
@@ -136,6 +139,7 @@ export class PlayTab {
     }
 
     this.isActive = false;
+    this.soundEngine?.setTabActive(false);
     this.keyboardProvider.setEnabled(false);
     this.gamepadProvider.setEnabled(false);
     this.playMannequin?.setVisible(false);
@@ -222,14 +226,44 @@ export class PlayTab {
     if (!this.playMannequin || !this.playBall || !this.playerController) return;
 
     const input = this.#getActiveInputProvider().getState();
+    if (input.pass || input.shoot || input.sprint) {
+      this.soundEngine?.unlock();
+    }
     const hasBall = this.playBall.mode === 'in-control' && this.playBall.owner === this.playMannequin;
 
     this.playerController.update(dt, input, hasBall, this.playBall);
     this.playMannequin.update(dt);
     this.playBall.update(dt);
 
+    // Vocalize any fall (GB/GF) on the Play mannequin (default medium intensity 0.5 when non-collision)
+    const activeTr = this.playMannequin.poseController.transition;
+    if (
+      activeTr &&
+      activeTr !== this.lastVocalizedFallTr &&
+      (activeTr.customCurve === 'fallToGroundBack' || activeTr.customCurve === 'fallToGroundFront')
+    ) {
+      this.lastVocalizedFallTr = activeTr;
+      this.soundEngine?.playFallVocalization({
+        shoulderWidth: this.playMannequin.physique?.shoulderWidth || 'M',
+        fallPose: activeTr.toPose,
+        intensity: 0.5,
+        x: this.playMannequin.rootPosition.x
+      });
+    }
+
     if (this.playBall.mode === 'free' && !this.playerController.suppressBallAutoControl) {
-      this.collisionEngine.resolveBallMannequinCollisions(this.playBall, [this.playMannequin], dt);
+      const events = this.collisionEngine.resolveBallMannequinCollisions(this.playBall, [this.playMannequin], dt);
+      if (this.soundEngine && events.length > 0) {
+        for (const ev of events) {
+          const energy = Math.max(0.08, Math.min(1, (ev.relSpeed || 0) / 18.0));
+          const x = this.playMannequin.rootPosition.x;
+          if (ev.controlled) {
+            this.soundEngine.playBallControl({ energy, isHigh: ev.variantCode === 'SH', x });
+          } else {
+            this.soundEngine.playBallRebound({ energy, x });
+          }
+        }
+      }
     }
 
     this.#updateBarsAndStatus(input);
@@ -248,9 +282,21 @@ export class PlayTab {
     this.playBall = new Ball(this.sceneRenderer.scene, this.physicsWorld);
     this.playBall.releaseToFreePhysics = true;
     this.playBall.bounceAtFieldBounds = true;
+    this.playBall.onSoundEvent = (evt) => this.#handleBallSoundEvent(evt);
     this.playBall.setEnabled(false);
 
     this.playerController = new PlayerController(this.playMannequin);
+  }
+
+  #handleBallSoundEvent(evt) {
+    if (!this.soundEngine || !evt) return;
+    if (evt.type === 'kick') {
+      this.soundEngine.playKick(evt);
+    } else if (evt.type === 'bounce') {
+      this.soundEngine.playTurfBounce(evt);
+    } else if (evt.type === 'dribble') {
+      this.soundEngine.playDribbleTap(evt);
+    }
   }
 
   #dropFreeBallInFront() {

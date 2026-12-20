@@ -3,6 +3,7 @@ import { PhysicsWorld } from './physics.js';
 import { Mannequin } from './mannequin.js';
 import { Ball } from './ball.js';
 import { SceneRenderer } from './renderer.js';
+import { SoundEngine } from './sound.js';
 import { AestheticsTab } from './tabs/aesthetics-tab.js';
 import { PosesTab } from './tabs/poses-tab.js';
 import { PosesShowTab } from './tabs/poses-show-tab.js';
@@ -15,6 +16,7 @@ import { PlayTab } from './tabs/play-tab.js';
 export class SimulationApp {
   constructor() {
     this.physicsWorld = new PhysicsWorld();
+    this.soundEngine = new SoundEngine();
     const viewport = document.getElementById('viewport-container') || document.body;
     this.sceneRenderer = new SceneRenderer(viewport);
 
@@ -52,7 +54,8 @@ export class SimulationApp {
       mannequin: this.mannequins[0],
       ball: this.ball,
       sceneRenderer: this.sceneRenderer,
-      physicsWorld: this.physicsWorld
+      physicsWorld: this.physicsWorld,
+      soundEngine: this.soundEngine
     };
 
     this.tabs = [
@@ -113,6 +116,7 @@ export class SimulationApp {
 
   #bindSharedUI() {
     const resetBtn = document.getElementById('btn-reset');
+    const soundBtn = document.getElementById('btn-sound');
     const speedBtns = document.querySelectorAll('.speed-btn');
     const cameraBtns = document.querySelectorAll('.camera-btn');
     const sidebar = document.getElementById('ui-sidebar');
@@ -183,6 +187,23 @@ export class SimulationApp {
       }
       this.activeTab?.syncAll?.();
     });
+
+    if (soundBtn) {
+      const syncSoundBtn = () => {
+        const on = this.soundEngine.enabled;
+        soundBtn.textContent = on ? '🔊' : '🔇';
+        soundBtn.title = on ? 'Sound On (Play & Collisions)' : 'Sound Off (Play & Collisions)';
+        soundBtn.setAttribute('aria-pressed', String(on));
+        soundBtn.className = on
+          ? 'inline-flex items-center justify-center w-7 h-7 rounded-md border border-slate-900 bg-slate-900 text-white text-xs transition cursor-pointer'
+          : 'inline-flex items-center justify-center w-7 h-7 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-500 text-xs transition cursor-pointer';
+      };
+      soundBtn.addEventListener('click', () => {
+        this.soundEngine.setEnabled(!this.soundEngine.enabled);
+        syncSoundBtn();
+      });
+      syncSoundBtn();
+    }
   }
 
   start() {
