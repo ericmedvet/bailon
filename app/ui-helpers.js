@@ -221,6 +221,15 @@ export function buildStaminaStarsRow(getStamina, setStamina, { label = 'Stamina'
   });
 }
 
+export function buildAgilityStarsRow(getAgility, setAgility, { label = 'Agility', onChange = null } = {}) {
+  return buildStarRatingRow(getAgility, setAgility, {
+    label,
+    min: Config.sport.minAgility ?? 1,
+    max: Config.sport.maxAgility ?? 5,
+    onChange
+  });
+}
+
 export function buildSportCharacteristicsSection(mannequin) {
   const section = createControlSection('Sport Characteristics');
   const footRow = document.createElement('div');
@@ -250,6 +259,10 @@ export function buildSportCharacteristicsSection(mannequin) {
     () => mannequin.stamina,
     (val) => mannequin.setStamina(val)
   );
+  const agilityControl = buildAgilityStarsRow(
+    () => mannequin.agility,
+    (val) => mannequin.setAgility(val)
+  );
 
   const sync = () => {
     for (const [value, btn] of Object.entries(buttons)) {
@@ -259,6 +272,7 @@ export function buildSportCharacteristicsSection(mannequin) {
     techniqueControl.sync();
     speedControl.sync();
     staminaControl.sync();
+    agilityControl.sync();
   };
 
   [
@@ -284,8 +298,9 @@ export function buildSportCharacteristicsSection(mannequin) {
   section.appendChild(techniqueControl.row);
   section.appendChild(speedControl.row);
   section.appendChild(staminaControl.row);
+  section.appendChild(agilityControl.row);
 
-  return { section, buttons, strengthControl, techniqueControl, speedControl, staminaControl, sync };
+  return { section, buttons, strengthControl, techniqueControl, speedControl, staminaControl, agilityControl, sync };
 }
 
 export function buildPoseSelectionSection(

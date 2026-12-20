@@ -256,7 +256,10 @@ export const Config = {
     maxSpeed: 5,
     defaultStamina: 3,
     minStamina: 1,
-    maxStamina: 5
+    maxStamina: 5,
+    defaultAgility: 3,
+    minAgility: 1,
+    maxAgility: 5
   },
   player: {
     // Speed rating (1..5 stars) scales ONLY running (R / Rb), never walking (W / Wb)
@@ -266,10 +269,10 @@ export const Config = {
     staminaRecoverStandRate: 0.24,   // +24%/s while standing (~4.2s full recharge)
     staminaRecoverWalkRate: 0.14,    // +14%/s while walking (~7.1s full recharge)
     staminaExhaustedThreshold: 0.18, // Must recover to 18% after emptying before sprinting again
-    turnRateStand: 10.5,             // rad/s
-    turnRateWalk: 9.2,               // rad/s
-    turnRateRun: 6.2,                // rad/s
-    turnRateJuggle: 5.5,             // rad/s while rotating in place in SJb
+    turnRateStandMax: 10.0,          // rad/s at 5★ Agility, standing without ball (S)
+    turnRateRunMax: 3.0,             // rad/s at 5★ Agility, sprinting without ball (R)
+    agilityTurnMinFactor: 0.40,      // 1★ Agility turn-rate multiplier (linear 1★..5★ -> min..1.0)
+    ballPossessionTurnFactor: 0.78,  // Turn-rate multiplier when in ball possession (Sb/SJb/Wb/Rb)
     juggleDoubleTapWindow: 0.38,     // Max seconds between two C taps in Sb to enter SJb
     kickChargeDuration: 0.375,       // Seconds to reach 100% kick/pass charge
     maxKickAimAngleDeg: 45,          // Max left/right deflection from locked heading while charging
@@ -729,7 +732,7 @@ export const Config = {
   },
   // Single mannequin spawn configuration
   mannequins: [
-    { id: 'P1', name: 'Player 1', x: 0.0, z: 0.0, heading: 0.0, preferredFoot: 'right', strength: 3, technique: 3, speed: 3, stamina: 3, shirtColor: 0x2563eb, shortColor: 0x1e293b, pose: 'standing' }
+    { id: 'P1', name: 'Player 1', x: 0.0, z: 0.0, heading: 0.0, preferredFoot: 'right', strength: 3, technique: 3, speed: 3, stamina: 3, agility: 3, shirtColor: 0x2563eb, shortColor: 0x1e293b, pose: 'standing' }
   ],
   mannequinProportions: {
     headRadiusRatio: 0.155,

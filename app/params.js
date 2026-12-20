@@ -177,33 +177,61 @@ export const CONFIGURABLE_PARAMS = [
     unit: 'm/s',
     apply(v) { Config.poses.runningBall.translationalSpeed = v; }
   },
-  // Angular steering responsiveness while walking.
+  // Maximum angular turn rate at 5★ Agility while standing without the ball (S); W interpolates linearly to Sprint.
   {
-    id: 'player.turnRateWalk',
+    id: 'player.turnRateStandMax',
     category: 'locomotion',
-    label: 'Walk Turn Rate',
-    description: 'Maximum yaw turning rate when changing direction while walking.',
+    label: 'Stand Turn Rate (5★, No Ball)',
+    description: 'Reference 5★ Agility angular turn rate while standing without the ball (linearly interpolated down to Sprint).',
     type: 'number',
-    default: 9.2,
-    min: 3.0,
-    max: 16.0,
-    step: 0.2,
+    default: 10.0,
+    min: 5.0,
+    max: 18.0,
+    step: 0.5,
     unit: 'rad/s',
-    apply(v) { Config.player.turnRateWalk = v; }
+    apply(v) { Config.player.turnRateStandMax = v; }
   },
-  // Angular steering responsiveness while sprinting (tighter turning radius at lower values).
+  // Maximum angular turn rate at 5★ Agility while sprinting without the ball (R).
   {
-    id: 'player.turnRateRun',
+    id: 'player.turnRateRunMax',
     category: 'locomotion',
-    label: 'Sprint Turn Rate',
-    description: 'Maximum yaw turning rate when steering at full sprint speed.',
+    label: 'Sprint Turn Rate (5★, No Ball)',
+    description: 'Reference 5★ Agility angular turn rate while sprinting without the ball.',
     type: 'number',
-    default: 6.2,
-    min: 2.0,
-    max: 12.0,
+    default: 3.0,
+    min: 1.5,
+    max: 10.0,
     step: 0.2,
     unit: 'rad/s',
-    apply(v) { Config.player.turnRateRun = v; }
+    apply(v) { Config.player.turnRateRunMax = v; }
+  },
+  // Turn-rate multiplier for a 1★ Agility player relative to 5★ (linear scaling from 1★ to 5★ = 1.0×).
+  {
+    id: 'player.agilityTurnMinFactor',
+    category: 'locomotion',
+    label: 'Agility Min Turn Factor (1★)',
+    description: 'Turn-rate multiplier for 1★ Agility relative to 5★ (scales linearly up to 1.0× at 5★).',
+    type: 'number',
+    default: 0.40,
+    min: 0.20,
+    max: 0.95,
+    step: 0.05,
+    unit: '×',
+    apply(v) { Config.player.agilityTurnMinFactor = v; }
+  },
+  // Turn-rate multiplier applied when the player has ball possession (Sb, SJb, Wb, Rb).
+  {
+    id: 'player.ballPossessionTurnFactor',
+    category: 'locomotion',
+    label: 'Ball Possession Turn Factor',
+    description: 'Turn-rate multiplier applied whenever turning in ball possession (Sb, SJb, Wb, Rb).',
+    type: 'number',
+    default: 0.78,
+    min: 0.40,
+    max: 1.00,
+    step: 0.02,
+    unit: '×',
+    apply(v) { Config.player.ballPossessionTurnFactor = v; }
   },
   // Percentage of stamina recovered per second while standing still.
   {

@@ -113,6 +113,12 @@ export class Mannequin {
       Config.sport.maxStamina,
       Config.sport.defaultStamina
     );
+    this.agility = this.#clampSportRating(
+      spawnConfig.agility ?? Config.sport.defaultAgility,
+      Config.sport.minAgility,
+      Config.sport.maxAgility,
+      Config.sport.defaultAgility
+    );
     this.parts = {};
 
     this.physique = { ...Config.defaultPhysique };
@@ -204,6 +210,15 @@ export class Mannequin {
       Config.sport.minStamina,
       Config.sport.maxStamina,
       Config.sport.defaultStamina
+    );
+  }
+
+  setAgility(value) {
+    this.agility = this.#clampSportRating(
+      value,
+      Config.sport.minAgility,
+      Config.sport.maxAgility,
+      Config.sport.defaultAgility
     );
   }
 
@@ -435,6 +450,9 @@ export class Mannequin {
     if (typeof source.stamina === 'number') {
       this.setStamina(source.stamina);
     }
+    if (typeof source.agility === 'number') {
+      this.setAgility(source.agility);
+    }
 
     if (physiqueChanged) {
       this.dimensions = computeBodyDimensions(this.physique);
@@ -479,6 +497,12 @@ export class Mannequin {
       Config.sport.minStamina,
       Config.sport.maxStamina,
       Config.sport.defaultStamina
+    );
+    this.agility = this.#clampSportRating(
+      this.spawnConfig.agility ?? Config.sport.defaultAgility,
+      Config.sport.minAgility,
+      Config.sport.maxAgility,
+      Config.sport.defaultAgility
     );
     this.poseController.setPreferredFoot(this.preferredFoot);
     this.#syncRunSpeedMultiplier();

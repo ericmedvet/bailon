@@ -9,6 +9,30 @@ function wrapPlayerAngle(angle) {
 }
 
 /**
+ * Computes player angular turn rate (rad/s) linearly from locomotion mode
+ * (0: S/Sb/SJb, 1: W/Wb, 2: R/Rb), ball possession (false -> 1.0, true -> ballPossessionTurnFactor),
+ * and Agility star rating (1★ -> agilityTurnMinFactor, 5★ -> 1.0).
+ */
+export function computePlayerTurnRate(modeIndex, hasBall, agilityRating = Config.sport?.defaultAgility ?? 3) {
+  const pCfg = Config.player || {};
+  const sCfg = Config.sport || {};
+  const standRate = pCfg.turnRateStandMax ?? 10.0;
+  const runRate = pCfg.turnRateRunMax ?? 3.0;
+  const modeU = Math.max(0, Math.min(1, modeIndex / 2));
+  const baseModeRate = lerp(standRate, runRate, modeU);
+
+  const minAg = sCfg.minAgility ?? 1;
+  const maxAg = sCfg.maxAgility ?? 5;
+  const clampedAg = Math.max(minAg, Math.min(maxAg, Number(agilityRating) || 3));
+  const agU = (clampedAg - minAg) / Math.max(1, maxAg - minAg);
+  const agMinFactor = pCfg.agilityTurnMinFactor ?? 0.40;
+  const agFactor = agMinFactor + agU * (1.0 - agMinFactor);
+
+  const ballFactor = hasBall ? (pCfg.ballPossessionTurnFactor ?? 0.78) : 1.0;
+  return Math.max(0.5, baseModeRate * agFactor * ballFactor);
+}
+
+/**
  * Player gameplay controller wrapping a Mannequin:
  * translates an InputProvider state (direction + A Pass / B Shoot / C Sprint)
  * into locomotion, heading steering, stamina management, in-possession charge-and-aim kicks,
@@ -154,7 +178,7 @@ export class PlayerController {
         if (input.hasMove && dt > 0) {
           const targetHeading = Math.atan2(input.moveX, input.moveZ);
           const diff = wrapPlayerAngle(targetHeading - m.heading);
-          const turnRate = pCfg.turnRateJuggle ?? 5.5;
+          const turnRate = computePlayerTurnRate(0, true, m.agility);
           m.heading += Math.sign(diff) * Math.min(Math.abs(diff), turnRate * dt);
         }
         return;
@@ -383,11 +407,8 @@ export class PlayerController {
     if (input.hasMove) {
       const targetHeading = Math.atan2(input.moveX, input.moveZ);
       const diff = wrapPlayerAngle(targetHeading - m.heading);
-      const turnRate = isRunning
-        ? (pCfg.turnRateRun ?? 6.2)
-        : isWalking
-          ? (pCfg.turnRateWalk ?? 9.2)
-          : (pCfg.turnRateStand ?? 10.5);
+      const modeIndex = isRunning ? 2 : isWalking ? 1 : 0;
+      const turnRate = computePlayerTurnRate(modeIndex, hasBall, m.agility);
       const turnStep = Math.sign(diff) * Math.min(Math.abs(diff), turnRate * dt);
       m.heading += turnStep;
 

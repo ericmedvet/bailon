@@ -153,6 +153,7 @@ export class PlayTab {
       this.primaryMannequin.setTechnique(this.playMannequin.technique);
       this.primaryMannequin.setSpeed(this.playMannequin.speed);
       this.primaryMannequin.setStamina(this.playMannequin.stamina);
+      this.primaryMannequin.setAgility(this.playMannequin.agility);
     }
 
     this.isActive = false;

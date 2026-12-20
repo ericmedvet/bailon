@@ -206,8 +206,11 @@ export class PosesShowTab {
     const minSt = Config.sport.minStamina ?? 1;
     const maxSt = Config.sport.maxStamina ?? 5;
     const stamina = minSt + Math.floor(Math.random() * (maxSt - minSt + 1));
+    const minAg = Config.sport.minAgility ?? 1;
+    const maxAg = Config.sport.maxAgility ?? 5;
+    const agility = minAg + Math.floor(Math.random() * (maxAg - minAg + 1));
 
-    return { physique, headFeatures, appearance, kit, preferredFoot, strength, technique, speed, stamina };
+    return { physique, headFeatures, appearance, kit, preferredFoot, strength, technique, speed, stamina, agility };
   }
 
   #randomizeAllAppearances() {
