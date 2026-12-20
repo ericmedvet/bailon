@@ -133,3 +133,199 @@ export class KeyboardInputProvider {
     };
   }
 }
+
+export const GAMEPAD_MAPPING = {
+  stickXAxis: 0,
+  stickYAxis: 1,
+  deadzone: 0.20,
+  passButton: 0,    // B0 -> A · Pass
+  shootButton: 2,   // B2 -> B · Shoot
+  sprintButton: 7,  // B7 -> C · Sprint (digital or analog trigger)
+  triggerThreshold: 0.35
+};
+
+/**
+ * W3C Gamepad API implementation of the InputProvider interface with an active
+ * requestAnimationFrame polling loop and radial deadzone handling for L-stick.
+ */
+export class GamepadInputProvider {
+  constructor(slotIndex = 0, { onConnectionChange = null } = {}) {
+    this.slotIndex = slotIndex;
+    this.onConnectionChange = onConnectionChange;
+    this.enabled = false;
+    this.rafId = null;
+    this.connected = false;
+    this.gamepadId = '';
+    this.activeIndex = null;
+
+    this.latestState = this.#createIdleState();
+
+    this._onConnected = (evt) => this.#handleConnectionEvent(evt, true);
+    this._onDisconnected = (evt) => this.#handleConnectionEvent(evt, false);
+    this._pollLoop = () => {
+      if (!this.enabled) return;
+      this.poll();
+      this.rafId = requestAnimationFrame(this._pollLoop);
+    };
+  }
+
+  #createIdleState() {
+    return {
+      moveX: 0,
+      moveZ: 0,
+      hasMove: false,
+      pass: false,
+      shoot: false,
+      sprint: false,
+      stickX: 0,
+      stickY: 0,
+      sprintValue: 0,
+      connected: this.connected,
+      gamepadId: this.gamepadId,
+      activeActions: { up: false, down: false, left: false, right: false, pass: false, shoot: false, sprint: false }
+    };
+  }
+
+  setEnabled(enabled) {
+    const next = Boolean(enabled);
+    if (next === this.enabled) return;
+    this.enabled = next;
+
+    if (this.enabled) {
+      if (typeof window !== 'undefined') {
+        window.addEventListener('gamepadconnected', this._onConnected);
+        window.addEventListener('gamepaddisconnected', this._onDisconnected);
+      }
+      this.poll();
+      if (typeof requestAnimationFrame === 'function') {
+        this.rafId = requestAnimationFrame(this._pollLoop);
+      }
+    } else {
+      if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = null;
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('gamepadconnected', this._onConnected);
+        window.removeEventListener('gamepaddisconnected', this._onDisconnected);
+      }
+      this.latestState = this.#createIdleState();
+    }
+  }
+
+  #handleConnectionEvent(evt, isConnected) {
+    const pad = evt?.gamepad;
+    if (isConnected && pad && (this.activeIndex === null || pad.index === this.slotIndex)) {
+      this.activeIndex = pad.index;
+    } else if (!isConnected && pad && pad.index === this.activeIndex) {
+      this.activeIndex = null;
+    }
+    this.poll();
+  }
+
+  #findTargetGamepad() {
+    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
+      return null;
+    }
+    const pads = navigator.getGamepads() || [];
+    if (this.activeIndex !== null && pads[this.activeIndex]?.connected) {
+      return pads[this.activeIndex];
+    }
+    if (pads[this.slotIndex]?.connected) {
+      this.activeIndex = this.slotIndex;
+      return pads[this.slotIndex];
+    }
+    // Fallback to the first connected gamepad if the browser assigned another slot index
+    for (let i = 0; i < pads.length; i++) {
+      if (pads[i]?.connected) {
+        this.activeIndex = i;
+        return pads[i];
+      }
+    }
+    return null;
+  }
+
+  #readButton(pad, idx, threshold = 0.5) {
+    const btn = pad.buttons?.[idx];
+    if (!btn) return { pressed: false, value: 0 };
+    const value = typeof btn.value === 'number' ? btn.value : (btn.pressed ? 1 : 0);
+    const pressed = Boolean(btn.pressed) || value >= threshold;
+    return { pressed, value };
+  }
+
+  poll() {
+    const pad = this.#findTargetGamepad();
+    const prevConnected = this.connected;
+    const prevId = this.gamepadId;
+
+    if (!pad) {
+      this.connected = false;
+      this.gamepadId = '';
+      this.latestState = this.#createIdleState();
+      if (prevConnected !== this.connected || prevId !== this.gamepadId) {
+        this.onConnectionChange?.({ connected: false, id: '' });
+      }
+      return this.latestState;
+    }
+
+    this.connected = true;
+    this.gamepadId = pad.id || `Gamepad ${pad.index + 1}`;
+    if (prevConnected !== this.connected || prevId !== this.gamepadId) {
+      this.onConnectionChange?.({ connected: true, id: this.gamepadId });
+    }
+
+    const rawX = pad.axes?.[GAMEPAD_MAPPING.stickXAxis] || 0;
+    const rawY = pad.axes?.[GAMEPAD_MAPPING.stickYAxis] || 0;
+    const mag = Math.hypot(rawX, rawY);
+    const dz = GAMEPAD_MAPPING.deadzone;
+
+    let moveX = 0;
+    let moveZ = 0;
+    let hasMove = false;
+    let stickX = 0;
+    let stickY = 0;
+
+    if (mag >= dz) {
+      const clampedMag = Math.min(1, mag);
+      const eff = (clampedMag - dz) / Math.max(0.001, 1 - dz);
+      moveX = rawX / mag;
+      moveZ = rawY / mag;
+      hasMove = true;
+      stickX = moveX * eff;
+      stickY = moveZ * eff;
+    }
+
+    const passBtn = this.#readButton(pad, GAMEPAD_MAPPING.passButton, 0.5);
+    const shootBtn = this.#readButton(pad, GAMEPAD_MAPPING.shootButton, 0.5);
+    const sprintBtn = this.#readButton(pad, GAMEPAD_MAPPING.sprintButton, GAMEPAD_MAPPING.triggerThreshold);
+
+    this.latestState = {
+      moveX,
+      moveZ,
+      hasMove,
+      pass: passBtn.pressed,
+      shoot: shootBtn.pressed,
+      sprint: sprintBtn.pressed,
+      stickX,
+      stickY,
+      sprintValue: sprintBtn.value,
+      connected: true,
+      gamepadId: this.gamepadId,
+      activeActions: {
+        up: hasMove && moveZ < -0.35,
+        down: hasMove && moveZ > 0.35,
+        left: hasMove && moveX < -0.35,
+        right: hasMove && moveX > 0.35,
+        pass: passBtn.pressed,
+        shoot: shootBtn.pressed,
+        sprint: sprintBtn.pressed
+      }
+    };
+    return this.latestState;
+  }
+
+  getState() {
+    if (!this.enabled) return this.#createIdleState();
+    return this.poll();
+  }
+}

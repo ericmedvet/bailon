@@ -2,13 +2,19 @@ import { Config } from '../config.js';
 import { Mannequin } from '../mannequin.js';
 import { Ball } from '../ball.js';
 import { CollisionEngine } from '../collisions.js';
-import { KEYMAP_PRESETS, KeyboardInputProvider } from '../input.js';
+import { KEYMAP_PRESETS, KeyboardInputProvider, GamepadInputProvider } from '../input.js';
 import { PlayerController } from '../player.js';
 import {
   createControlSection,
   styleToggleButton,
   buildSportCharacteristicsSection
 } from '../ui-helpers.js';
+
+const INPUT_MODE_OPTIONS = [
+  { key: 'wasd',     label: 'WASD' },
+  { key: 'arrows',   label: 'Arrows' },
+  { key: 'gamepad1', label: 'Gamepad 1' }
+];
 
 const BAR_PLACEMENT_OPTIONS = [
   { key: 'hud',      label: 'HUD' },
@@ -31,21 +37,31 @@ export class PlayTab {
     this.sceneRenderer = sceneRenderer;
     this.physicsWorld = physicsWorld;
 
-    this.inputProvider = new KeyboardInputProvider('wasd');
+    this.keyboardProvider = new KeyboardInputProvider('wasd');
+    this.gamepadProvider = new GamepadInputProvider(0, {
+      onConnectionChange: () => this.#updateGamepadStatusBadge()
+    });
     this.collisionEngine = new CollisionEngine();
     this.playMannequin = null;
     this.playBall = null;
     this.playerController = null;
 
     this.settings = {
-      keymap: 'wasd',
+      inputMode: 'wasd', // 'wasd' | 'arrows' | 'gamepad1'
       staminaPlacement: 'hud',
       powerPlacement: 'floating'
     };
 
     this.rootEl = null;
-    this.keymapButtons = {};
+    this.isActive = false;
+    this.inputModeButtons = {};
+    this.keyboardDiagramEl = null;
+    this.gamepadDiagramEl = null;
     this.keycapEls = {};
+    this.padStickDotEl = null;
+    this.padButtonEls = {};
+    this.padStatusDotEl = null;
+    this.padStatusTextEl = null;
     this.staminaPlacementButtons = {};
     this.powerPlacementButtons = {};
     this.sportControl = null;
@@ -95,7 +111,8 @@ export class PlayTab {
     this.playMannequin.syncAestheticsFrom(this.primaryMannequin);
     this.playMannequin.setVisible(true);
     this.playBall.setEnabled(true);
-    this.inputProvider.setEnabled(true);
+    this.isActive = true;
+    this.#syncActiveInputProvider();
 
     const viewport = document.getElementById('viewport-container');
     if (viewport && this.overlayRoot && !this.overlayRoot.parentNode) {
@@ -118,7 +135,9 @@ export class PlayTab {
       this.primaryMannequin.setStamina(this.playMannequin.stamina);
     }
 
-    this.inputProvider.setEnabled(false);
+    this.isActive = false;
+    this.keyboardProvider.setEnabled(false);
+    this.gamepadProvider.setEnabled(false);
     this.playMannequin?.setVisible(false);
     this.playBall?.setEnabled(false);
     if (this.overlayRoot) {
@@ -147,11 +166,18 @@ export class PlayTab {
   }
 
   syncAll() {
-    for (const preset of Object.values(KEYMAP_PRESETS)) {
-      const btn = this.keymapButtons[preset.id];
+    for (const opt of INPUT_MODE_OPTIONS) {
+      const btn = this.inputModeButtons[opt.key];
       if (btn) {
-        styleToggleButton(btn, preset.id === this.settings.keymap, 'flex-1 py-1');
+        styleToggleButton(btn, opt.key === this.settings.inputMode, 'flex-1 py-1');
       }
+    }
+    const isGamepad = this.settings.inputMode === 'gamepad1';
+    if (this.keyboardDiagramEl) {
+      this.keyboardDiagramEl.classList.toggle('hidden', isGamepad);
+    }
+    if (this.gamepadDiagramEl) {
+      this.gamepadDiagramEl.classList.toggle('hidden', !isGamepad);
     }
     for (const opt of BAR_PLACEMENT_OPTIONS) {
       if (this.staminaPlacementButtons[opt.key]) {
@@ -161,9 +187,31 @@ export class PlayTab {
         styleToggleButton(this.powerPlacementButtons[opt.key], opt.key === this.settings.powerPlacement, 'px-2 py-0.5');
       }
     }
+    this.#syncActiveInputProvider();
     this.#refreshKeycapLabels();
+    this.#updateGamepadStatusBadge();
     this.#attachBarsToContainers();
     this.sportControl?.sync();
+  }
+
+  #syncActiveInputProvider() {
+    if (!this.isActive) {
+      this.keyboardProvider.setEnabled(false);
+      this.gamepadProvider.setEnabled(false);
+      return;
+    }
+    if (this.settings.inputMode === 'gamepad1') {
+      this.keyboardProvider.setEnabled(false);
+      this.gamepadProvider.setEnabled(true);
+    } else {
+      this.gamepadProvider.setEnabled(false);
+      this.keyboardProvider.setPreset(this.settings.inputMode);
+      this.keyboardProvider.setEnabled(true);
+    }
+  }
+
+  #getActiveInputProvider() {
+    return this.settings.inputMode === 'gamepad1' ? this.gamepadProvider : this.keyboardProvider;
   }
 
   getCameraTarget() {
@@ -173,14 +221,14 @@ export class PlayTab {
   onUpdate(dt) {
     if (!this.playMannequin || !this.playBall || !this.playerController) return;
 
-    const input = this.inputProvider.getState();
+    const input = this.#getActiveInputProvider().getState();
     const hasBall = this.playBall.mode === 'in-control' && this.playBall.owner === this.playMannequin;
 
-    this.playerController.update(dt, input, hasBall);
+    this.playerController.update(dt, input, hasBall, this.playBall);
     this.playMannequin.update(dt);
     this.playBall.update(dt);
 
-    if (this.playBall.mode === 'free') {
+    if (this.playBall.mode === 'free' && !this.playerController.suppressBallAutoControl) {
       this.collisionEngine.resolveBallMannequinCollisions(this.playBall, [this.playMannequin], dt);
     }
 
@@ -222,28 +270,28 @@ export class PlayTab {
   }
 
   #buildControls(container) {
-    // 1. Keymap Selector + Live Visual Keycap Diagram
-    const ctrlSec = createControlSection('Keyboard Controls');
+    // 1. Input Device / Keymap Selector + Live Visual Control Diagram
+    const ctrlSec = createControlSection('Controls');
 
     const presetRow = document.createElement('div');
     presetRow.className = 'flex gap-1';
-    for (const preset of Object.values(KEYMAP_PRESETS)) {
+    INPUT_MODE_OPTIONS.forEach((opt) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.textContent = preset.label;
+      btn.textContent = opt.label;
       btn.addEventListener('click', () => {
-        this.settings.keymap = preset.id;
-        this.inputProvider.setPreset(preset.id);
+        this.settings.inputMode = opt.key;
         this.syncAll();
       });
       presetRow.appendChild(btn);
-      this.keymapButtons[preset.id] = btn;
-    }
+      this.inputModeButtons[opt.key] = btn;
+    });
     ctrlSec.appendChild(presetRow);
 
-    // Visual D-pad + Action keycaps diagram
+    // 1A. Visual Keyboard D-pad + Action keycaps diagram
     const diagram = document.createElement('div');
     diagram.className = 'mt-1.5 p-2 rounded-md bg-white border border-slate-200/80 flex items-center justify-between gap-2';
+    this.keyboardDiagramEl = diagram;
 
     const dpadGrid = document.createElement('div');
     dpadGrid.className = 'grid grid-cols-3 gap-1 w-24 shrink-0';
@@ -286,9 +334,79 @@ export class PlayTab {
     diagram.appendChild(actionsCol);
     ctrlSec.appendChild(diagram);
 
+    // 1B. Visual Gamepad 1 L-Stick + B0 / B2 / B7 diagram
+    const padBox = document.createElement('div');
+    padBox.className = 'mt-1.5 p-2 rounded-md bg-white border border-slate-200/80 space-y-1.5 hidden';
+    this.gamepadDiagramEl = padBox;
+
+    const padStatusRow = document.createElement('div');
+    padStatusRow.className = 'flex items-center gap-1.5 text-[10px] text-slate-500 truncate';
+    this.padStatusDotEl = document.createElement('span');
+    this.padStatusDotEl.className = 'w-2 h-2 rounded-full bg-amber-400 shrink-0';
+    this.padStatusTextEl = document.createElement('span');
+    this.padStatusTextEl.className = 'truncate';
+    this.padStatusTextEl.textContent = 'Press any button on Gamepad 1...';
+    padStatusRow.appendChild(this.padStatusDotEl);
+    padStatusRow.appendChild(this.padStatusTextEl);
+    padBox.appendChild(padStatusRow);
+
+    const padMainRow = document.createElement('div');
+    padMainRow.className = 'flex items-center justify-between gap-3';
+
+    // L-Stick live circular pad
+    const stickCol = document.createElement('div');
+    stickCol.className = 'flex flex-col items-center gap-0.5 shrink-0 pl-1';
+    const stickWell = document.createElement('div');
+    stickWell.className = 'relative w-14 h-14 rounded-full border border-slate-300 bg-slate-100/90 flex items-center justify-center';
+    const crossH = document.createElement('div');
+    crossH.className = 'absolute inset-x-2 h-px bg-slate-200';
+    const crossV = document.createElement('div');
+    crossV.className = 'absolute inset-y-2 w-px bg-slate-200';
+    this.padStickDotEl = document.createElement('div');
+    this.padStickDotEl.className = 'w-4 h-4 rounded-full bg-slate-400 border border-white shadow-xs transition-colors';
+    stickWell.appendChild(crossH);
+    stickWell.appendChild(crossV);
+    stickWell.appendChild(this.padStickDotEl);
+    const stickLbl = document.createElement('span');
+    stickLbl.className = 'text-[9px] font-semibold uppercase tracking-wider text-slate-400';
+    stickLbl.textContent = 'L-Stick';
+    stickCol.appendChild(stickWell);
+    stickCol.appendChild(stickLbl);
+
+    // Gamepad action buttons (B0, B2, B7)
+    const padBtnsCol = document.createElement('div');
+    padBtnsCol.className = 'flex-1 space-y-1';
+    [
+      { key: 'pass',   badge: 'A · Pass',   cap: 'B0', shape: 'rounded-full w-7' },
+      { key: 'shoot',  badge: 'B · Shoot',  cap: 'B2', shape: 'rounded-full w-7' },
+      { key: 'sprint', badge: 'C · Sprint', cap: 'B7', shape: 'rounded-md px-2' }
+    ].forEach((act) => {
+      const row = document.createElement('div');
+      row.className = 'flex items-center justify-between gap-1.5';
+
+      const desc = document.createElement('span');
+      desc.className = 'text-[10px] font-medium text-slate-500';
+      desc.textContent = act.badge;
+
+      const cap = document.createElement('div');
+      cap.textContent = act.cap;
+      cap.dataset.shape = act.shape;
+      cap.className = `${act.shape} h-5 border border-slate-300 bg-slate-100 text-[10px] font-bold text-slate-700 flex items-center justify-center shadow-[0_1px_0_#cbd5e1] transition-colors`;
+      this.padButtonEls[act.key] = cap;
+
+      row.appendChild(desc);
+      row.appendChild(cap);
+      padBtnsCol.appendChild(row);
+    });
+
+    padMainRow.appendChild(stickCol);
+    padMainRow.appendChild(padBtnsCol);
+    padBox.appendChild(padMainRow);
+    ctrlSec.appendChild(padBox);
+
     const hint = document.createElement('p');
     hint.className = 'text-[10px] leading-snug text-slate-500';
-    hint.textContent = 'Hold A/B to charge · Steer left/right · Pull back to loft.';
+    hint.textContent = 'Hold A/B to charge (or near free ball for 1st-touch) · Steer L/R · Pull back to loft · 2×C in Sb: Juggle.';
     ctrlSec.appendChild(hint);
 
     container.appendChild(ctrlSec);
@@ -352,12 +470,27 @@ export class PlayTab {
   }
 
   #refreshKeycapLabels() {
-    const map = KEYMAP_PRESETS[this.settings.keymap]?.keys;
+    const presetKey = this.settings.inputMode === 'arrows' ? 'arrows' : 'wasd';
+    const map = KEYMAP_PRESETS[presetKey]?.keys;
     if (!map) return;
     for (const [actionKey, el] of Object.entries(this.keycapEls)) {
       if (map[actionKey]) {
         el.textContent = map[actionKey].cap;
       }
+    }
+  }
+
+  #updateGamepadStatusBadge() {
+    if (!this.padStatusDotEl || !this.padStatusTextEl) return;
+    if (this.gamepadProvider.connected) {
+      this.padStatusDotEl.className = 'w-2 h-2 rounded-full bg-emerald-500 shrink-0';
+      const shortName = this.gamepadProvider.gamepadId.replace(/\s*\(.*?\)\s*/g, ' ').trim() || 'Gamepad 1';
+      this.padStatusTextEl.textContent = shortName;
+      this.padStatusTextEl.title = this.gamepadProvider.gamepadId;
+    } else {
+      this.padStatusDotEl.className = 'w-2 h-2 rounded-full bg-amber-400 shrink-0';
+      this.padStatusTextEl.textContent = 'Press any button on Gamepad 1...';
+      this.padStatusTextEl.title = 'No active gamepad detected yet';
     }
   }
 
@@ -437,17 +570,36 @@ export class PlayTab {
   }
 
   #updateBarsAndStatus(input) {
-    // 1. Live highlight active keycaps
+    // 1. Live highlight active controls (keyboard keycaps OR gamepad L-stick & B0/B2/B7)
     const active = input?.activeActions || {};
-    for (const [key, el] of Object.entries(this.keycapEls)) {
-      const pressed = Boolean(active[key]);
-      el.className = key === 'pass' || key === 'shoot' || key === 'sprint'
-        ? (pressed
-            ? 'min-w-[38px] h-5 px-1.5 rounded border border-slate-900 bg-slate-900 text-[10px] font-bold text-white flex items-center justify-center transition-colors'
-            : 'min-w-[38px] h-5 px-1.5 rounded border border-slate-300 bg-slate-100 text-[10px] font-bold text-slate-700 flex items-center justify-center shadow-[0_1px_0_#cbd5e1] transition-colors')
-        : (pressed
-            ? 'h-6 rounded border border-slate-900 bg-slate-900 text-[10px] font-bold text-white flex items-center justify-center transition-colors'
-            : 'h-6 rounded border border-slate-300 bg-slate-100 text-[10px] font-bold text-slate-700 flex items-center justify-center shadow-[0_1px_0_#cbd5e1] transition-colors');
+    if (this.settings.inputMode === 'gamepad1') {
+      this.#updateGamepadStatusBadge();
+      if (this.padStickDotEl) {
+        const sx = (input?.stickX || 0) * 18;
+        const sy = (input?.stickY || 0) * 18;
+        this.padStickDotEl.style.transform = `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px)`;
+        this.padStickDotEl.className = input?.hasMove
+          ? 'w-4 h-4 rounded-full bg-slate-900 border border-white shadow-xs transition-colors'
+          : 'w-4 h-4 rounded-full bg-slate-400 border border-white shadow-xs transition-colors';
+      }
+      for (const [key, el] of Object.entries(this.padButtonEls)) {
+        const pressed = Boolean(active[key]);
+        const shape = el.dataset.shape || 'rounded-full w-7';
+        el.className = pressed
+          ? `${shape} h-5 border border-slate-900 bg-slate-900 text-[10px] font-bold text-white flex items-center justify-center transition-colors`
+          : `${shape} h-5 border border-slate-300 bg-slate-100 text-[10px] font-bold text-slate-700 flex items-center justify-center shadow-[0_1px_0_#cbd5e1] transition-colors`;
+      }
+    } else {
+      for (const [key, el] of Object.entries(this.keycapEls)) {
+        const pressed = Boolean(active[key]);
+        el.className = key === 'pass' || key === 'shoot' || key === 'sprint'
+          ? (pressed
+              ? 'min-w-[38px] h-5 px-1.5 rounded border border-slate-900 bg-slate-900 text-[10px] font-bold text-white flex items-center justify-center transition-colors'
+              : 'min-w-[38px] h-5 px-1.5 rounded border border-slate-300 bg-slate-100 text-[10px] font-bold text-slate-700 flex items-center justify-center shadow-[0_1px_0_#cbd5e1] transition-colors')
+          : (pressed
+              ? 'h-6 rounded border border-slate-900 bg-slate-900 text-[10px] font-bold text-white flex items-center justify-center transition-colors'
+              : 'h-6 rounded border border-slate-300 bg-slate-100 text-[10px] font-bold text-slate-700 flex items-center justify-center shadow-[0_1px_0_#cbd5e1] transition-colors');
+      }
     }
 
     const pc = this.playerController;

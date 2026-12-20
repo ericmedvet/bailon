@@ -250,13 +250,21 @@ export const Config = {
     turnRateStand: 10.5,             // rad/s
     turnRateWalk: 9.2,               // rad/s
     turnRateRun: 6.2,                // rad/s
+    turnRateJuggle: 5.5,             // rad/s while rotating in place in SJb
+    juggleDoubleTapWindow: 0.38,     // Max seconds between two C taps in Sb to enter SJb
     kickChargeDuration: 0.75,        // Seconds to reach 100% kick/pass charge
     maxKickAimAngleDeg: 45,          // Max left/right deflection from locked heading while charging
     passMinSpeed: 6.5,               // m/s at tap
     passMaxSpeed: 15.5,              // m/s at full charge
     shootMinSpeed: 10.0,             // m/s at tap
     shootMaxSpeedByStrength: [18.0, 20.5, 23.0, 25.5, 28.0], // Max shot speed for Strength 1..5 stars
-    kickIgnoreSeconds: 0.28          // Post-kick self-collision immunity (s)
+    kickIgnoreSeconds: 0.28,         // Post-kick self-collision immunity (s)
+    firstTouchChargeRange: 2.6,      // Max horizontal distance (m) to start charging a first-touch kick
+    firstTouchCancelRange: 3.4,      // Cancel out-of-possession charge if ball moves farther than this (m)
+    firstTouchStrikeRange: 1.45,     // Max horizontal distance (m) to trigger first-touch kick on release
+    firstTouchAutoFireRange: 0.68,   // Auto-fire armed first-touch kick if ball reaches foot while still holding
+    firstTouchMaxHeight: 1.35,       // Max playable ball height (m) for first-touch kicks
+    firstTouchReleaseBuffer: 0.28    // Short grace window (s) if player releases A/B just before ball enters strike range
   },
   collisions: {
     pairCooldown: 0.42,            // Seconds before the same mannequin pair triggers another impact event

@@ -119,12 +119,16 @@ export class DynamicPoseController {
       flightDuration = speedCfg.flightDuration;
       jumpApex = speedCfg.jumpApex || 0;
       if (transitionConfig.customCurve === 'firstTouchKick' || transitionConfig.customCurve === 'firstTouchRunKick') {
-        const requestedIncomingSpeed = options.incomingSpeed ?? options.speed;
-        const incomingSpeedKey = transitionConfig.incomingSpeeds?.[requestedIncomingSpeed]
-          ? requestedIncomingSpeed
-          : (defaults.incomingSpeed || 'M');
-        const incomingCfg = transitionConfig.incomingSpeeds?.[incomingSpeedKey];
-        approachDuration = Math.max(windupDuration, incomingCfg?.approachDuration ?? speedCfg.approachDuration ?? windupDuration);
+        if (options.liveFirstTouch) {
+          approachDuration = windupDuration;
+        } else {
+          const requestedIncomingSpeed = options.incomingSpeed ?? options.speed;
+          const incomingSpeedKey = transitionConfig.incomingSpeeds?.[requestedIncomingSpeed]
+            ? requestedIncomingSpeed
+            : (defaults.incomingSpeed || 'M');
+          const incomingCfg = transitionConfig.incomingSpeeds?.[incomingSpeedKey];
+          approachDuration = Math.max(windupDuration, incomingCfg?.approachDuration ?? speedCfg.approachDuration ?? windupDuration);
+        }
         duration = approachDuration + speedCfg.followThroughDuration;
         contactT = duration > 0 ? approachDuration / duration : 0.55;
 
@@ -205,6 +209,7 @@ export class DynamicPoseController {
       elapsed: initialElapsed,
       startElapsed: initialElapsed,
       liveCatch: startAtContact,
+      liveFirstTouch: Boolean(options.liveFirstTouch),
       duration,
       arcDip: transitionConfig.arcDip,
       customCurve: transitionConfig.customCurve || null,
@@ -221,6 +226,7 @@ export class DynamicPoseController {
       angleRad: typeof options.angleRad === 'number' ? options.angleRad : angleRad,
       incomingAngleRad,
       arrivalLocalPos: options.arrivalLocalPos ? { ...options.arrivalLocalPos } : null,
+      arrivalWorldPos: options.arrivalWorldPos ? { ...options.arrivalWorldPos } : null,
       freeLaunchVelocity: options.freeLaunchVelocity ? { ...options.freeLaunchVelocity } : null
     };
 

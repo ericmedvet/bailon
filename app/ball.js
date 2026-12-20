@@ -179,6 +179,20 @@ export class Ball {
     this.freeVelocity.set(0, 0, 0);
   }
 
+  /**
+   * Binds a nearby free ball to a mannequin executing a live first-touch kick (S->S, W->W, R->R),
+   * guiding it smoothly from its real world position onto the striking foot before launching free.
+   */
+  captureForFirstTouch(mannequin) {
+    this.mode = 'in-control';
+    this.owner = mannequin;
+    this.enabled = true;
+    this.liveCatch = null;
+    this.releasedFlight = null;
+    this.lastLaunchedTransition = null;
+    this.freeVelocity.set(0, 0, 0);
+  }
+
   setEnabled(enabled) {
     this.enabled = Boolean(enabled);
     if (!this.enabled) {
@@ -531,6 +545,25 @@ export class Ball {
       );
       const approachDuration = Math.max(0.05, tr.approachDuration || tr.windupDuration || 0.45);
       if (tr.elapsed < approachDuration) {
+        if (tr.liveFirstTouch && tr.arrivalWorldPos) {
+          // Interpolate directly in world space from exact live ball position to moving strike foot
+          const u = Math.min(1, tr.elapsed / approachDuration);
+          const headingQuat = new THREE.Quaternion().setFromAxisAngle(
+            new THREE.Vector3(0, 1, 0),
+            this.owner.heading
+          );
+          const strikeWorld = strikeLocal.clone().applyQuaternion(headingQuat).add(this.owner.rootPosition);
+          const startWorld = new THREE.Vector3(
+            tr.arrivalWorldPos.x,
+            Math.max(this.radius, tr.arrivalWorldPos.y),
+            tr.arrivalWorldPos.z
+          );
+          const worldPos = startWorld.lerp(strikeWorld, u);
+          worldPos.y = Math.max(this.radius, worldPos.y);
+          const invHeadingQuat = headingQuat.clone().invert();
+          return worldPos.sub(this.owner.rootPosition).applyQuaternion(invHeadingQuat);
+        }
+
         const distance = tr.transitionConfig?.approachDistance ?? 5.0;
         const incomingRad = tr.incomingAngleRad ?? 0;
         const arrival = tr.arrivalLocalPos
