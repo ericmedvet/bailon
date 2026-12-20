@@ -12,6 +12,7 @@ export class DynamicPoseController {
     this.onStateChange = onStateChange;
     this.bodyDimensions = computeBodyDimensions(Config.defaultPhysique);
     this.preferredFoot = 'right';
+    this.runSpeedMultiplier = 1.0;
   }
 
   setBodyDimensions(dimensions) {
@@ -22,6 +23,24 @@ export class DynamicPoseController {
     if (foot === 'left' || foot === 'right') {
       this.preferredFoot = foot;
     }
+  }
+
+  setRunSpeedMultiplier(multiplier) {
+    const num = Number(multiplier);
+    if (Number.isFinite(num) && num > 0.2 && num < 3.0) {
+      this.runSpeedMultiplier = num;
+    }
+  }
+
+  #getPoseSpeedScale(poseName) {
+    return (poseName === 'running' || poseName === 'runningBall') ? this.runSpeedMultiplier : 1.0;
+  }
+
+  #getPoseFrequency(poseName) {
+    const pose = Config.poses[poseName];
+    const baseFreq = pose.stepFrequency || pose.cycleFrequency || 1.0;
+    const scale = this.#getPoseSpeedScale(poseName);
+    return scale === 1.0 ? baseFreq : baseFreq * Math.pow(scale, 0.85);
   }
 
   reset(poseName = this.currentPose) {
@@ -199,9 +218,10 @@ export class DynamicPoseController {
       jumpApex,
       contactT,
       heightConfig,
-      angleRad,
+      angleRad: typeof options.angleRad === 'number' ? options.angleRad : angleRad,
       incomingAngleRad,
-      arrivalLocalPos: options.arrivalLocalPos ? { ...options.arrivalLocalPos } : null
+      arrivalLocalPos: options.arrivalLocalPos ? { ...options.arrivalLocalPos } : null,
+      freeLaunchVelocity: options.freeLaunchVelocity ? { ...options.freeLaunchVelocity } : null
     };
 
     this.#notifyStateChange();
@@ -327,8 +347,7 @@ export class DynamicPoseController {
       }
 
       if (tr.customCurve === 'trapInMotion') {
-        const toPoseCfg = Config.poses[tr.toPose];
-        const frequency = toPoseCfg.stepFrequency || toPoseCfg.cycleFrequency || 1.0;
+        const frequency = this.#getPoseFrequency(tr.toPose);
         tr.livePhase = (tr.livePhase + TWO_PI * frequency * dt) % TWO_PI;
         const gaitState = this.#evaluatePose(tr.toPose, tr.livePhase);
         let motionState = this.#evaluateTrapInMotion(gaitState, rawT, tr);
@@ -347,10 +366,8 @@ export class DynamicPoseController {
       }
 
       if (tr.customCurve === 'shiftGait') {
-        const fromPoseCfg = Config.poses[tr.fromPose];
-        const toPoseCfg = Config.poses[tr.toPose];
-        const fromFreq = fromPoseCfg.stepFrequency || fromPoseCfg.cycleFrequency || 1.0;
-        const toFreq = toPoseCfg.stepFrequency || toPoseCfg.cycleFrequency || 1.0;
+        const fromFreq = this.#getPoseFrequency(tr.fromPose);
+        const toFreq = this.#getPoseFrequency(tr.toPose);
         const liveFreq = lerp(fromFreq, toFreq, smoothstep(rawT));
         tr.livePhase = (tr.livePhase + TWO_PI * liveFreq * dt) % TWO_PI;
 
@@ -432,8 +449,7 @@ export class DynamicPoseController {
       return blended;
     }
 
-    const pose = Config.poses[this.currentPose];
-    const frequency = pose.stepFrequency || pose.cycleFrequency || 1.0;
+    const frequency = this.#getPoseFrequency(this.currentPose);
     this.phase = (this.phase + TWO_PI * frequency * dt) % TWO_PI;
     return this.#evaluatePose(this.currentPose, this.phase);
   }
@@ -2630,7 +2646,7 @@ export class DynamicPoseController {
       rightShoulderYaw: 0,
       rightShoulderRoll: -pose.shoulderAbduction,
       rightElbowPitch: pose.elbowBaseFlexion + elbowOscRight,
-      translationalSpeed: pose.translationalSpeed * legScale
+      translationalSpeed: pose.translationalSpeed * legScale * this.#getPoseSpeedScale(poseName)
     };
   }
 

@@ -92,6 +92,18 @@ export class Mannequin {
       Config.sport.maxTechnique,
       Config.sport.defaultTechnique
     );
+    this.speed = this.#clampSportRating(
+      spawnConfig.speed ?? Config.sport.defaultSpeed,
+      Config.sport.minSpeed,
+      Config.sport.maxSpeed,
+      Config.sport.defaultSpeed
+    );
+    this.stamina = this.#clampSportRating(
+      spawnConfig.stamina ?? Config.sport.defaultStamina,
+      Config.sport.minStamina,
+      Config.sport.maxStamina,
+      Config.sport.defaultStamina
+    );
     this.parts = {};
 
     this.physique = { ...Config.defaultPhysique };
@@ -111,6 +123,7 @@ export class Mannequin {
     this.poseController = new DynamicPoseController(spawnConfig.pose || 'standing', onPoseStateChange);
     this.poseController.setBodyDimensions(this.dimensions);
     this.poseController.setPreferredFoot(this.preferredFoot);
+    this.#syncRunSpeedMultiplier();
 
     this.materials = {
       shirt: createShirtChestMaterial(this.kit.shirt, this.dimensions),
@@ -164,6 +177,31 @@ export class Mannequin {
       Config.sport.maxTechnique,
       Config.sport.defaultTechnique
     );
+  }
+
+  setSpeed(value) {
+    this.speed = this.#clampSportRating(
+      value,
+      Config.sport.minSpeed,
+      Config.sport.maxSpeed,
+      Config.sport.defaultSpeed
+    );
+    this.#syncRunSpeedMultiplier();
+  }
+
+  setStamina(value) {
+    this.stamina = this.#clampSportRating(
+      value,
+      Config.sport.minStamina,
+      Config.sport.maxStamina,
+      Config.sport.defaultStamina
+    );
+  }
+
+  #syncRunSpeedMultiplier() {
+    const mults = Config.player?.runSpeedMultipliers || [0.82, 0.91, 1.0, 1.09, 1.18];
+    const mult = mults[Math.max(0, Math.min(mults.length - 1, this.speed - 1))] ?? 1.0;
+    this.poseController?.setRunSpeedMultiplier(mult);
   }
 
   applyCollisionImpulse(dvx, dvz, headingDelta = 0) {
@@ -377,6 +415,12 @@ export class Mannequin {
     if (typeof source.technique === 'number') {
       this.setTechnique(source.technique);
     }
+    if (typeof source.speed === 'number') {
+      this.setSpeed(source.speed);
+    }
+    if (typeof source.stamina === 'number') {
+      this.setStamina(source.stamina);
+    }
 
     if (physiqueChanged) {
       this.dimensions = computeBodyDimensions(this.physique);
@@ -410,7 +454,20 @@ export class Mannequin {
       Config.sport.maxTechnique,
       Config.sport.defaultTechnique
     );
+    this.speed = this.#clampSportRating(
+      this.spawnConfig.speed ?? Config.sport.defaultSpeed,
+      Config.sport.minSpeed,
+      Config.sport.maxSpeed,
+      Config.sport.defaultSpeed
+    );
+    this.stamina = this.#clampSportRating(
+      this.spawnConfig.stamina ?? Config.sport.defaultStamina,
+      Config.sport.minStamina,
+      Config.sport.maxStamina,
+      Config.sport.defaultStamina
+    );
     this.poseController.setPreferredFoot(this.preferredFoot);
+    this.#syncRunSpeedMultiplier();
     this.headFeatures = { ...Config.defaultHeadFeatures, ...(this.spawnConfig.headFeatures || {}) };
     this.appearance = this.#createInitialAppearance();
     this.kit = this.#createInitialKit();

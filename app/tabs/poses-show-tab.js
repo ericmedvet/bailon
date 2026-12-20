@@ -197,8 +197,14 @@ export class PosesShowTab {
     const minT = Config.sport.minTechnique ?? 1;
     const maxT = Config.sport.maxTechnique ?? 5;
     const technique = minT + Math.floor(Math.random() * (maxT - minT + 1));
+    const minSp = Config.sport.minSpeed ?? 1;
+    const maxSp = Config.sport.maxSpeed ?? 5;
+    const speed = minSp + Math.floor(Math.random() * (maxSp - minSp + 1));
+    const minSt = Config.sport.minStamina ?? 1;
+    const maxSt = Config.sport.maxStamina ?? 5;
+    const stamina = minSt + Math.floor(Math.random() * (maxSt - minSt + 1));
 
-    return { physique, headFeatures, appearance, kit, preferredFoot, strength, technique };
+    return { physique, headFeatures, appearance, kit, preferredFoot, strength, technique, speed, stamina };
   }
 
   #randomizeAllAppearances() {

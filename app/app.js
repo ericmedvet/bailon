@@ -7,6 +7,7 @@ import { AestheticsTab } from './tabs/aesthetics-tab.js';
 import { PosesTab } from './tabs/poses-tab.js';
 import { PosesShowTab } from './tabs/poses-show-tab.js';
 import { CollisionsTab } from './tabs/collisions-tab.js';
+import { PlayTab } from './tabs/play-tab.js';
 
 /**
  * Application orchestrator for simulation loop, shared controls, and workspace tabs.
@@ -58,7 +59,8 @@ export class SimulationApp {
       new AestheticsTab(context),
       new PosesTab(context),
       new PosesShowTab(context),
-      new CollisionsTab(context)
+      new CollisionsTab(context),
+      new PlayTab(context)
     ];
   }
 
@@ -154,19 +156,16 @@ export class SimulationApp {
 
     const syncCameraButtons = () => {
       cameraBtns.forEach((btn) => {
-        const isFollow = btn.dataset.camera === 'follow';
-        const isActive = isFollow === Boolean(this.sceneRenderer.followTarget);
+        const isActive = btn.dataset.camera === this.sceneRenderer.cameraMode;
         btn.className = `camera-btn ${isActive ? activePillClass : inactivePillClass}`;
       });
     };
 
     cameraBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
-        const nextFollow = btn.dataset.camera === 'follow';
-        this.sceneRenderer.followTarget = nextFollow;
-        if (!nextFollow) {
-          this.sceneRenderer.resetCameraView();
-        }
+        const mode = btn.dataset.camera;
+        const target = this.activeTab?.getCameraTarget?.() ?? this.mannequins[0]?.rootPosition;
+        this.sceneRenderer.setCameraMode(mode, target);
         syncCameraButtons();
       });
     });
@@ -179,7 +178,7 @@ export class SimulationApp {
         this.mannequins.forEach((m) => m.reset());
         this.ball.reset();
       }
-      if (!this.sceneRenderer.followTarget) {
+      if (this.sceneRenderer.cameraMode === 'field') {
         this.sceneRenderer.resetCameraView();
       }
       this.activeTab?.syncAll?.();

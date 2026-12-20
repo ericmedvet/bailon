@@ -15,7 +15,11 @@ export class SceneRenderer {
     this.scene.fog = new THREE.Fog(Config.colors.background, 32, 68);
 
     this.camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 120);
+    this.cameraMode = 'field'; // 'field' (45 deg) | 'broadcast' (30 deg TV pan) | 'follow' (tight close-up)
     this.followTarget = false;
+    this._followOffset = new THREE.Vector3(0, 3.6, 5.4);
+    this._desiredCamPos = new THREE.Vector3();
+    this._desiredTarget = new THREE.Vector3();
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setSize(width, height);
@@ -92,7 +96,7 @@ export class SceneRenderer {
       this.dirLight.shadow.camera.bottom = -shadowHalf;
       this.dirLight.shadow.camera.updateProjectionMatrix();
     }
-    if (!this.followTarget) {
+    if (this.cameraMode === 'field') {
       this.resetCameraView();
     }
   }
@@ -188,7 +192,55 @@ export class SceneRenderer {
     }
   }
 
+  setCameraMode(mode, targetPosition = null) {
+    if (mode !== 'field' && mode !== 'broadcast' && mode !== 'follow') return;
+    this.cameraMode = mode;
+    this.followTarget = mode !== 'field';
+
+    if (mode === 'field') {
+      this.resetCameraView();
+    } else if (mode === 'broadcast') {
+      const { camPos, lookAt } = this.#computeBroadcastPose(targetPosition);
+      this.camera.position.copy(camPos);
+      this.controls.target.copy(lookAt);
+      this.controls.update();
+    } else if (mode === 'follow') {
+      const tx = targetPosition ? targetPosition.x : 0;
+      const tz = targetPosition ? targetPosition.z : 0;
+      this.controls.target.set(tx, 0.95, tz);
+      this.camera.position.set(
+        tx + this._followOffset.x,
+        this._followOffset.y,
+        tz + this._followOffset.z
+      );
+      this.controls.update();
+    }
+  }
+
+  #computeBroadcastPose(targetPosition) {
+    // Fixed midfield sideline gantry at 30 deg elevation taking the entire pitch height in frame,
+    // rotating smoothly left/right to follow the player along the pitch.
+    const distZ = 13.0;
+    const heightY = distZ * Math.tan((30 * Math.PI) / 180); // ~7.51 m
+    this._desiredCamPos.set(0, heightY, distZ);
+
+    const tx = targetPosition ? targetPosition.x : 0;
+    const tz = targetPosition ? targetPosition.z : 0;
+    const maxPanX = Math.max(4.0, this.fieldLength * 0.36);
+    const clampedX = Math.max(-maxPanX, Math.min(maxPanX, tx * 0.72));
+    this._desiredTarget.set(clampedX, 0.35, tz * 0.12);
+
+    return { camPos: this._desiredCamPos, lookAt: this._desiredTarget };
+  }
+
   resetCameraView() {
+    if (this.cameraMode === 'broadcast') {
+      const { camPos, lookAt } = this.#computeBroadcastPose(null);
+      this.camera.position.copy(camPos);
+      this.controls.target.copy(lookAt);
+      this.controls.update();
+      return;
+    }
     const scale = Math.max(1.0, this.fieldLength / Config.field.length);
     const dist = 16.2 * (1 + (scale - 1) * 0.72);
     this.camera.position.set(0, dist, dist);
@@ -197,8 +249,19 @@ export class SceneRenderer {
   }
 
   render(targetPosition) {
-    if (this.followTarget && targetPosition) {
-      this.controls.target.lerp(new THREE.Vector3(targetPosition.x, 0.85, targetPosition.z), 0.12);
+    if (this.cameraMode === 'broadcast') {
+      const { camPos, lookAt } = this.#computeBroadcastPose(targetPosition);
+      this.camera.position.lerp(camPos, 0.12);
+      this.controls.target.lerp(lookAt, 0.10);
+    } else if (this.cameraMode === 'follow' && targetPosition) {
+      this._desiredTarget.set(targetPosition.x, 0.95, targetPosition.z);
+      this._desiredCamPos.set(
+        targetPosition.x + this._followOffset.x,
+        this._followOffset.y,
+        targetPosition.z + this._followOffset.z
+      );
+      this.controls.target.lerp(this._desiredTarget, 0.14);
+      this.camera.position.lerp(this._desiredCamPos, 0.12);
     }
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
@@ -215,5 +278,15 @@ export class SceneRenderer {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
+  }
+
+  projectWorldToViewport(worldPos) {
+    const projected = new THREE.Vector3(worldPos.x, worldPos.y, worldPos.z).project(this.camera);
+    const { width, height } = this.#getViewportSize();
+    return {
+      x: (projected.x * 0.5 + 0.5) * width,
+      y: (-projected.y * 0.5 + 0.5) * height,
+      visible: projected.z >= -1 && projected.z <= 1
+    };
   }
 }

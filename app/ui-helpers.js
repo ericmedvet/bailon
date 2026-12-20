@@ -203,6 +203,24 @@ export function buildTechniqueStarsRow(getTechnique, setTechnique, { label = 'Te
   });
 }
 
+export function buildSpeedStarsRow(getSpeed, setSpeed, { label = 'Speed', onChange = null } = {}) {
+  return buildStarRatingRow(getSpeed, setSpeed, {
+    label,
+    min: Config.sport.minSpeed ?? 1,
+    max: Config.sport.maxSpeed ?? 5,
+    onChange
+  });
+}
+
+export function buildStaminaStarsRow(getStamina, setStamina, { label = 'Stamina', onChange = null } = {}) {
+  return buildStarRatingRow(getStamina, setStamina, {
+    label,
+    min: Config.sport.minStamina ?? 1,
+    max: Config.sport.maxStamina ?? 5,
+    onChange
+  });
+}
+
 export function buildSportCharacteristicsSection(mannequin) {
   const section = createControlSection('Sport Characteristics');
   const footRow = document.createElement('div');
@@ -224,6 +242,14 @@ export function buildSportCharacteristicsSection(mannequin) {
     () => mannequin.technique,
     (val) => mannequin.setTechnique(val)
   );
+  const speedControl = buildSpeedStarsRow(
+    () => mannequin.speed,
+    (val) => mannequin.setSpeed(val)
+  );
+  const staminaControl = buildStaminaStarsRow(
+    () => mannequin.stamina,
+    (val) => mannequin.setStamina(val)
+  );
 
   const sync = () => {
     for (const [value, btn] of Object.entries(buttons)) {
@@ -231,6 +257,8 @@ export function buildSportCharacteristicsSection(mannequin) {
     }
     strengthControl.sync();
     techniqueControl.sync();
+    speedControl.sync();
+    staminaControl.sync();
   };
 
   [
@@ -254,8 +282,10 @@ export function buildSportCharacteristicsSection(mannequin) {
   section.appendChild(footRow);
   section.appendChild(strengthControl.row);
   section.appendChild(techniqueControl.row);
+  section.appendChild(speedControl.row);
+  section.appendChild(staminaControl.row);
 
-  return { section, buttons, strengthControl, techniqueControl, sync };
+  return { section, buttons, strengthControl, techniqueControl, speedControl, staminaControl, sync };
 }
 
 export function buildPoseSelectionSection(

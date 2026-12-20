@@ -454,6 +454,7 @@ export class CollisionEngine {
     if (!m.visible) return null;
 
     const id = m.spawnConfig?.id || 'M';
+    if (ball.kickIgnoreTimer > 0 && ball.lastKickerId === id) return null;
     if (this.ballCooldowns.has(id)) return null;
 
     const proxy = m.getCollisionProxy();
@@ -469,8 +470,10 @@ export class CollisionEngine {
     const dy = bp.y - closestY;
     const dz = bp.z - proxy.z;
     const dist = Math.hypot(dx, dy, dz);
-    const contactDist = proxy.radius + ball.radius;
-    if (dist >= contactDist) return null;
+    const cfg = Config.collisions;
+    const reboundDist = proxy.radius + ball.radius;
+    const controlDist = reboundDist + (cfg.ballControlReachExtra ?? 0.28);
+    if (dist >= controlDist) return null;
 
     const vM = m.getHorizontalVelocity(this._velA);
     const relVx = bv.x - vM.x;
@@ -496,7 +499,9 @@ export class CollisionEngine {
     }
 
     const vRelDotN = relVx * nx + relVy * ny + relVz * nz;
-    if (vRelDotN > 0.15) return null; // Already separating cleanly
+    const ballHorizSpeed = Math.hypot(bv.x, bv.z);
+    // Allow picking up a nearly-stationary ball within reach even when grazing tangentially
+    if (vRelDotN > 0.15 && ballHorizSpeed > 0.8) return null;
 
     // Relative arrival angle alpha in [0, 180] deg wrt mannequin front:
     // 0 deg = arriving straight into front, 90 deg = side, 180 deg = straight from behind
@@ -533,7 +538,6 @@ export class CollisionEngine {
     const targetBallPose = !ctrl.isTransitioning() ? targetBallPoseMap[currentPose] : null;
     const canControlPose = Boolean(targetBallPose && ctrl.canTransitionTo(targetBallPose));
 
-    const cfg = Config.collisions;
     const frontalConeDeg = cfg.ballFrontalConeDeg ?? 45;
     const rearBlockDeg = cfg.ballRearBlockDeg ?? 150;
     const technique = Math.max(1, Math.min(5, Number(m.technique) || 3));
@@ -587,8 +591,10 @@ export class CollisionEngine {
       };
     }
 
-    // Damped rebound off smooth capsule proxy
-    const pushOut = contactDist - dist + 0.012;
+    // Physical damped rebound only occurs on actual capsule contact (not in the extended control reach zone)
+    if (dist >= reboundDist || vRelDotN > 0.15) return null;
+
+    const pushOut = reboundDist - dist + 0.012;
     bp.x += nx * pushOut;
     bp.y = Math.max(ball.radius, bp.y + ny * pushOut);
     bp.z += nz * pushOut;

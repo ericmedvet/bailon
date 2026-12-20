@@ -231,7 +231,32 @@ export const Config = {
     maxStrength: 5,
     defaultTechnique: 3,
     minTechnique: 1,
-    maxTechnique: 5
+    maxTechnique: 5,
+    defaultSpeed: 3,
+    minSpeed: 1,
+    maxSpeed: 5,
+    defaultStamina: 3,
+    minStamina: 1,
+    maxStamina: 5
+  },
+  player: {
+    // Speed rating (1..5 stars) scales ONLY running (R / Rb), never walking (W / Wb)
+    runSpeedMultipliers: [0.82, 0.91, 1.00, 1.09, 1.18],
+    // Continuous sprint duration (s) from 100% -> 0% stamina for Stamina rating 1..5 stars
+    staminaDrainSeconds: [3.0, 4.5, 6.0, 8.0, 10.0],
+    staminaRecoverStandRate: 0.24,   // +24%/s while standing (~4.2s full recharge)
+    staminaRecoverWalkRate: 0.14,    // +14%/s while walking (~7.1s full recharge)
+    staminaExhaustedThreshold: 0.18, // Must recover to 18% after emptying before sprinting again
+    turnRateStand: 10.5,             // rad/s
+    turnRateWalk: 9.2,               // rad/s
+    turnRateRun: 6.2,                // rad/s
+    kickChargeDuration: 0.75,        // Seconds to reach 100% kick/pass charge
+    maxKickAimAngleDeg: 45,          // Max left/right deflection from locked heading while charging
+    passMinSpeed: 6.5,               // m/s at tap
+    passMaxSpeed: 15.5,              // m/s at full charge
+    shootMinSpeed: 10.0,             // m/s at tap
+    shootMaxSpeedByStrength: [18.0, 20.5, 23.0, 25.5, 28.0], // Max shot speed for Strength 1..5 stars
+    kickIgnoreSeconds: 0.28          // Post-kick self-collision immunity (s)
   },
   collisions: {
     pairCooldown: 0.42,            // Seconds before the same mannequin pair triggers another impact event
@@ -249,6 +274,7 @@ export const Config = {
     clearanceMaxSpeed: 2.6,        // Max smooth separation speed (m/s)
     clearanceMargin: 0.04,         // Extra steady-state air gap (m) beyond live limb extents
     ballPairCooldown: 0.25,        // Cooldown (s) after a ball-mannequin rebound before re-triggering
+    ballControlReachExtra: 0.28,   // Extra foot-reach radius (m) when taking control of a free ball
     ballFrontalConeDeg: 45,        // Arrival angle <= 45 deg: always controlled by upright mannequin
     ballRearBlockDeg: 150,         // Arrival angle > 150 deg + high ball: never controlled
     ballReboundRestitution: 0.30,  // Damped restitution for ball rebound off mannequin capsule
@@ -669,7 +695,7 @@ export const Config = {
   },
   // Single mannequin spawn configuration
   mannequins: [
-    { id: 'P1', name: 'Player 1', x: 0.0, z: 0.0, heading: 0.0, preferredFoot: 'right', strength: 3, technique: 3, shirtColor: 0x2563eb, shortColor: 0x1e293b, pose: 'standing' }
+    { id: 'P1', name: 'Player 1', x: 0.0, z: 0.0, heading: 0.0, preferredFoot: 'right', strength: 3, technique: 3, speed: 3, stamina: 3, shirtColor: 0x2563eb, shortColor: 0x1e293b, pose: 'standing' }
   ],
   mannequinProportions: {
     headRadiusRatio: 0.155,

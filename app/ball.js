@@ -85,6 +85,9 @@ export class Ball {
     this.freePosition = new THREE.Vector3(0, this.radius, 0);
     this.freeVelocity = new THREE.Vector3(0, 0, 0);
     this.bounceAtFieldBounds = false;
+    this.releaseToFreePhysics = false;
+    this.lastKickerId = null;
+    this.kickIgnoreTimer = 0;
     this.fieldLength = Config.field.length;
     this.fieldWidth = Config.field.width;
     this.liveCatch = null;
@@ -136,6 +139,8 @@ export class Ball {
     this.releasedFlight = null;
     this.lastLaunchedTransition = null;
     this.liveCatch = null;
+    this.lastKickerId = null;
+    this.kickIgnoreTimer = 0;
     this.bounceAtFieldBounds = Boolean(bounceAtBounds);
     this.fieldLength = fieldLength;
     this.fieldWidth = fieldWidth;
@@ -188,6 +193,8 @@ export class Ball {
     this.releasedFlight = null;
     this.lastLaunchedTransition = null;
     this.liveCatch = null;
+    this.lastKickerId = null;
+    this.kickIgnoreTimer = 0;
     if (this.mode === 'in-control' && this.owner) {
       this.update(0);
     }
@@ -368,16 +375,40 @@ export class Ball {
   }
 
   /**
-   * Launches a 5m world-space trajectory right when the foot strikes the ball during a release.
+   * Launches either a real free-physics ball (gameplay mode) or a 5m preview flight (Poses/Poses Show)
+   * right when the foot strikes the ball during a release or first-touch kick.
    */
   #launchReleasedFlight(tr, strikeLocalPos) {
+    const kicker = this.owner;
     const headingQuat = new THREE.Quaternion().setFromAxisAngle(
       new THREE.Vector3(0, 1, 0),
-      this.owner.heading
+      kicker.heading
     );
-    const startWorldPos = strikeLocalPos.clone().applyQuaternion(headingQuat).add(this.owner.rootPosition);
-    const launchHeading = this.owner.heading + (tr.angleRad ?? 0);
+    const startWorldPos = strikeLocalPos.clone().applyQuaternion(headingQuat).add(kicker.rootPosition);
+    const launchHeading = kicker.heading + (tr.angleRad ?? 0);
     const forwardDir = new THREE.Vector3(Math.sin(launchHeading), 0, Math.cos(launchHeading));
+
+    if (this.releaseToFreePhysics) {
+      let vel;
+      if (tr.freeLaunchVelocity) {
+        vel = { ...tr.freeLaunchVelocity };
+      } else {
+        const baseSpeed = tr.kickType === 'power' ? 18.0 : tr.kickType === 'soft' ? 12.5 : 8.5;
+        const peakY = tr.heightConfig?.peakY ?? 0.0;
+        const vy = peakY > 0.05 ? Math.sqrt(Math.max(0, 2 * Math.abs(Config.physics.gravity) * peakY)) : 0.0;
+        vel = { x: forwardDir.x * baseSpeed, y: vy, z: forwardDir.z * baseSpeed };
+      }
+
+      this.lastLaunchedTransition = tr;
+      this.launchFree(startWorldPos, vel, {
+        bounceAtBounds: this.bounceAtFieldBounds,
+        fieldLength: this.fieldLength,
+        fieldWidth: this.fieldWidth
+      });
+      this.lastKickerId = kicker.spawnConfig?.id || null;
+      this.kickIgnoreTimer = Config.player?.kickIgnoreSeconds ?? 0.28;
+      return;
+    }
 
     this.releasedFlight = {
       startWorldPos,
@@ -676,6 +707,13 @@ export class Ball {
   }
 
   update(dt) {
+    if (this.kickIgnoreTimer > 0 && dt > 0) {
+      this.kickIgnoreTimer = Math.max(0, this.kickIgnoreTimer - dt);
+      if (this.kickIgnoreTimer === 0) {
+        this.lastKickerId = null;
+      }
+    }
+
     if (!this.enabled) {
       this.mesh.visible = false;
       this.body.collisionResponse = false;
@@ -722,6 +760,11 @@ export class Ball {
 
     if (!ballLocal) {
       ballLocal = this.#getCurrentBallLocalPos(poseController);
+      // If releaseToFreePhysics switched the ball to 'free' during the strike frame, step immediately
+      if (this.mode === 'free') {
+        this.#applyWorldTransform(this.freePosition, dt);
+        return;
+      }
     }
 
     let worldPos = null;
