@@ -235,6 +235,44 @@ export const CONFIGURABLE_PARAMS = [
     unit: '×',
     apply(v) { Config.player.ballPossessionTurnFactor = v; }
   },
+  // Continuous sprint duration (100% -> 0% stamina) for a 5★ Stamina player (interpolates linearly from 1★).
+  {
+    id: 'player.staminaSprintMaxSec',
+    category: 'locomotion',
+    label: 'Sprint Duration (5★ Stamina)',
+    description: 'Continuous sprint duration from full to empty stamina for a 5-star Stamina player.',
+    type: 'number',
+    default: 20.0,
+    min: 8.0,
+    max: 40.0,
+    step: 1.0,
+    unit: 's',
+    apply(v) {
+      Config.player.staminaSprintMaxSec = v;
+      const lo = Math.min(Config.player.staminaSprintMinSec ?? 6.0, v);
+      const hi = Math.max(Config.player.staminaSprintMinSec ?? 6.0, v);
+      Config.player.staminaDrainSeconds = [0, 1, 2, 3, 4].map((i) => lo + (i / 4) * (hi - lo));
+    }
+  },
+  // Continuous sprint duration (100% -> 0% stamina) for a 1★ Stamina player (interpolates linearly to 5★).
+  {
+    id: 'player.staminaSprintMinSec',
+    category: 'locomotion',
+    label: 'Sprint Duration (1★ Stamina)',
+    description: 'Continuous sprint duration from full to empty stamina for a 1-star Stamina player.',
+    type: 'number',
+    default: 6.0,
+    min: 2.0,
+    max: 20.0,
+    step: 0.5,
+    unit: 's',
+    apply(v) {
+      Config.player.staminaSprintMinSec = v;
+      const lo = Math.min(v, Config.player.staminaSprintMaxSec ?? 20.0);
+      const hi = Math.max(v, Config.player.staminaSprintMaxSec ?? 20.0);
+      Config.player.staminaDrainSeconds = [0, 1, 2, 3, 4].map((i) => lo + (i / 4) * (hi - lo));
+    }
+  },
   // Percentage of stamina recovered per second while standing still.
   {
     id: 'player.staminaRecoverStandRate',
@@ -626,33 +664,61 @@ export const CONFIGURABLE_PARAMS = [
     unit: 'm',
     apply(v) { Config.offballAgent.arriveResumeRadius = v; }
   },
-  // Minimum distance to target required for offball-agent-mover to request sprint (C) instead of walk (W).
+  // Minimum distance to target required for offball-agent-mover to request sprint (C) when urgent == false.
   {
     id: 'offballAgent.sprintDistanceThreshold',
     category: 'offballAgent',
     label: 'Sprint Distance Threshold',
-    description: 'Minimum target distance required for offball-agent-mover to sprint (C) instead of walking.',
+    description: 'Minimum target distance required to sprint (C) when planner urgency is false (ignored when urgent).',
     type: 'number',
-    default: 5.5,
-    min: 1.5,
-    max: 15.0,
-    step: 0.5,
+    default: 2.0,
+    min: 0.5,
+    max: 10.0,
+    step: 0.25,
     unit: 'm',
     apply(v) { Config.offballAgent.sprintDistanceThreshold = v; }
   },
-  // Heading error threshold above which offball-agent-mover walks while turning before sprinting.
+  // Heading error threshold above which offball-agent-mover walks while turning before sprinting (prevents orbiting).
   {
     id: 'offballAgent.sprintMaxTurnAngleDeg',
     category: 'offballAgent',
     label: 'Sprint Max Turn Angle',
-    description: 'Heading error above which offball-agent-mover walks while turning before sprinting (180° disables).',
+    description: 'Heading error above which offball-agent-mover walks while turning (even when urgent; 180° disables).',
     type: 'number',
-    default: 75,
-    min: 30,
+    default: 45,
+    min: 15,
     max: 180,
     step: 5,
     unit: '°',
     apply(v) { Config.offballAgent.sprintMaxTurnAngleDeg = v; }
+  },
+  // Number of closest non-GK teammates (n) entering Block (B) against an opponent ball carrier (exit hysteresis n+1).
+  {
+    id: 'offballAgent.blockPressCount',
+    category: 'offballAgent',
+    label: 'Block Press Count (n)',
+    description: 'Closest non-GK teammates entering Block (B) against an opponent ball carrier (exit rank = n + 1).',
+    type: 'number',
+    default: 1,
+    min: 1,
+    max: 3,
+    step: 1,
+    unit: null,
+    apply(v) { Config.offballAgent.blockPressCount = Math.round(v); }
+  },
+  // Receiver circle radius truncating the estimated free-ball trajectory segment in Intercept (I).
+  {
+    id: 'offballAgent.interceptReceiverRadius',
+    category: 'offballAgent',
+    label: 'Intercept Receiver Radius',
+    description: 'Circle radius around opponent receivers truncating the estimated ball trajectory in Intercept (I).',
+    type: 'number',
+    default: 2.0,
+    min: 0.5,
+    max: 5.0,
+    step: 0.25,
+    unit: 'm',
+    apply(v) { Config.offballAgent.interceptReceiverRadius = v; }
   },
 
   // ===========================================================================

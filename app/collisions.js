@@ -642,6 +642,7 @@ export class CollisionEngine {
       ball.captureByMannequin(m, { x: bp.x, y: bp.y, z: bp.z }, remainingDuration);
       return {
         type: 'ball',
+        mannequin: m,
         controlled: true,
         reason,
         arrivalDeg: Math.round(arrivalDeg),
@@ -693,6 +694,7 @@ export class CollisionEngine {
 
     return {
       type: 'ball',
+      mannequin: m,
       controlled: false,
       reason,
       arrivalDeg: Math.round(arrivalDeg),
@@ -702,4 +704,157 @@ export class CollisionEngine {
       capacity: Number(capacity.toFixed(2))
     };
   }
+}
+
+function collideSphereSegment(pos, vel, ballR, ax, ay, az, bx, by, bz, capR, restitution, fallbackNx = 1) {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const abz = bz - az;
+  const abLenSq = abx * abx + aby * aby + abz * abz;
+  let t = 0;
+  if (abLenSq > 1e-8) {
+    t = ((pos.x - ax) * abx + (pos.y - ay) * aby + (pos.z - az) * abz) / abLenSq;
+    t = Math.max(0, Math.min(1, t));
+  }
+  const cx = ax + abx * t;
+  const cy = ay + aby * t;
+  const cz = az + abz * t;
+  const dx = pos.x - cx;
+  const dy = pos.y - cy;
+  const dz = pos.z - cz;
+  const distSq = dx * dx + dy * dy + dz * dz;
+  const minDist = ballR + capR;
+  if (distSq >= minDist * minDist) return null;
+
+  const dist = Math.sqrt(distSq);
+  const nx = dist > 1e-6 ? dx / dist : fallbackNx;
+  const ny = dist > 1e-6 ? dy / dist : 0;
+  const nz = dist > 1e-6 ? dz / dist : 0;
+  const push = minDist - dist;
+  pos.x += nx * push;
+  pos.y = Math.max(ballR, pos.y + ny * push);
+  pos.z += nz * push;
+
+  const vn = vel.x * nx + vel.y * ny + vel.z * nz;
+  if (vn < 0) {
+    const imp = (1 + restitution) * vn;
+    vel.x -= imp * nx;
+    vel.y -= imp * ny;
+    vel.z -= imp * nz;
+    return { hit: 'post', impactSpeed: -vn };
+  }
+  return null;
+}
+
+/**
+ * Resolves 3D sphere collisions against both regulation goals' cylindrical posts/crossbars
+ * (elastic rebound) and flat net planes (very low restitution + strong tangential damping).
+ */
+export function resolveBallGoalCollisions(pos, vel, ballR, fieldLength, goalCfg = Config.goals) {
+  if (!goalCfg) return null;
+  const halfL = fieldLength * 0.5;
+  const halfW = (goalCfg.innerWidth ?? 7.32) * 0.5;
+  const goalH = goalCfg.innerHeight ?? 2.44;
+  const goalD = goalCfg.depth ?? 2.0;
+  const postR = goalCfg.postRadius ?? 0.06;
+  const postRest = goalCfg.postRestitution ?? 0.80;
+  const netRest = goalCfg.netRestitution ?? 0.08;
+  const netTang = goalCfg.netTangentialDamp ?? 0.25;
+  const postZ = halfW + postR;
+  const barY = goalH + postR;
+
+  let strongestHit = null;
+  const recordHit = (h) => {
+    if (h && (!strongestHit || h.impactSpeed > strongestHit.impactSpeed)) {
+      strongestHit = h;
+    }
+  };
+
+  for (const side of [-1, 1]) {
+    const goalX = side * halfL;
+    if (Math.abs(pos.x - side * (halfL + goalD * 0.5)) > goalD * 0.5 + 1.2) continue;
+    if (Math.abs(pos.z) > postZ + ballR + 0.5 || pos.y > barY + ballR + 0.5) continue;
+
+    // 1. Cylindrical posts & crossbar (3 capsules)
+    recordHit(collideSphereSegment(pos, vel, ballR, goalX, 0, -postZ, goalX, barY, -postZ, postR, postRest, -side));
+    recordHit(collideSphereSegment(pos, vel, ballR, goalX, 0,  postZ, goalX, barY,  postZ, postR, postRest, -side));
+    recordHit(collideSphereSegment(pos, vel, ballR, goalX, barY, -postZ, goalX, barY, postZ, postR, postRest, -side));
+
+    // 2. Flat net planes (back, left side, right side, top roof)
+    const localX = side * pos.x - halfL;
+    const inMouthZ = Math.abs(pos.z) <= halfW;
+    const inMouthY = pos.y <= goalH;
+
+    if (localX > postR && inMouthZ && inMouthY) {
+      // Back net
+      if (localX + ballR > goalD) {
+        pos.x = side * (halfL + goalD - ballR);
+        const vn = side * vel.x;
+        if (vn > 0) {
+          vel.x = -vel.x * netRest;
+          vel.y *= netTang;
+          vel.z *= netTang;
+          recordHit({ hit: 'net', impactSpeed: vn });
+        }
+      }
+      // Left & right side nets (inside)
+      if (Math.abs(pos.z) + ballR > halfW) {
+        const sz = Math.sign(pos.z) || 1;
+        pos.z = sz * (halfW - ballR);
+        const vn = sz * vel.z;
+        if (vn > 0) {
+          vel.z = -vel.z * netRest;
+          vel.x *= netTang;
+          vel.y *= netTang;
+          recordHit({ hit: 'net', impactSpeed: vn });
+        }
+      }
+      // Top roof net (inside)
+      if (pos.y + ballR > goalH) {
+        pos.y = goalH - ballR;
+        if (vel.y > 0) {
+          const vn = vel.y;
+          vel.y = -vel.y * netRest;
+          vel.x *= netTang;
+          vel.z *= netTang;
+          recordHit({ hit: 'net', impactSpeed: vn });
+        }
+      }
+    } else if (localX > postR && localX < goalD + ballR) {
+      // Exterior net planes so shots from behind/side cannot pass through the net
+      if (Math.abs(pos.z) > halfW && Math.abs(pos.z) < halfW + ballR && inMouthY) {
+        const sz = Math.sign(pos.z);
+        pos.z = sz * (halfW + ballR);
+        if (sz * vel.z < 0) {
+          const vn = -sz * vel.z;
+          vel.z = -vel.z * netRest;
+          vel.x *= netTang;
+          vel.y *= netTang;
+          recordHit({ hit: 'net', impactSpeed: vn });
+        }
+      }
+      if (pos.y > goalH && pos.y < goalH + ballR && inMouthZ) {
+        pos.y = goalH + ballR;
+        if (vel.y < 0) {
+          const vn = -vel.y;
+          vel.y = -vel.y * netRest;
+          vel.x *= netTang;
+          vel.z *= netTang;
+          recordHit({ hit: 'net', impactSpeed: vn });
+        }
+      }
+      if (localX > goalD && localX < goalD + ballR && inMouthZ && inMouthY) {
+        pos.x = side * (halfL + goalD + ballR);
+        if (side * vel.x < 0) {
+          const vn = -side * vel.x;
+          vel.x = -vel.x * netRest;
+          vel.y *= netTang;
+          vel.z *= netTang;
+          recordHit({ hit: 'net', impactSpeed: vn });
+        }
+      }
+    }
+  }
+
+  return strongestHit;
 }

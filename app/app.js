@@ -117,15 +117,47 @@ export class SimulationApp {
     this.sceneRenderer.setMeasurementGridVisible(
       Config.visual.measurementGrid !== 'off' && this.activeTab.showMeasurementGrid !== false
     );
+    this.#syncWorkspaceLayout();
     this.#updateTabBarStyles();
     this.#updateCapabilityBadges();
+  }
+
+  #syncWorkspaceLayout() {
+    const sidebar = document.getElementById('ui-sidebar');
+    const viewport = document.getElementById('viewport-container');
+    const sidebarToggleBtn = document.getElementById('btn-sidebar-toggle');
+    const isFull = Boolean(this.activeTab?.fullWidth);
+
+    if (viewport) {
+      viewport.classList.toggle('hidden', isFull);
+    }
+    if (sidebar) {
+      if (isFull) {
+        sidebar.classList.remove('hidden', 'w-80', 'shrink-0', 'border-r');
+        sidebar.classList.add('flex', 'w-full', 'flex-1');
+      } else {
+        sidebar.classList.remove('w-full', 'flex-1');
+        sidebar.classList.add('w-80', 'shrink-0', 'border-r');
+        sidebar.classList.toggle('hidden', Boolean(this.isSidebarCollapsed));
+        sidebar.classList.toggle('flex', !this.isSidebarCollapsed);
+      }
+    }
+    if (sidebarToggleBtn) {
+      sidebarToggleBtn.disabled = isFull;
+      sidebarToggleBtn.classList.toggle('opacity-35', isFull);
+      sidebarToggleBtn.classList.toggle('pointer-events-none', isFull);
+    }
   }
 
   #updateCapabilityBadges() {
     const host = document.getElementById('viewport-capabilities');
     if (!host || !this.activeTab) return;
+    if (!this.activeTab.capabilities) {
+      host.innerHTML = '';
+      return;
+    }
 
-    const caps = this.activeTab.capabilities || {};
+    const caps = this.activeTab.capabilities;
     const items = [
       { key: 'sequences',    label: 'Sequences',     title: 'Poses & Transitions' },
       { key: 'physics',      label: 'Physics',       title: 'Collisions & Free Ball Physics' },
@@ -273,6 +305,10 @@ export class SimulationApp {
 
       const rawDt = Math.min((now - this.lastFrameTime) / 1000, 0.05);
       this.lastFrameTime = now;
+
+      if (this.activeTab?.fullWidth) {
+        return;
+      }
 
       if (!this.isPaused) {
         const dt = rawDt * this.timeScale;

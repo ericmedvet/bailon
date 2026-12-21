@@ -9,7 +9,6 @@ import {
   DEFAULT_FORMATION_ID,
   getFormation,
   listFormations,
-  evaluateRoleNormalizedTarget,
   evaluateRoleWorldTarget
 } from '../formations.js';
 import { OffballAgent } from '../offball-agent.js';
@@ -53,6 +52,14 @@ const TACTICS_TEAM_KITS = {
 };
 
 const TACTICS_CORRIDOR_COLOR = '#e0f2fe';
+const IDLE_CARRIER_INPUT = {
+  moveX: 0,
+  moveZ: 0,
+  hasMove: false,
+  pass: false,
+  shoot: false,
+  sprint: false
+};
 
 function makeTacticsSvgEl(tag, attrs = {}) {
   const el = document.createElementNS(TACTICS_SVG_NS, tag);
@@ -62,11 +69,22 @@ function makeTacticsSvgEl(tag, attrs = {}) {
   return el;
 }
 
+function getMannequinSprintSpeed(mannequin) {
+  const baseRun = Config.poses.running?.translationalSpeed ?? 5.25;
+  const mults = Config.player?.runSpeedMultipliers || [0.82, 0.91, 1.0, 1.09, 1.18];
+  const idx = Math.max(0, Math.min(mults.length - 1, (mannequin.speed || 3) - 1));
+  return baseRun * (mults[idx] ?? 1.0);
+}
+
 /**
- * Tactics tab: full-pitch 11 vs 11 sandbox for testing tactical formations and offball-agent
- * movement (offball-agent-planner in state T + offball-agent-mover), with interactive 2D
- * formation corridor diagram, click/drag ball placement, overhead role+state labels, and
- * ground target projection lines.
+ * Tactics tab: full-pitch 11 vs 11 sandbox for testing tactical formations, physics collisions,
+ * and offball-agent FSM states (T: Target, B: Block opponent carrier, I: Intercept free ball).
+ *
+ * Left-panel 2D diagram interactions:
+ *   - Click a Blue or Red player dot: assign ball possession to that player (pauses its offball-agent).
+ *   - Click or drag empty turf: place a stationary free ball.
+ *   - Double-click anywhere on the diagram: launch a virtual ground pass from current ball position
+ *     to the clicked point, showing a dashed gray 3D trajectory line.
  */
 export class TacticsTab {
   constructor({ mannequin, ball, sceneRenderer, physicsWorld, soundEngine = null, paramRegistry = null }) {
@@ -93,13 +111,18 @@ export class TacticsTab {
     };
     this.possessionTeam = 'A'; // 'A' | 'B'
     this.ballWorldPos = { x: 0, z: 0 };
+    this.ballCarrierActor = null;
+    this.passTrajectory = null; // { startX, startZ, endX, endZ } | null
     this.hoveredRoleCode = null;
     this.showTargetLines = true;
     this.showBadges = true;
 
     this.actors = [];
     this.tacticsBall = null;
-    this.ballRingMesh = null;
+    this.ballRingGroup = null;
+    this.ballRingFillMat = null;
+    this.passLineMesh = null;
+    this.passLinePositions = null;
     this.targetVisualsGroup = null;
     this.teamLineBuffers = {};
     this.targetMarkers = [];
@@ -111,7 +134,9 @@ export class TacticsTab {
     this.overlayToggleButtons = {};
     this.miniSvg = null;
     this.miniCorridorEls = new Map();
-    this.miniRoleDots = new Map();
+    this.miniBlueDots = [];
+    this.miniRedDots = [];
+    this.miniPassLineEl = null;
     this.miniBallGroup = null;
     this.miniPhaseLabelEl = null;
     this.miniHoverInfoEl = null;
@@ -119,6 +144,7 @@ export class TacticsTab {
     this.unsubscribeParams = null;
     this.isActive = false;
     this.isRandomized = false;
+    this._lastClickMeta = null;
   }
 
   mount(container) {
@@ -189,6 +215,9 @@ export class TacticsTab {
 
     this.collisionEngine.reset();
     this.collisionCount = 0;
+    this.ballCarrierActor = null;
+    this.passTrajectory = null;
+    this._lastClickMeta = null;
 
     const rolesByTeam = {
       A: getFormation(this.teamFormations.A).roles,
@@ -230,10 +259,11 @@ export class TacticsTab {
         fieldLength: this.fieldLength,
         fieldWidth: this.fieldWidth
       });
-      actor.badgeEl.textContent = `${role.code} · ${actor.agent.stateCode}`;
+      this.#syncActorBadge(actor);
     });
 
-    this.#syncBallVisuals();
+    this.#syncBallFreeStationary();
+    this.#updatePassTrajectoryVisual();
     this.#updateTargetVisuals();
     this.#updateOverheadBadges();
     this.syncUI();
@@ -248,7 +278,7 @@ export class TacticsTab {
       slot++;
       actor.role = role;
       this.#applyTeamKit(actor.mannequin, actor.teamId, role.line === 'gk');
-      actor.badgeEl.textContent = `${role.code} · ${actor.agent.stateCode}`;
+      this.#syncActorBadge(actor);
     }
     if (teamId === 'A') {
       this.hoveredRoleCode = null;
@@ -266,53 +296,168 @@ export class TacticsTab {
 
     const halfL = this.fieldLength * 0.5 - 0.5;
     const halfW = this.fieldWidth * 0.5 - 0.5;
-    let movingCount = 0;
-    let sprintingCount = 0;
 
-    for (const actor of this.actors) {
-      const hasTeamPossession = actor.teamId === this.possessionTeam;
-      const input = actor.agent.stepWorld(dt, {
-        worldPos: actor.mannequin.rootPosition,
-        worldHeading: actor.mannequin.heading,
-        ballWorldPos: this.ballWorldPos,
-        teamSide: actor.teamSide,
-        hasTeamPossession,
-        formationId: this.teamFormations[actor.teamId],
-        roleCode: actor.role.code,
-        intelligence: actor.mannequin.intelligence,
-        fieldLength: this.fieldLength,
-        fieldWidth: this.fieldWidth
-      });
-
-      if (input.hasMove) movingCount++;
-      if (input.sprint) sprintingCount++;
-
-      actor.controller.update(dt, input, false, null);
-      actor.mannequin.update(dt);
-
-      // Keep players cleanly inside full pitch bounds
-      actor.mannequin.rootPosition.x = Math.max(-halfL, Math.min(halfL, actor.mannequin.rootPosition.x));
-      actor.mannequin.rootPosition.z = Math.max(-halfW, Math.min(halfW, actor.mannequin.rootPosition.z));
+    // 1. Step ball (free physics during virtual pass, or attached to ballCarrierActor)
+    if (this.tacticsBall) {
+      this.tacticsBall.update(dt);
+      if (this.tacticsBall.mode === 'free') {
+        this.ballWorldPos.x = this.tacticsBall.freePosition.x;
+        this.ballWorldPos.z = this.tacticsBall.freePosition.z;
+        const speed = Math.hypot(this.tacticsBall.freeVelocity.x, this.tacticsBall.freeVelocity.z);
+        if (this.passTrajectory && speed < 0.15) {
+          this.passTrajectory = null;
+        }
+      } else if (this.ballCarrierActor) {
+        this.ballWorldPos.x = this.ballCarrierActor.mannequin.rootPosition.x;
+        this.ballWorldPos.z = this.ballCarrierActor.mannequin.rootPosition.z;
+      }
+      if (this.ballRingGroup) {
+        this.ballRingGroup.position.set(this.ballWorldPos.x, 0.035, this.ballWorldPos.z);
+      }
     }
 
-    // Resolve mannequin-mannequin collisions across all 22 players and emit vocalizations
-    const collisionEvents = this.collisionEngine.resolveMannequinCollisions(
-      this.actors.map((a) => a.mannequin),
-      dt
-    );
+    // 2. Build team snapshots once per frame for offball-agent-planner observations
+    const teamSnapshots = { A: [], B: [] };
+    for (const actor of this.actors) {
+      teamSnapshots[actor.teamId].push({
+        id: actor.id,
+        worldPos: actor.mannequin.rootPosition,
+        isGk: actor.role.line === 'gk',
+        sprintSpeed: getMannequinSprintSpeed(actor.mannequin)
+      });
+    }
+
+    const ballVelWorld = this.tacticsBall?.mode === 'free'
+      ? { x: this.tacticsBall.freeVelocity.x, z: this.tacticsBall.freeVelocity.z }
+      : { x: 0, z: 0 };
+    const ballCarrierWorldPos = this.ballCarrierActor
+      ? this.ballCarrierActor.mannequin.rootPosition
+      : null;
+
+    // 3. Step all 22 players (carrier is NOT driven by offball-agent; smoothly settles into Sb)
+    let movingCount = 0;
+    let sprintingCount = 0;
+    let blockCount = 0;
+    let interceptCount = 0;
+
+    for (const actor of this.actors) {
+      if (actor === this.ballCarrierActor) {
+        actor.controller.update(dt, IDLE_CARRIER_INPUT, true, this.tacticsBall);
+        actor.mannequin.update(dt);
+      } else {
+        const hasTeamPossession = actor.teamId === this.possessionTeam;
+        const oppTeamId = actor.teamId === 'A' ? 'B' : 'A';
+        const input = actor.agent.stepWorld(dt, {
+          worldPos: actor.mannequin.rootPosition,
+          worldHeading: actor.mannequin.heading,
+          ballWorldPos: this.ballWorldPos,
+          ballVelWorld,
+          ballCarrierWorldPos,
+          teamSide: actor.teamSide,
+          hasTeamPossession,
+          formationId: this.teamFormations[actor.teamId],
+          roleCode: actor.role.code,
+          isGk: actor.role.line === 'gk',
+          selfId: actor.id,
+          teammatesWorld: teamSnapshots[actor.teamId],
+          opponentsWorld: teamSnapshots[oppTeamId],
+          intelligence: actor.mannequin.intelligence,
+          fieldLength: this.fieldLength,
+          fieldWidth: this.fieldWidth
+        });
+
+        if (input.hasMove) movingCount++;
+        if (input.sprint) sprintingCount++;
+        if (actor.agent.stateCode === 'B') blockCount++;
+        if (actor.agent.stateCode === 'I') interceptCount++;
+
+        actor.controller.update(dt, input, false, null);
+        actor.mannequin.update(dt);
+      }
+
+      actor.mannequin.rootPosition.x = Math.max(-halfL, Math.min(halfL, actor.mannequin.rootPosition.x));
+      actor.mannequin.rootPosition.z = Math.max(-halfW, Math.min(halfW, actor.mannequin.rootPosition.z));
+      this.#syncActorBadge(actor);
+    }
+
+    // 4. Resolve mannequin-mannequin collisions across all 22 players + vocalizations
+    const allMannequins = this.actors.map((a) => a.mannequin);
+    const collisionEvents = this.collisionEngine.resolveMannequinCollisions(allMannequins, dt);
     if (collisionEvents.length > 0) {
       this.collisionCount += collisionEvents.length;
       this.#playCollisionVocalizations(collisionEvents);
     }
 
+    // Detect if ball carrier lost possession on fall (Ball switched from in-control -> free)
+    if (this.ballCarrierActor && this.tacticsBall && this.tacticsBall.mode === 'free') {
+      const dropped = this.ballCarrierActor;
+      this.ballCarrierActor = null;
+      dropped.agent.reset(dropped.mannequin.rootPosition, {
+        teamSide: dropped.teamSide,
+        intelligence: dropped.mannequin.intelligence,
+        fieldLength: this.fieldLength,
+        fieldWidth: this.fieldWidth
+      });
+      this.#syncActorBadge(dropped);
+    }
+
+    // 5. Resolve free-ball -> in-control & damped rebounds identically to PlayTab
+    if (this.tacticsBall && this.tacticsBall.mode === 'free') {
+      const bEvents = this.collisionEngine.resolveBallMannequinCollisions(
+        this.tacticsBall,
+        allMannequins,
+        dt
+      );
+      if (bEvents.length > 0) {
+        this.#handleBallEvents(bEvents);
+      }
+    }
+
+    // 6. Update visuals & 2D diagram live positions
+    this.#updatePassTrajectoryVisual();
     this.#updateTargetVisuals();
     this.#updateOverheadBadges();
+    this.#syncMiniPitch();
 
     if (this.statusReadoutEl) {
+      const carrierLabel = this.ballCarrierActor
+        ? `${this.ballCarrierActor.teamId === 'A' ? 'Blue' : 'Red'} ${this.ballCarrierActor.role.code}`
+        : 'Free ball';
       this.statusReadoutEl.textContent =
-        `Ball: (${this.ballWorldPos.x.toFixed(1)}m, ${this.ballWorldPos.z.toFixed(1)}m)\n` +
-        `Moving: ${movingCount}/22 (Sprint: ${sprintingCount})\n` +
+        `Ball: ${carrierLabel} (${this.ballWorldPos.x.toFixed(1)}m, ${this.ballWorldPos.z.toFixed(1)}m)\n` +
+        `States: B=${blockCount}  I=${interceptCount}  |  Moving: ${movingCount}/22\n` +
         `Collisions: ${this.collisionCount}`;
+    }
+  }
+
+  #handleBallEvents(events) {
+    for (const ev of events) {
+      const energy = Math.max(0.08, Math.min(1, (ev.relSpeed || 0) / 18.0));
+      if (this.soundEngine) {
+        this.soundEngine.emit({
+          type: ev.controlled ? SOUND_EVENTS.BALL_CONTROL : SOUND_EVENTS.BALL_REBOUND,
+          energy,
+          isHigh: ev.variantCode === 'SH',
+          position: {
+            x: this.ballWorldPos.x,
+            y: ev.ballHeight ?? 0.35,
+            z: this.ballWorldPos.z
+          }
+        });
+      }
+
+      if (ev.controlled) {
+        const targetMannequin = ev.mannequin || this.tacticsBall?.owner;
+        const catcher = this.actors.find((a) => a.mannequin === targetMannequin);
+        if (catcher) {
+          this.ballCarrierActor = catcher;
+          this.possessionTeam = catcher.teamId;
+          this.passTrajectory = null;
+          this.#syncBallRingColor();
+          this.#syncActorBadge(catcher);
+          this.syncUI();
+        }
+      }
     }
   }
 
@@ -344,8 +489,11 @@ export class TacticsTab {
     if (this.tacticsBall) {
       this.tacticsBall.setEnabled(visible);
     }
-    if (this.ballRingMesh) {
-      this.ballRingMesh.visible = visible;
+    if (this.ballRingGroup) {
+      this.ballRingGroup.visible = visible;
+    }
+    if (this.passLineMesh) {
+      this.passLineMesh.visible = visible && Boolean(this.passTrajectory);
     }
     if (this.targetVisualsGroup) {
       this.targetVisualsGroup.visible = visible && this.showTargetLines;
@@ -365,10 +513,27 @@ export class TacticsTab {
     mannequin.setSocksColor(kitSpec.socks.color);
   }
 
+  #syncActorBadge(actor) {
+    const isCarrier = actor === this.ballCarrierActor;
+    const stateCode = isCarrier ? '★' : actor.agent.stateCode;
+    const baseBg = actor.teamId === 'A' ? 'bg-blue-700/90' : 'bg-red-700/90';
+    let borderClass = actor.teamId === 'A' ? 'border-blue-200/70' : 'border-red-200/70';
+    if (isCarrier) {
+      borderClass = 'border-yellow-300 ring-1 ring-yellow-300/80';
+    } else if (stateCode === 'B') {
+      borderClass = 'border-amber-300 ring-1 ring-amber-400/80';
+    } else if (stateCode === 'I') {
+      borderClass = 'border-emerald-300 ring-1 ring-emerald-400/80';
+    }
+
+    actor.badgeEl.className = `absolute -translate-x-1/2 -translate-y-full px-1 py-px rounded border text-[9px] leading-tight font-mono font-bold text-white whitespace-nowrap shadow-xs ${baseBg} ${borderClass}`;
+    actor.badgeEl.textContent = `${actor.role.code} · ${stateCode}`;
+  }
+
   #createEntities() {
     const teams = [
-      { teamId: 'A', teamSide:  1, badgeClass: 'bg-blue-700/90 border-blue-200/70' },
-      { teamId: 'B', teamSide: -1, badgeClass: 'bg-red-700/90 border-red-200/70' }
+      { teamId: 'A', teamSide:  1 },
+      { teamId: 'B', teamSide: -1 }
     ];
 
     this.actors = [];
@@ -379,8 +544,9 @@ export class TacticsTab {
     for (const team of teams) {
       const formation = getFormation(this.teamFormations[team.teamId]);
       formation.roles.forEach((role, roleIdx) => {
+        const actorId = `TACTICS_${team.teamId}_${roleIdx}`;
         const mannequin = new Mannequin(this.sceneRenderer.scene, this.physicsWorld, {
-          id: `TACTICS_${team.teamId}_${role.code}_${roleIdx}`,
+          id: actorId,
           name: `${team.teamId}-${role.code}`,
           x: 0,
           z: 0,
@@ -398,11 +564,11 @@ export class TacticsTab {
         const agent = new OffballAgent();
 
         const badgeEl = document.createElement('div');
-        badgeEl.className = `absolute -translate-x-1/2 -translate-y-full px-1 py-px rounded border text-[9px] leading-tight font-mono font-bold text-white whitespace-nowrap shadow-xs ${team.badgeClass}`;
-        badgeEl.textContent = `${role.code} · ${agent.stateCode}`;
         this.overlayRoot?.appendChild(badgeEl);
 
-        this.actors.push({
+        const actor = {
+          id: actorId,
+          slotIdx: roleIdx,
           teamId: team.teamId,
           teamSide: team.teamSide,
           role,
@@ -410,27 +576,64 @@ export class TacticsTab {
           controller,
           agent,
           badgeEl
-        });
+        };
+        this.#syncActorBadge(actor);
+        this.actors.push(actor);
       });
     }
 
-    // Ball + high-visibility ground halo ring for full-pitch readability
+    // Ball + team-colored ground ring
     this.tacticsBall = new Ball(this.sceneRenderer.scene, this.physicsWorld);
+    this.tacticsBall.releaseToFreePhysics = true;
+    this.tacticsBall.bounceAtFieldBounds = true;
+    this.tacticsBall.hasGoals = true;
+    this.tacticsBall.onSoundEvent = (evt) => this.soundEngine?.emit(evt);
     this.tacticsBall.setEnabled(false);
 
-    const ringGeom = new THREE.RingGeometry(0.55, 0.92, 32);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0xfef08a,
+    // Team-colored ball ground ring (Blue/Red by possession) with crisp white outer border
+    this.ballRingGroup = new THREE.Group();
+    this.ballRingFillMat = new THREE.MeshBasicMaterial({
+      color: 0x2563eb,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.88,
       side: THREE.DoubleSide,
       depthWrite: false
     });
-    this.ballRingMesh = new THREE.Mesh(ringGeom, ringMat);
-    this.ballRingMesh.rotation.x = -Math.PI * 0.5;
-    this.ballRingMesh.position.set(0, 0.035, 0);
-    this.ballRingMesh.visible = false;
-    this.sceneRenderer.scene.add(this.ballRingMesh);
+    const innerRing = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.88, 32), this.ballRingFillMat);
+    innerRing.rotation.x = -Math.PI * 0.5;
+    const borderRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.88, 1.04, 32),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.95,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      })
+    );
+    borderRing.rotation.x = -Math.PI * 0.5;
+    this.ballRingGroup.add(innerRing, borderRing);
+    this.ballRingGroup.position.set(0, 0.035, 0);
+    this.ballRingGroup.visible = false;
+    this.sceneRenderer.scene.add(this.ballRingGroup);
+    this.#syncBallRingColor();
+
+    // Dashed gray 3D pass trajectory line
+    this.passLinePositions = new Float32Array(2 * 3);
+    const passGeom = new THREE.BufferGeometry();
+    passGeom.setAttribute('position', new THREE.BufferAttribute(this.passLinePositions, 3));
+    const passMat = new THREE.LineDashedMaterial({
+      color: 0xcbd5e1,
+      dashSize: 1.0,
+      gapSize: 0.6,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false
+    });
+    this.passLineMesh = new THREE.Line(passGeom, passMat);
+    this.passLineMesh.frustumCulled = false;
+    this.passLineMesh.visible = false;
+    this.sceneRenderer.scene.add(this.passLineMesh);
 
     // Batched ground target projection lines (1 LineSegments per team) + ground target dots
     this.targetVisualsGroup = new THREE.Group();
@@ -468,20 +671,158 @@ export class TacticsTab {
     });
 
     this.sceneRenderer.scene.add(this.targetVisualsGroup);
+    this.#rebuildMiniPitchRoles();
   }
 
-  #syncBallVisuals() {
+  #releaseCurrentCarrierToFree() {
+    if (!this.ballCarrierActor) return null;
+    const prev = this.ballCarrierActor;
+    this.ballCarrierActor = null;
+    const ctrl = prev.mannequin.poseController;
+    const curPose = ctrl.transition ? ctrl.transition.toPose : ctrl.currentPose;
+    if (Config.poses[curPose]?.hasBall) {
+      ctrl.reset('standing');
+      prev.mannequin.update(0);
+    }
+    prev.agent.reset(prev.mannequin.rootPosition, {
+      teamSide: prev.teamSide,
+      intelligence: prev.mannequin.intelligence,
+      fieldLength: this.fieldLength,
+      fieldWidth: this.fieldWidth
+    });
+    this.#syncActorBadge(prev);
+    return prev;
+  }
+
+  #assignBallCarrier(actor) {
+    if (!actor) return;
+    if (this.ballCarrierActor && this.ballCarrierActor !== actor) {
+      this.#releaseCurrentCarrierToFree();
+    }
+
+    this.ballCarrierActor = actor;
+    this.possessionTeam = actor.teamId;
+    this.passTrajectory = null;
+
+    actor.mannequin.clearCollisionMotion();
+    actor.mannequin.poseController.reset('standingBall');
+    actor.mannequin.update(0);
+
+    if (this.tacticsBall) {
+      this.tacticsBall.setOwner(actor.mannequin);
+      this.tacticsBall.setEnabled(this.isActive);
+      this.tacticsBall.update(0);
+    }
+    this.ballWorldPos.x = actor.mannequin.rootPosition.x;
+    this.ballWorldPos.z = actor.mannequin.rootPosition.z;
+    if (this.ballRingGroup) {
+      this.ballRingGroup.position.set(this.ballWorldPos.x, 0.035, this.ballWorldPos.z);
+    }
+
+    this.#syncBallRingColor();
+    this.#syncActorBadge(actor);
+    this.#updatePassTrajectoryVisual();
+    this.syncUI();
+  }
+
+  #syncBallRingColor() {
+    if (this.ballRingFillMat) {
+      this.ballRingFillMat.color.setHex(this.possessionTeam === 'A' ? 0x2563eb : 0xdc2626);
+    }
+  }
+
+  #syncBallFreeStationary() {
     if (this.tacticsBall) {
       this.tacticsBall.launchFree(
         { x: this.ballWorldPos.x, y: this.tacticsBall.radius, z: this.ballWorldPos.z },
         { x: 0, y: 0, z: 0 },
-        { bounceAtBounds: false, fieldLength: this.fieldLength, fieldWidth: this.fieldWidth }
+        { bounceAtBounds: true, fieldLength: this.fieldLength, fieldWidth: this.fieldWidth }
       );
       this.tacticsBall.setEnabled(this.isActive);
     }
-    if (this.ballRingMesh) {
-      this.ballRingMesh.position.set(this.ballWorldPos.x, 0.035, this.ballWorldPos.z);
+    if (this.ballRingGroup) {
+      this.ballRingGroup.position.set(this.ballWorldPos.x, 0.035, this.ballWorldPos.z);
     }
+    this.#syncBallRingColor();
+  }
+
+  #launchVirtualPass(startX, startZ, destX, destZ, passingTeam, kickerActor = null) {
+    const halfL = this.fieldLength * 0.5;
+    const halfW = this.fieldWidth * 0.5;
+    const goalHalfW = (Config.goals?.innerWidth ?? 7.32) * 0.5;
+    const goalDepth = Config.goals?.depth ?? 2.0;
+    const sx = Math.max(-halfL - goalDepth, Math.min(halfL + goalDepth, startX));
+    const sz = Math.max(-halfW, Math.min(halfW, startZ));
+    const ez = Math.max(-halfW, Math.min(halfW, destZ));
+    const maxDestX = Math.abs(ez) <= goalHalfW ? (halfL + goalDepth) : halfL;
+    const ex = Math.max(-maxDestX, Math.min(maxDestX, destX));
+    const dx = ex - sx;
+    const dz = ez - sz;
+    const dist = Math.hypot(dx, dz);
+
+    if (dist < 0.75) {
+      this.#setBallFreeAt(ex, ez);
+      return;
+    }
+
+    const released = this.#releaseCurrentCarrierToFree();
+    const passer = kickerActor || released;
+    if (passer) {
+      passer.mannequin.heading = Math.atan2(dx, dz);
+      passer.mannequin.update(0);
+    }
+
+    this.possessionTeam = passingTeam || this.possessionTeam;
+    this.ballWorldPos.x = sx;
+    this.ballWorldPos.z = sz;
+
+    // Ground rolling velocity sized so the ball reaches the double-clicked destination smoothly
+    const aRoll = Math.max(0.5, Config.ball?.freePhysics?.rollingFriction ?? 4.0);
+    const speed = Math.max(6.5, Math.min(26.0, Math.sqrt(2 * aRoll * dist)));
+    const vx = (dx / dist) * speed;
+    const vz = (dz / dist) * speed;
+
+    if (this.tacticsBall) {
+      this.tacticsBall.launchFree(
+        { x: sx, y: this.tacticsBall.radius, z: sz },
+        { x: vx, y: 0, z: vz },
+        { bounceAtBounds: true, hasGoals: true, fieldLength: this.fieldLength, fieldWidth: this.fieldWidth }
+      );
+      this.tacticsBall.lastKickerId = passer?.mannequin.spawnConfig?.id || null;
+      this.tacticsBall.kickIgnoreTimer = 0.38;
+      this.tacticsBall.setEnabled(this.isActive);
+    }
+
+    if (this.soundEngine) {
+      this.soundEngine.emit({
+        type: SOUND_EVENTS.BALL_KICK,
+        action: 'pass',
+        kickType: 'pass',
+        energy: Math.max(0.18, Math.min(0.85, speed / 22.0)),
+        position: { x: sx, y: this.tacticsBall?.radius ?? 0.11, z: sz }
+      });
+    }
+
+    this.passTrajectory = { startX: sx, startZ: sz, endX: ex, endZ: ez };
+    this.#updatePassTrajectoryVisual();
+    this.syncUI();
+  }
+
+  #updatePassTrajectoryVisual() {
+    if (!this.passLineMesh || !this.passLinePositions) return;
+    const show = this.isActive && Boolean(this.passTrajectory);
+    this.passLineMesh.visible = show;
+    if (!show) return;
+
+    const lineY = 0.065;
+    this.passLinePositions[0] = this.passTrajectory.startX;
+    this.passLinePositions[1] = lineY;
+    this.passLinePositions[2] = this.passTrajectory.startZ;
+    this.passLinePositions[3] = this.passTrajectory.endX;
+    this.passLinePositions[4] = lineY;
+    this.passLinePositions[5] = this.passTrajectory.endZ;
+    this.passLineMesh.geometry.getAttribute('position').needsUpdate = true;
+    this.passLineMesh.computeLineDistances();
   }
 
   #updateTargetVisuals() {
@@ -493,11 +834,12 @@ export class TacticsTab {
     const lineY = 0.05;
 
     this.actors.forEach((actor, idx) => {
+      const isCarrier = actor === this.ballCarrierActor;
       const buf = this.teamLineBuffers[actor.teamId];
       if (buf) {
         const o = offsets[actor.teamId];
         const rp = actor.mannequin.rootPosition;
-        const tp = actor.agent.targetWorld;
+        const tp = isCarrier ? rp : actor.agent.targetWorld;
         buf.positions[o]     = rp.x;
         buf.positions[o + 1] = lineY;
         buf.positions[o + 2] = rp.z;
@@ -509,7 +851,10 @@ export class TacticsTab {
 
       const marker = this.targetMarkers[idx];
       if (marker) {
-        marker.position.set(actor.agent.targetWorld.x, 0.025, actor.agent.targetWorld.z);
+        marker.visible = !isCarrier;
+        if (!isCarrier) {
+          marker.position.set(actor.agent.targetWorld.x, 0.025, actor.agent.targetWorld.z);
+        }
       }
     });
 
@@ -587,7 +932,7 @@ export class TacticsTab {
     container.appendChild(formSec);
 
     // 2. Binary Ball Possession Toggle
-    const possSec = createControlSection('Ball Possession');
+    const possSec = createControlSection('Team Possession');
     const possRow = document.createElement('div');
     possRow.className = 'flex gap-1';
 
@@ -599,6 +944,10 @@ export class TacticsTab {
       btn.type = 'button';
       btn.textContent = opt.label;
       btn.addEventListener('click', () => {
+        if (this.ballCarrierActor && this.ballCarrierActor.teamId !== opt.key) {
+          this.#releaseCurrentCarrierToFree();
+          this.#syncBallFreeStationary();
+        }
         this.possessionTeam = opt.key;
         this.syncUI();
       });
@@ -608,8 +957,8 @@ export class TacticsTab {
     possSec.appendChild(possRow);
     container.appendChild(possSec);
 
-    // 3. Interactive Formation Mini-Pitch (Static Corridors + Click/Drag Ball)
-    const diagSec = createControlSection('Formation Diagram (Click Ball)');
+    // 3. Interactive Formation Mini-Pitch
+    const diagSec = createControlSection('Pitch Diagram (Click / 2×Click Pass)');
 
     const phaseRow = document.createElement('div');
     phaseRow.className = 'flex items-center justify-between gap-1 text-[10px] text-slate-500';
@@ -621,7 +970,7 @@ export class TacticsTab {
     centerBallBtn.textContent = 'Center Ball';
     centerBallBtn.className = 'px-1.5 py-0.5 text-[10px] font-medium rounded border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 transition cursor-pointer';
     centerBallBtn.addEventListener('click', () => {
-      this.#setBallWorldPos(0, 0);
+      this.#setBallFreeAt(0, 0);
     });
 
     phaseRow.appendChild(this.miniPhaseLabelEl);
@@ -633,8 +982,8 @@ export class TacticsTab {
     this.#rebuildMiniPitchRoles();
 
     this.miniHoverInfoEl = document.createElement('div');
-    this.miniHoverInfoEl.className = 'text-[10px] leading-snug text-slate-500 min-h-[14px]';
-    this.miniHoverInfoEl.textContent = 'Click or drag on pitch to move ball · Hover a role for corridor.';
+    this.miniHoverInfoEl.className = 'text-[10px] leading-snug text-slate-500 min-h-[26px]';
+    this.miniHoverInfoEl.textContent = 'Click player: give ball · Click turf: free ball · Double-click: virtual pass.';
     diagSec.appendChild(this.miniHoverInfoEl);
 
     container.appendChild(diagSec);
@@ -701,6 +1050,24 @@ export class TacticsTab {
     };
   }
 
+  #eventToPitchWorld(evt) {
+    const rect = this.miniSvg.getBoundingClientRect();
+    if (!rect.width || !rect.height) return { x: 0, z: 0 };
+    const innerW = TACTICS_MINI_W - TACTICS_MINI_PAD * 2;
+    const innerH = TACTICS_MINI_H - TACTICS_MINI_PAD * 2;
+    const sx = ((evt.clientX - rect.left) / rect.width) * TACTICS_MINI_W;
+    const sy = ((evt.clientY - rect.top) / rect.height) * TACTICS_MINI_H;
+    const rawU = ((sx - TACTICS_MINI_PAD) / innerW) * 2 - 1;
+    const v = Math.max(-1, Math.min(1, ((sy - TACTICS_MINI_PAD) / innerH) * 2 - 1));
+    const goalHalfV = ((Config.goals?.innerWidth ?? 7.32) * 0.5) / (this.fieldWidth * 0.5);
+    const maxU = Math.abs(v) <= goalHalfV ? (1 + (Config.goals?.depth ?? 2.0) / (this.fieldLength * 0.5)) : 1;
+    const u = Math.max(-maxU, Math.min(maxU, rawU));
+    return {
+      x: u * this.fieldLength * 0.5,
+      z: v * this.fieldWidth * 0.5
+    };
+  }
+
   #createMiniPitchSvg() {
     const svg = makeTacticsSvgEl('svg', {
       viewBox: `0 0 ${TACTICS_MINI_W} ${TACTICS_MINI_H}`,
@@ -710,12 +1077,11 @@ export class TacticsTab {
     const innerW = TACTICS_MINI_W - TACTICS_MINI_PAD * 2;
     const innerH = TACTICS_MINI_H - TACTICS_MINI_PAD * 2;
 
-    // Pitch outer border & halfway line
+    // Pitch outer border & flank guides
     svg.appendChild(makeTacticsSvgEl('rect', {
       x: TACTICS_MINI_PAD, y: TACTICS_MINI_PAD, width: innerW, height: innerH,
       fill: '#3f964d', stroke: '#f1f5f9', 'stroke-width': 1.2
     }));
-    // Subtle outer 33% flank channel guides (v = -1/3, +1/3)
     const flankYTop = TACTICS_MINI_PAD + innerH / 3;
     const flankYBot = TACTICS_MINI_PAD + (innerH * 2) / 3;
     [flankYTop, flankYBot].forEach((fy) => {
@@ -733,13 +1099,11 @@ export class TacticsTab {
       fill: 'none', stroke: '#f1f5f9', 'stroke-width': 1
     }));
 
-    // Penalty boxes & 6-yard boxes on both ends
     const penW = (16.5 / this.fieldLength) * innerW;
     const penH = (40.32 / this.fieldWidth) * innerH;
     const boxW = (5.5 / this.fieldLength) * innerW;
     const boxH = (18.32 / this.fieldWidth) * innerH;
 
-    // Left (own goal for Team A)
     svg.appendChild(makeTacticsSvgEl('rect', {
       x: TACTICS_MINI_PAD, y: (TACTICS_MINI_H - penH) * 0.5, width: penW, height: penH,
       fill: 'none', stroke: '#f1f5f9', 'stroke-width': 0.9
@@ -748,7 +1112,6 @@ export class TacticsTab {
       x: TACTICS_MINI_PAD, y: (TACTICS_MINI_H - boxH) * 0.5, width: boxW, height: boxH,
       fill: 'none', stroke: '#f1f5f9', 'stroke-width': 0.9
     }));
-    // Right (opponent goal for Team A)
     svg.appendChild(makeTacticsSvgEl('rect', {
       x: TACTICS_MINI_W - TACTICS_MINI_PAD - penW, y: (TACTICS_MINI_H - penH) * 0.5, width: penW, height: penH,
       fill: 'none', stroke: '#f1f5f9', 'stroke-width': 0.9
@@ -758,41 +1121,93 @@ export class TacticsTab {
       fill: 'none', stroke: '#f1f5f9', 'stroke-width': 0.9
     }));
 
-    // Layer groups: static corridors -> player target dots -> draggable ball marker
+    // Regulation goal boxes on both ends (red net tint, clickable for passes into goal!)
+    const goalW = Math.max(4.5, ((Config.goals?.depth ?? 2.0) / this.fieldLength) * innerW);
+    const goalH = ((Config.goals?.innerWidth ?? 7.32) / this.fieldWidth) * innerH;
+    svg.appendChild(makeTacticsSvgEl('rect', {
+      x: TACTICS_MINI_PAD - goalW, y: (TACTICS_MINI_H - goalH) * 0.5, width: goalW, height: goalH,
+      fill: 'rgba(220, 38, 38, 0.35)', stroke: '#ffffff', 'stroke-width': 1.0
+    }));
+    svg.appendChild(makeTacticsSvgEl('rect', {
+      x: TACTICS_MINI_W - TACTICS_MINI_PAD, y: (TACTICS_MINI_H - goalH) * 0.5, width: goalW, height: goalH,
+      fill: 'rgba(220, 38, 38, 0.35)', stroke: '#ffffff', 'stroke-width': 1.0
+    }));
+
+    // Layers: corridors -> dashed pass line -> Red dots -> Blue dots -> Ball marker
     svg.appendChild(makeTacticsSvgEl('g', { id: 'mini-corridors-layer' }));
-    svg.appendChild(makeTacticsSvgEl('g', { id: 'mini-players-layer' }));
+
+    this.miniPassLineEl = makeTacticsSvgEl('line', {
+      stroke: '#e2e8f0',
+      'stroke-width': 1.2,
+      'stroke-dasharray': '3 2.2',
+      opacity: 0.9,
+      display: 'none',
+      'pointer-events': 'none'
+    });
+    svg.appendChild(this.miniPassLineEl);
+
+    svg.appendChild(makeTacticsSvgEl('g', { id: 'mini-red-layer' }));
+    svg.appendChild(makeTacticsSvgEl('g', { id: 'mini-blue-layer' }));
 
     const ballG = makeTacticsSvgEl('g', { 'pointer-events': 'none' });
+    this.miniBallHaloEl = makeTacticsSvgEl('circle', {
+      r: 6.2, fill: 'none', stroke: '#3b82f6', 'stroke-width': 2.0, opacity: 0.95
+    });
     ballG.appendChild(makeTacticsSvgEl('circle', {
-      r: 6.2, fill: 'none', stroke: '#fef08a', 'stroke-width': 1.4, opacity: 0.9
+      r: 7.2, fill: 'none', stroke: '#ffffff', 'stroke-width': 0.9, opacity: 0.9
     }));
+    ballG.appendChild(this.miniBallHaloEl);
     ballG.appendChild(makeTacticsSvgEl('circle', {
-      r: 3.4, fill: '#ffffff', stroke: '#0f172a', 'stroke-width': 1.1
+      r: 3.1, fill: '#ffffff', stroke: '#0f172a', 'stroke-width': 1.1
     }));
     svg.appendChild(ballG);
     this.miniBallGroup = ballG;
 
-    // Click & drag interaction to place ball in world coordinates
-    const applyPointerToBall = (evt) => {
-      const rect = svg.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      const sx = ((evt.clientX - rect.left) / rect.width) * TACTICS_MINI_W;
-      const sy = ((evt.clientY - rect.top) / rect.height) * TACTICS_MINI_H;
-      const u = Math.max(-1, Math.min(1, ((sx - TACTICS_MINI_PAD) / innerW) * 2 - 1));
-      const v = Math.max(-1, Math.min(1, ((sy - TACTICS_MINI_PAD) / innerH) * 2 - 1));
-      this.#setBallWorldPos(u * this.fieldLength * 0.5, v * this.fieldWidth * 0.5);
-    };
-
+    // Click / drag on turf + double-click virtual pass (preserving pre-first-click origin)
     let dragging = false;
     svg.addEventListener('pointerdown', (evt) => {
+      if (evt.button !== 0) return;
+      const now = performance.now();
+      const pt = this.#eventToPitchWorld(evt);
+      const prev = this._lastClickMeta;
+      const isDoubleClick =
+        prev &&
+        (now - prev.time) < 360 &&
+        Math.hypot(evt.clientX - prev.clientX, evt.clientY - prev.clientY) < 12;
+
+      if (isDoubleClick) {
+        this._lastClickMeta = null;
+        this.#launchVirtualPass(
+          prev.prevBallX,
+          prev.prevBallZ,
+          pt.x,
+          pt.z,
+          prev.prevPossTeam,
+          prev.prevCarrier
+        );
+        return;
+      }
+
+      this._lastClickMeta = {
+        time: now,
+        clientX: evt.clientX,
+        clientY: evt.clientY,
+        prevBallX: this.ballWorldPos.x,
+        prevBallZ: this.ballWorldPos.z,
+        prevPossTeam: this.possessionTeam,
+        prevCarrier: this.ballCarrierActor
+      };
       dragging = true;
       svg.setPointerCapture?.(evt.pointerId);
-      applyPointerToBall(evt);
+      this.#setBallFreeAt(pt.x, pt.z);
     });
+
     svg.addEventListener('pointermove', (evt) => {
       if (!dragging) return;
-      applyPointerToBall(evt);
+      const pt = this.#eventToPitchWorld(evt);
+      this.#setBallFreeAt(pt.x, pt.z);
     });
+
     const endDrag = (evt) => {
       if (!dragging) return;
       dragging = false;
@@ -804,23 +1219,82 @@ export class TacticsTab {
     return svg;
   }
 
+  #onMiniPlayerPointerDown(evt, teamId, slotIdx) {
+    if (evt.button !== 0) return;
+    evt.stopPropagation();
+
+    const actor = this.actors.find((a) => a.teamId === teamId && a.slotIdx === slotIdx);
+    if (!actor) return;
+
+    const now = performance.now();
+    const prev = this._lastClickMeta;
+    const isDoubleClick =
+      prev &&
+      (now - prev.time) < 360 &&
+      Math.hypot(evt.clientX - prev.clientX, evt.clientY - prev.clientY) < 12;
+
+    if (isDoubleClick) {
+      this._lastClickMeta = null;
+      this.#launchVirtualPass(
+        prev.prevBallX,
+        prev.prevBallZ,
+        actor.mannequin.rootPosition.x,
+        actor.mannequin.rootPosition.z,
+        prev.prevPossTeam,
+        prev.prevCarrier
+      );
+      return;
+    }
+
+    this._lastClickMeta = {
+      time: now,
+      clientX: evt.clientX,
+      clientY: evt.clientY,
+      prevBallX: this.ballWorldPos.x,
+      prevBallZ: this.ballWorldPos.z,
+      prevPossTeam: this.possessionTeam,
+      prevCarrier: this.ballCarrierActor
+    };
+    this.#assignBallCarrier(actor);
+  }
+
   #rebuildMiniPitchRoles() {
     if (!this.miniSvg) return;
     const corridorsLayer = this.miniSvg.querySelector('#mini-corridors-layer');
-    const playersLayer = this.miniSvg.querySelector('#mini-players-layer');
-    if (!corridorsLayer || !playersLayer) return;
+    const redLayer = this.miniSvg.querySelector('#mini-red-layer');
+    const blueLayer = this.miniSvg.querySelector('#mini-blue-layer');
+    if (!corridorsLayer || !redLayer || !blueLayer) return;
 
     corridorsLayer.innerHTML = '';
-    playersLayer.innerHTML = '';
+    redLayer.innerHTML = '';
+    blueLayer.innerHTML = '';
     this.miniCorridorEls.clear();
-    this.miniRoleDots.clear();
+    this.miniBlueDots = [];
+    this.miniRedDots = [];
 
-    const formation = getFormation(this.teamFormations.A);
-    formation.roles.forEach((role) => {
+    // Red team (Team B): lighter clickable markers, no role labels, no hover corridor
+    const formB = getFormation(this.teamFormations.B);
+    formB.roles.forEach((_role, slotIdx) => {
+      const g = makeTacticsSvgEl('g', { class: 'cursor-pointer' });
+      const dot = makeTacticsSvgEl('circle', {
+        r: 4.9,
+        fill: '#f87171',
+        'fill-opacity': 0.80,
+        stroke: '#fee2e2',
+        'stroke-width': 0.9
+      });
+      g.appendChild(dot);
+      g.addEventListener('pointerdown', (evt) => this.#onMiniPlayerPointerDown(evt, 'B', slotIdx));
+      redLayer.appendChild(g);
+      this.miniRedDots.push({ g, dot, slotIdx });
+    });
+
+    // Blue team (Team A): role-labeled markers + uniform-color hover corridors
+    const formA = getFormation(this.teamFormations.A);
+    formA.roles.forEach((role, slotIdx) => {
       const pMin = this.#normToMiniXY(role.corridor.uMin, role.corridor.vMin);
       const pMax = this.#normToMiniXY(role.corridor.uMax, role.corridor.vMax);
 
-      // Uniform-color tactical corridor rectangle (hidden until hovering this role's marker)
       const rect = makeTacticsSvgEl('rect', {
         x: pMin.x.toFixed(1),
         y: pMin.y.toFixed(1),
@@ -839,10 +1313,9 @@ export class TacticsTab {
       corridorsLayer.appendChild(rect);
       this.miniCorridorEls.set(role.code, rect);
 
-      // Dynamic role target dot + synthetic label
       const g = makeTacticsSvgEl('g', { class: 'cursor-pointer' });
       const dot = makeTacticsSvgEl('circle', {
-        r: 6.5,
+        r: 6.4,
         fill: role.line === 'gk' ? '#eab308' : '#1d4ed8',
         stroke: '#ffffff',
         'stroke-width': 1.1
@@ -851,7 +1324,7 @@ export class TacticsTab {
         'text-anchor': 'middle',
         'dominant-baseline': 'central',
         fill: role.line === 'gk' ? '#0f172a' : '#ffffff',
-        'font-size': role.code.length > 2 ? '5.4' : '6.2',
+        'font-size': role.code.length > 2 ? '5.3' : '6.1',
         'font-weight': '700',
         'font-family': 'ui-monospace, SFMono-Regular, Menlo, monospace',
         'pointer-events': 'none'
@@ -860,6 +1333,7 @@ export class TacticsTab {
 
       g.appendChild(dot);
       g.appendChild(text);
+      g.addEventListener('pointerdown', (evt) => this.#onMiniPlayerPointerDown(evt, 'A', slotIdx));
       g.addEventListener('pointerenter', () => {
         this.hoveredRoleCode = role.code;
         this.#syncMiniPitch();
@@ -871,67 +1345,140 @@ export class TacticsTab {
         }
       });
 
-      playersLayer.appendChild(g);
-      this.miniRoleDots.set(role.code, g);
+      blueLayer.appendChild(g);
+      this.miniBlueDots.push({ g, dot, role, slotIdx });
     });
   }
 
-  #setBallWorldPos(x, z) {
+  #setBallFreeAt(x, z) {
+    this.#releaseCurrentCarrierToFree();
+    this.passTrajectory = null;
     const halfL = this.fieldLength * 0.5;
     const halfW = this.fieldWidth * 0.5;
     this.ballWorldPos.x = Math.max(-halfL, Math.min(halfL, x));
     this.ballWorldPos.z = Math.max(-halfW, Math.min(halfW, z));
-    this.#syncBallVisuals();
+    this.#syncBallFreeStationary();
+    this.#updatePassTrajectoryVisual();
+    this.#syncBallRingColor();
     this.#syncMiniPitch();
   }
 
   #syncMiniPitch() {
     if (!this.miniSvg) return;
-    const formation = getFormation(this.teamFormations.A);
+    const halfL = this.fieldLength * 0.5;
+    const halfW = this.fieldWidth * 0.5;
+    const formA = getFormation(this.teamFormations.A);
     const teamAHasBall = this.possessionTeam === 'A';
     const ballNormA = {
-      u: this.ballWorldPos.x / (this.fieldLength * 0.5),
-      v: this.ballWorldPos.z / (this.fieldWidth * 0.5)
+      u: this.ballWorldPos.x / halfL,
+      v: this.ballWorldPos.z / halfW
     };
 
     if (this.miniPhaseLabelEl) {
       this.miniPhaseLabelEl.textContent = teamAHasBall
-        ? `Blue (${formation.label} →) · Possession`
-        : `Blue (${formation.label} →) · Defending`;
+        ? `Blue (${formA.label} →) · Possession`
+        : `Blue (${formA.label} →) · Defending`;
       this.miniPhaseLabelEl.className = teamAHasBall
         ? 'font-semibold text-blue-700'
         : 'font-semibold text-amber-700';
     }
 
-    // Update ball dot on mini-pitch
+    // Update dashed pass line on 2D diagram
+    if (this.miniPassLineEl) {
+      if (this.passTrajectory) {
+        const p0 = this.#normToMiniXY(this.passTrajectory.startX / halfL, this.passTrajectory.startZ / halfW);
+        const p1 = this.#normToMiniXY(this.passTrajectory.endX / halfL, this.passTrajectory.endZ / halfW);
+        this.miniPassLineEl.setAttribute('x1', p0.x.toFixed(1));
+        this.miniPassLineEl.setAttribute('y1', p0.y.toFixed(1));
+        this.miniPassLineEl.setAttribute('x2', p1.x.toFixed(1));
+        this.miniPassLineEl.setAttribute('y2', p1.y.toFixed(1));
+        this.miniPassLineEl.setAttribute('display', 'inline');
+      } else {
+        this.miniPassLineEl.setAttribute('display', 'none');
+      }
+    }
+
+    // Update ball dot & possession ring color on mini-pitch
+    if (this.miniBallHaloEl) {
+      this.miniBallHaloEl.setAttribute('stroke', teamAHasBall ? '#2563eb' : '#ef4444');
+    }
     if (this.miniBallGroup) {
       const bp = this.#normToMiniXY(ballNormA.u, ballNormA.v);
       this.miniBallGroup.setAttribute('transform', `translate(${bp.x.toFixed(1)}, ${bp.y.toFixed(1)})`);
     }
 
-    // Update role positions & corridor hover highlight
-    formation.roles.forEach((role) => {
-      const targetNorm = evaluateRoleNormalizedTarget(role, teamAHasBall, ballNormA);
-      const pt = this.#normToMiniXY(targetNorm.u, targetNorm.v);
-      const dotG = this.miniRoleDots.get(role.code);
-      if (dotG) {
-        dotG.setAttribute('transform', `translate(${pt.x.toFixed(1)}, ${pt.y.toFixed(1)})`);
-      }
+    // Position Blue & Red dots at live actor world locations (fallback to formation targets before spawn)
+    this.miniBlueDots.forEach((item) => {
+      const actor = this.actors.find((a) => a.teamId === 'A' && a.slotIdx === item.slotIdx);
+      const u = actor
+        ? actor.mannequin.rootPosition.x / halfL
+        : evaluateRoleWorldTarget({
+            role: item.role,
+            teamSide: 1,
+            hasTeamPossession: teamAHasBall,
+            ballWorldPos: this.ballWorldPos,
+            fieldLength: this.fieldLength,
+            fieldWidth: this.fieldWidth
+          }).x / halfL;
+      const v = actor
+        ? actor.mannequin.rootPosition.z / halfW
+        : evaluateRoleWorldTarget({
+            role: item.role,
+            teamSide: 1,
+            hasTeamPossession: teamAHasBall,
+            ballWorldPos: this.ballWorldPos,
+            fieldLength: this.fieldLength,
+            fieldWidth: this.fieldWidth
+          }).z / halfW;
+      const pt = this.#normToMiniXY(u, v);
+      item.g.setAttribute('transform', `translate(${pt.x.toFixed(1)}, ${pt.y.toFixed(1)})`);
 
-      const rect = this.miniCorridorEls.get(role.code);
+      const isCarrier = actor && actor === this.ballCarrierActor;
+      item.dot.setAttribute('stroke', isCarrier ? '#fde047' : '#ffffff');
+      item.dot.setAttribute('stroke-width', isCarrier ? '1.8' : '1.1');
+
+      const rect = this.miniCorridorEls.get(item.role.code);
       if (rect) {
-        rect.setAttribute('display', this.hoveredRoleCode === role.code ? 'inline' : 'none');
+        rect.setAttribute('display', this.hoveredRoleCode === item.role.code ? 'inline' : 'none');
       }
+    });
+
+    const formB = getFormation(this.teamFormations.B);
+    this.miniRedDots.forEach((item) => {
+      const actor = this.actors.find((a) => a.teamId === 'B' && a.slotIdx === item.slotIdx);
+      const roleB = formB.roles[item.slotIdx % formB.roles.length];
+      let wx, wz;
+      if (actor) {
+        wx = actor.mannequin.rootPosition.x;
+        wz = actor.mannequin.rootPosition.z;
+      } else {
+        const t = evaluateRoleWorldTarget({
+          role: roleB,
+          teamSide: -1,
+          hasTeamPossession: !teamAHasBall,
+          ballWorldPos: this.ballWorldPos,
+          fieldLength: this.fieldLength,
+          fieldWidth: this.fieldWidth
+        });
+        wx = t.x;
+        wz = t.z;
+      }
+      const pt = this.#normToMiniXY(wx / halfL, wz / halfW);
+      item.g.setAttribute('transform', `translate(${pt.x.toFixed(1)}, ${pt.y.toFixed(1)})`);
+
+      const isCarrier = actor && actor === this.ballCarrierActor;
+      item.dot.setAttribute('stroke', isCarrier ? '#fde047' : '#fee2e2');
+      item.dot.setAttribute('stroke-width', isCarrier ? '1.8' : '0.9');
     });
 
     if (this.miniHoverInfoEl) {
       if (this.hoveredRoleCode) {
-        const r = formation.roles.find((role) => role.code === this.hoveredRoleCode);
+        const r = formA.roles.find((role) => role.code === this.hoveredRoleCode);
         if (r) {
           this.miniHoverInfoEl.textContent = `${r.code} (${r.name}) · corridor u[${r.corridor.uMin}, ${r.corridor.uMax}] v[${r.corridor.vMin}, ${r.corridor.vMax}]`;
         }
       } else {
-        this.miniHoverInfoEl.textContent = 'Click or drag on pitch to move ball · Hover a role for corridor.';
+        this.miniHoverInfoEl.textContent = 'Click player: give ball · Click turf: free ball · Double-click: virtual pass.';
       }
     }
   }
@@ -948,6 +1495,7 @@ export class TacticsTab {
     for (const item of Object.values(this.overlayToggleButtons)) {
       styleToggleButton(item.btn, item.get(), 'flex-1 py-1');
     }
+    this.#syncBallRingColor();
     this.#syncMiniPitch();
   }
 }

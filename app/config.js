@@ -268,7 +268,9 @@ export const Config = {
     // Speed rating (1..5 stars) scales ONLY running (R / Rb), never walking (W / Wb)
     runSpeedMultipliers: [0.82, 0.91, 1.00, 1.09, 1.18],
     // Continuous sprint duration (s) from 100% -> 0% stamina for Stamina rating 1..5 stars
-    staminaDrainSeconds: [3.0, 4.5, 6.0, 8.0, 10.0],
+    staminaSprintMinSec: 6.0,
+    staminaSprintMaxSec: 20.0,
+    staminaDrainSeconds: [6.0, 9.5, 13.0, 16.5, 20.0],
     staminaRecoverStandRate: 0.24,   // +24%/s while standing (~4.2s full recharge)
     staminaRecoverWalkRate: 0.14,    // +14%/s while walking (~7.1s full recharge)
     staminaExhaustedThreshold: 0.18, // Must recover to 18% after emptying before sprinting again
@@ -322,8 +324,10 @@ export const Config = {
     moverFreqHz: 15.0,            // Offball-agent-mover motor-tracking cadence (Hz, ZOH between ticks)
     arriveStopRadius: 0.45,       // Distance (m) within which mover stops in S upon reaching target
     arriveResumeRadius: 0.95,     // Hysteresis distance (m) beyond which a stopped mover resumes
-    sprintDistanceThreshold: 5.5, // Min target distance (m) to request sprint (C) instead of walk (W)
-    sprintMaxTurnAngleDeg: 75     // Heading error (deg) above which mover walks (W) while turning
+    sprintDistanceThreshold: 2.0, // Min target distance (m) to request sprint (C) when planner urgent == false
+    sprintMaxTurnAngleDeg: 45,    // Heading error (deg) above which mover walks (W) while turning (even when urgent)
+    blockPressCount: 1,           // Number of closest non-GK teammates (n) entering Block (B); exit hysteresis n+1
+    interceptReceiverRadius: 2.0  // Receiver circle radius (m) truncating estimated ball trajectory in Intercept (I)
   },
   formations: {
     flankBandThreshold: 1 / 3,      // Outer 33% width bands (|v| >= 1/3) activating flank possession shape
@@ -343,7 +347,17 @@ export const Config = {
   },
   fullField: {
     length: 105.0, // Standard regulation soccer pitch length along X (m)
-    width: 68.0    // Standard regulation soccer pitch width along Z (m)
+    width: 68.0,   // Standard regulation soccer pitch width along Z (m)
+    apron: 3.5     // Extra turf margin outside regulation white touch/goal lines (m)
+  },
+  goals: {
+    innerWidth: 7.32,         // FIFA regulation inner width between posts (m)
+    innerHeight: 2.44,        // FIFA regulation inner height under crossbar (m)
+    depth: 2.0,               // Goal box depth behind the goal line (m)
+    postRadius: 0.06,         // Cylindrical post & crossbar radius (12 cm regulation diameter)
+    postRestitution: 0.80,    // Crisp elastic rebound off cylindrical posts and crossbar
+    netRestitution: 0.08,     // Very low restitution so the ball dies inside the net
+    netTangentialDamp: 0.25   // Strong tangential damping simulating net pocket absorption
   },
   // Ball geometry, free-physics parameters & elastic 'in-control' parameters
   ball: {

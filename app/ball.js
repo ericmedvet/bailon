@@ -3,6 +3,7 @@ import * as CANNON from 'cannon-es';
 import { TWO_PI, lerp, smoothstep } from './math.js';
 import { Config, REFERENCE_LEG_LENGTH, computeJugglingAnchor } from './config.js';
 import { SOUND_EVENTS } from './sound.js';
+import { resolveBallGoalCollisions } from './collisions.js';
 
 /**
  * Generates a procedural classic soccer ball texture (pentagon panels & seams).
@@ -86,6 +87,7 @@ export class Ball {
     this.freePosition = new THREE.Vector3(0, this.radius, 0);
     this.freeVelocity = new THREE.Vector3(0, 0, 0);
     this.bounceAtFieldBounds = false;
+    this.hasGoals = false;
     this.releaseToFreePhysics = false;
     this.lastKickerId = null;
     this.kickIgnoreTimer = 0;
@@ -135,6 +137,7 @@ export class Ball {
     velocity,
     {
       bounceAtBounds = true,
+      hasGoals = this.hasGoals,
       fieldLength = Config.field.length,
       fieldWidth = Config.field.width
     } = {}
@@ -152,6 +155,7 @@ export class Ball {
     this._lastTrapSoundTr = null;
     this._lastTrapDropBounceTr = null;
     this.bounceAtFieldBounds = Boolean(bounceAtBounds);
+    this.hasGoals = Boolean(hasGoals);
     this.fieldLength = fieldLength;
     this.fieldWidth = fieldWidth;
 
@@ -805,19 +809,29 @@ export class Ball {
     const fp = Config.ball.freePhysics;
     const gravity = Config.physics.gravity;
     const r = this.radius;
-    const subSteps = dt > 1 / 90 ? 2 : 1;
+    const speedEst = Math.hypot(this.freeVelocity.x, this.freeVelocity.y, this.freeVelocity.z);
+    const baseSubSteps = dt > 1 / 90 ? 2 : 1;
+    // Extra sub-stepping when goals are active so fast shots never tunnel through 12 cm posts
+    const subSteps = this.hasGoals
+      ? Math.min(8, Math.max(2, Math.ceil((speedEst * dt) / 0.075)))
+      : baseSubSteps;
     const subDt = dt / subSteps;
 
-    const airDrag = fp.airDrag ?? 0.16;
+    const airDrag = fp.airDrag ?? 0.60;
     const restitution = fp.groundRestitution ?? 0.62;
     const bounceFriction = fp.groundBounceFriction ?? 0.84;
-    const rollingFriction = fp.rollingFriction ?? 1.55;
+    const rollingFriction = fp.rollingFriction ?? 4.0;
     const stopSpeed = fp.stopSpeed ?? 0.08;
     const bounceStopVy = fp.bounceStopVy ?? 0.38;
     const wallRestitution = fp.wallRestitution ?? 0.68;
 
-    const limX = this.fieldLength * 0.5 - r;
+    const halfL = this.fieldLength * 0.5;
+    const limX = halfL - r;
     const limZ = this.fieldWidth * 0.5 - r;
+    const goalCfg = Config.goals;
+    const goalHalfW = (goalCfg?.innerWidth ?? 7.32) * 0.5;
+    const goalH = goalCfg?.innerHeight ?? 2.44;
+    let postSoundEmitted = false;
 
     for (let s = 0; s < subSteps; s++) {
       const airborne = this.freePosition.y > r + 0.002 || Math.abs(this.freeVelocity.y) > 0.001;
@@ -864,14 +878,40 @@ export class Ball {
         }
       }
 
-      // Soft invisible perimeter wall rebounds in test mode
+      // Regulation cylindrical posts/crossbar + deadened flat nets
+      if (this.hasGoals) {
+        const goalHit = resolveBallGoalCollisions(
+          this.freePosition,
+          this.freeVelocity,
+          r,
+          this.fieldLength,
+          goalCfg
+        );
+        if (goalHit && this.onSoundEvent && !postSoundEmitted && goalHit.impactSpeed > 0.6) {
+          postSoundEmitted = true;
+          this.onSoundEvent({
+            type: goalHit.hit === 'post' ? SOUND_EVENTS.BALL_KICK : SOUND_EVENTS.BALL_REBOUND,
+            action: 'shoot',
+            energy: Math.max(0.12, Math.min(1, goalHit.impactSpeed / 16.0)),
+            position: { x: this.freePosition.x, y: this.freePosition.y, z: this.freePosition.z }
+          });
+        }
+      }
+
+      // Soft invisible perimeter wall rebounds in test mode (goal mouth stays open when hasGoals is true)
       if (this.bounceAtFieldBounds) {
-        if (this.freePosition.x > limX) {
-          this.freePosition.x = limX;
-          this.freeVelocity.x = -Math.abs(this.freeVelocity.x) * wallRestitution;
-        } else if (this.freePosition.x < -limX) {
-          this.freePosition.x = -limX;
-          this.freeVelocity.x = Math.abs(this.freeVelocity.x) * wallRestitution;
+        const inGoalMouth = this.hasGoals &&
+          Math.abs(this.freePosition.z) < goalHalfW - 0.01 &&
+          this.freePosition.y < goalH - 0.01;
+
+        if (!inGoalMouth) {
+          if (this.freePosition.x > limX && this.freePosition.x < halfL + 0.5) {
+            this.freePosition.x = limX;
+            this.freeVelocity.x = -Math.abs(this.freeVelocity.x) * wallRestitution;
+          } else if (this.freePosition.x < -limX && this.freePosition.x > -halfL - 0.5) {
+            this.freePosition.x = -limX;
+            this.freeVelocity.x = Math.abs(this.freeVelocity.x) * wallRestitution;
+          }
         }
         if (this.freePosition.z > limZ) {
           this.freePosition.z = limZ;

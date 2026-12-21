@@ -13,12 +13,18 @@ export class ParamsTab {
   constructor({ sceneRenderer, paramRegistry }) {
     this.id = 'params';
     this.label = 'Parameters';
-    this.capabilities = { sequences: true, physics: false, offballAgent: false };
+    this.fullWidth = true;
+    this.capabilities = null;
     this.sceneRenderer = sceneRenderer;
     this.paramRegistry = paramRegistry;
 
     this.selectedCategory = 'all';
+    this.searchQuery = '';
     this.rootEl = null;
+    this.columnsEl = null;
+    this.searchInputEl = null;
+    this.searchClearBtn = null;
+    this.emptyStateEl = null;
     this.summaryTextEl = null;
     this.resetAllBtn = null;
     this.filterButtons = new Map();
@@ -50,7 +56,6 @@ export class ParamsTab {
   }
 
   onActivate() {
-    this.sceneRenderer.setFieldLength(Config.field.length);
     this.syncAll();
   }
 
@@ -64,7 +69,10 @@ export class ParamsTab {
     headerCard.className = 'p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 space-y-2';
 
     const topRow = document.createElement('div');
-    topRow.className = 'flex items-center justify-between gap-2';
+    topRow.className = 'flex flex-wrap items-center justify-between gap-2';
+
+    const leftMeta = document.createElement('div');
+    leftMeta.className = 'flex items-center gap-2';
 
     this.summaryTextEl = document.createElement('span');
     this.summaryTextEl.className = 'text-[11px] font-medium text-slate-600';
@@ -77,8 +85,40 @@ export class ParamsTab {
       this.paramRegistry?.resetAll();
     });
 
-    topRow.appendChild(this.summaryTextEl);
-    topRow.appendChild(this.resetAllBtn);
+    leftMeta.appendChild(this.summaryTextEl);
+    leftMeta.appendChild(this.resetAllBtn);
+
+    // Live text search box
+    const searchWrap = document.createElement('div');
+    searchWrap.className = 'relative flex items-center w-64 max-w-full';
+
+    this.searchInputEl = document.createElement('input');
+    this.searchInputEl.type = 'text';
+    this.searchInputEl.placeholder = 'Search parameters...';
+    this.searchInputEl.setAttribute('aria-label', 'Search parameters');
+    this.searchInputEl.className = 'w-full pl-2.5 pr-6 py-1 text-xs rounded-md border border-slate-300 bg-white text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-slate-500';
+    this.searchInputEl.addEventListener('input', () => {
+      this.searchQuery = this.searchInputEl.value;
+      this.syncAll();
+    });
+
+    this.searchClearBtn = document.createElement('button');
+    this.searchClearBtn.type = 'button';
+    this.searchClearBtn.textContent = '×';
+    this.searchClearBtn.title = 'Clear search';
+    this.searchClearBtn.className = 'hidden absolute right-1.5 w-4 h-4 rounded text-xs font-bold text-slate-400 hover:text-slate-700 flex items-center justify-center cursor-pointer';
+    this.searchClearBtn.addEventListener('click', () => {
+      this.searchQuery = '';
+      this.searchInputEl.value = '';
+      this.searchInputEl.focus();
+      this.syncAll();
+    });
+
+    searchWrap.appendChild(this.searchInputEl);
+    searchWrap.appendChild(this.searchClearBtn);
+
+    topRow.appendChild(leftMeta);
+    topRow.appendChild(searchWrap);
     headerCard.appendChild(topRow);
 
     // Category filter pills
@@ -100,13 +140,17 @@ export class ParamsTab {
     headerCard.appendChild(filterWrap);
     container.appendChild(headerCard);
 
-    // 2. Category sections
+    // 2. Multi-column container for category cards
+    this.columnsEl = document.createElement('div');
+    this.columnsEl.className = 'columns-1 md:columns-2 xl:columns-3 2xl:columns-4 gap-3';
+    container.appendChild(this.columnsEl);
+
     PARAM_CATEGORIES.forEach((cat) => {
       const params = CONFIGURABLE_PARAMS.filter((p) => p.category === cat.id);
       if (params.length === 0) return;
 
       const section = document.createElement('div');
-      section.className = 'p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 space-y-2.5';
+      section.className = 'break-inside-avoid mb-3 p-3 rounded-lg bg-slate-50 border border-slate-200/80 space-y-2.5';
 
       const secHeader = document.createElement('div');
       secHeader.className = 'flex items-start justify-between gap-2';
@@ -143,13 +187,18 @@ export class ParamsTab {
           ? this.#buildCategoricalParam(def)
           : this.#buildNumericParam(def);
         listEl.appendChild(widget.el);
-        this.paramWidgets.set(def.id, { def, ...widget });
+        const searchText = `${def.label} ${def.id} ${def.description || ''} ${def.unit || ''} ${cat.label}`.toLowerCase();
+        this.paramWidgets.set(def.id, { def, searchText, ...widget });
       });
 
       section.appendChild(listEl);
-      container.appendChild(section);
+      this.columnsEl.appendChild(section);
       this.categorySections.set(cat.id, section);
     });
+
+    this.emptyStateEl = document.createElement('div');
+    this.emptyStateEl.className = 'hidden p-6 text-center text-xs text-slate-500 rounded-lg border border-dashed border-slate-300 bg-slate-50';
+    container.appendChild(this.emptyStateEl);
   }
 
   #buildNumericParam(def) {
@@ -310,19 +359,25 @@ export class ParamsTab {
           : 'px-2 py-0.5 text-[10px] font-medium rounded-md bg-white text-slate-600 border border-slate-200 hover:bg-slate-100 transition cursor-pointer';
     }
 
-    // Show/hide category sections & their reset buttons
-    for (const [catId, sectionEl] of this.categorySections.entries()) {
-      const visible = this.selectedCategory === 'all' || this.selectedCategory === catId;
-      sectionEl.classList.toggle('hidden', !visible);
-      const catMod = this.paramRegistry.getModifiedCount(catId);
-      const resetBtn = this.categoryResetButtons.get(catId);
-      if (resetBtn) {
-        resetBtn.classList.toggle('hidden', catMod === 0);
-      }
+    const tokens = this.searchQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (this.searchClearBtn) {
+      this.searchClearBtn.classList.toggle('hidden', tokens.length === 0);
     }
 
-    // Sync individual parameter widgets
+    // Sync individual parameter widgets + track visible counts per category
+    const visibleByCategory = new Map();
+    let totalVisible = 0;
+
     for (const [id, w] of this.paramWidgets.entries()) {
+      const inCat = this.selectedCategory === 'all' || w.def.category === this.selectedCategory;
+      const matchesSearch = tokens.length === 0 || tokens.every((tok) => w.searchText.includes(tok));
+      const isVisible = inCat && matchesSearch;
+      w.el.classList.toggle('hidden', !isVisible);
+      if (isVisible) {
+        totalVisible++;
+        visibleByCategory.set(w.def.category, (visibleByCategory.get(w.def.category) || 0) + 1);
+      }
+
       const val = this.paramRegistry.get(id);
       const modified = this.paramRegistry.isModified(id);
       w.resetBtn.classList.toggle('hidden', !modified);
@@ -344,6 +399,33 @@ export class ParamsTab {
             ? 'flex-1 min-w-[54px] px-2 py-1 text-[10px] font-semibold rounded-md bg-slate-900 text-white border border-slate-900 transition cursor-pointer'
             : 'flex-1 min-w-[54px] px-2 py-1 text-[10px] font-medium rounded-md bg-white text-slate-600 border border-slate-200 hover:bg-slate-100 transition cursor-pointer';
         }
+      }
+    }
+
+    // Adjust columns layout: full multi-column masonry for 'all', focused single column when filtered
+    if (this.columnsEl) {
+      const visibleCategories = visibleByCategory.size;
+      this.columnsEl.className = (this.selectedCategory === 'all' && visibleCategories > 1)
+        ? 'columns-1 md:columns-2 xl:columns-3 2xl:columns-4 gap-3'
+        : 'max-w-lg';
+      this.columnsEl.classList.toggle('hidden', totalVisible === 0);
+    }
+
+    // Show/hide category sections & their reset buttons
+    for (const [catId, sectionEl] of this.categorySections.entries()) {
+      const visible = (visibleByCategory.get(catId) || 0) > 0;
+      sectionEl.classList.toggle('hidden', !visible);
+      const catMod = this.paramRegistry.getModifiedCount(catId);
+      const resetBtn = this.categoryResetButtons.get(catId);
+      if (resetBtn) {
+        resetBtn.classList.toggle('hidden', catMod === 0);
+      }
+    }
+
+    if (this.emptyStateEl) {
+      this.emptyStateEl.classList.toggle('hidden', totalVisible > 0);
+      if (totalVisible === 0) {
+        this.emptyStateEl.textContent = `No parameters match "${this.searchQuery.trim()}".`;
       }
     }
   }

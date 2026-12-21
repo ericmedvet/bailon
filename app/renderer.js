@@ -2,6 +2,38 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Config } from './config.js';
 
+function createRedGoalNetTexture(repeatU, repeatV) {
+  if (typeof document === 'undefined') return null;
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.clearRect(0, 0, size, size);
+  ctx.strokeStyle = 'rgba(220, 38, 38, 0.92)';
+  ctx.lineWidth = 6;
+  // Crisp square net mesh tile
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(size, 0);
+  ctx.moveTo(0, 0);
+  ctx.lineTo(0, size);
+  ctx.stroke();
+
+  // Subtle inner knot highlight
+  ctx.fillStyle = 'rgba(248, 113, 113, 0.85)';
+  ctx.fillRect(0, 0, 5, 5);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(Math.max(1, repeatU), Math.max(1, repeatV));
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 /**
  * Minimalist Three.js renderer with 20m x 12m field and ~45-degree full-pitch overhead view.
  */
@@ -76,7 +108,10 @@ export class SceneRenderer {
     if (!this.fieldGroup) return;
     this.fieldGroup.traverse((obj) => {
       if (obj.geometry) obj.geometry.dispose();
-      if (obj.material) obj.material.dispose();
+      if (obj.material) {
+        if (obj.material.map) obj.material.map.dispose();
+        obj.material.dispose();
+      }
     });
     this.scene.remove(this.fieldGroup);
     this.fieldGroup = null;
@@ -130,9 +165,12 @@ export class SceneRenderer {
   #setupField(length = Config.field.length, width = Config.field.width) {
     const { thickness } = Config.field;
     const isFullPitch = length >= 60 && width >= 40;
+    const apron = isFullPitch ? (Config.fullField?.apron ?? 3.5) : 0;
+    const slabLength = length + apron * 2;
+    const slabWidth = width + apron * 2;
     this.fieldGroup = new THREE.Group();
 
-    const slabGeometry = new THREE.BoxGeometry(length, thickness, width);
+    const slabGeometry = new THREE.BoxGeometry(slabLength, thickness, slabWidth);
     const slabMaterial = new THREE.MeshStandardMaterial({
       color: Config.colors.fieldSurface,
       roughness: 0.85
@@ -212,10 +250,119 @@ export class SceneRenderer {
         penSpot.position.set(goalX - side * 11.0, yLine, 0);
         this.fieldGroup.add(penSpot);
       }
+
+      this.#setupRegulationGoals(length);
     }
 
     this.#setupMeasurementGrid(length, width, isFullPitch);
     this.scene.add(this.fieldGroup);
+  }
+
+  #setupRegulationGoals(length) {
+    const g = Config.goals || {};
+    const innerW = g.innerWidth ?? 7.32;
+    const halfW = innerW * 0.5;
+    const innerH = g.innerHeight ?? 2.44;
+    const depth = g.depth ?? 2.0;
+    const postR = g.postRadius ?? 0.06;
+    const postZ = halfW + postR;
+    const barY = innerH + postR;
+    const halfL = length * 0.5;
+    const cellMeters = 0.14;
+
+    const postMat = new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      roughness: 0.28,
+      metalness: 0.12
+    });
+    const frameMat = new THREE.MeshStandardMaterial({
+      color: 0xd1d5db,
+      roughness: 0.45,
+      metalness: 0.2
+    });
+
+    const postGeom = new THREE.CylinderGeometry(postR, postR, barY, 16);
+    const barGeom = new THREE.CylinderGeometry(postR, postR, postZ * 2, 16);
+    const cornerGeom = new THREE.SphereGeometry(postR, 12, 10);
+    const rearPostGeom = new THREE.CylinderGeometry(0.024, 0.024, innerH, 10);
+    const depthBarGeom = new THREE.CylinderGeometry(0.024, 0.024, depth, 10);
+    const backBarGeom = new THREE.CylinderGeometry(0.024, 0.024, innerW, 10);
+
+    const makeNetPlane = (w, h) => {
+      const tex = createRedGoalNetTexture(w / cellMeters, h / cellMeters);
+      const mat = new THREE.MeshBasicMaterial({
+        map: tex,
+        color: tex ? 0xffffff : 0xdc2626,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      });
+      return new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+    };
+
+    for (const side of [-1, 1]) {
+      const goalX = side * halfL;
+      const backX = goalX + side * depth;
+      const midX = goalX + side * (depth * 0.5);
+
+      // Cylindrical vertical posts & crossbar + watertight corner joints
+      for (const zSign of [-1, 1]) {
+        const post = new THREE.Mesh(postGeom, postMat);
+        post.position.set(goalX, barY * 0.5, zSign * postZ);
+        post.castShadow = true;
+        post.receiveShadow = true;
+        this.fieldGroup.add(post);
+
+        const corner = new THREE.Mesh(cornerGeom, postMat);
+        corner.position.set(goalX, barY, zSign * postZ);
+        corner.castShadow = true;
+        this.fieldGroup.add(corner);
+
+        // Rear stanchions & depth/ground support bars
+        const rearPost = new THREE.Mesh(rearPostGeom, frameMat);
+        rearPost.position.set(backX, innerH * 0.5, zSign * halfW);
+        this.fieldGroup.add(rearPost);
+
+        for (const yBar of [0.024, innerH]) {
+          const dBar = new THREE.Mesh(depthBarGeom, frameMat);
+          dBar.rotation.z = Math.PI * 0.5;
+          dBar.position.set(midX, yBar, zSign * halfW);
+          this.fieldGroup.add(dBar);
+        }
+      }
+
+      const crossbar = new THREE.Mesh(barGeom, postMat);
+      crossbar.rotation.x = Math.PI * 0.5;
+      crossbar.position.set(goalX, barY, 0);
+      crossbar.castShadow = true;
+      crossbar.receiveShadow = true;
+      this.fieldGroup.add(crossbar);
+
+      for (const yBar of [0.024, innerH]) {
+        const bBar = new THREE.Mesh(backBarGeom, frameMat);
+        bBar.rotation.x = Math.PI * 0.5;
+        bBar.position.set(backX, yBar, 0);
+        this.fieldGroup.add(bBar);
+      }
+
+      // 4 zero-thickness flat red net planes (back, left side, right side, top roof)
+      const backNet = makeNetPlane(innerW, innerH);
+      backNet.rotation.y = Math.PI * 0.5;
+      backNet.position.set(backX, innerH * 0.5, 0);
+      this.fieldGroup.add(backNet);
+
+      for (const zSign of [-1, 1]) {
+        const sideNet = makeNetPlane(depth, innerH);
+        sideNet.position.set(midX, innerH * 0.5, zSign * halfW);
+        this.fieldGroup.add(sideNet);
+      }
+
+      const roofNet = makeNetPlane(depth, innerW);
+      roofNet.rotation.x = Math.PI * 0.5;
+      roofNet.position.set(midX, innerH, 0);
+      this.fieldGroup.add(roofNet);
+    }
   }
 
   #setupMeasurementGrid(length, width, isFullPitch = false) {
@@ -256,8 +403,8 @@ export class SceneRenderer {
 
     this.measurementGrid = new THREE.Group();
     this.measurementGrid.add(
-      buildGridLines(secondaryVerts, Config.colors.fieldGridSecondary, 0.36, 0.0010),
-      buildGridLines(primaryVerts, Config.colors.fieldGridPrimary, 0.72, 0.0015)
+      buildGridLines(secondaryVerts, Config.colors.fieldGridSecondary, 0.16, 0.0010),
+      buildGridLines(primaryVerts, Config.colors.fieldGridPrimary, 0.34, 0.0015)
     );
     this.measurementGrid.visible = this.measurementGridVisible;
     this.fieldGroup.add(this.measurementGrid);
