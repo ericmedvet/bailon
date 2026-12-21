@@ -720,6 +720,34 @@ export const CONFIGURABLE_PARAMS = [
     unit: 'm',
     apply(v) { Config.offballAgent.interceptReceiverRadius = v; }
   },
+  // Distance below which an opponent is considered marked by another non-GK teammate in Mark (M).
+  {
+    id: 'offballAgent.markDistance',
+    category: 'offballAgent',
+    label: 'Mark Distance',
+    description: 'Distance threshold below which an opponent is considered marked by another teammate.',
+    type: 'number',
+    default: 2.0,
+    min: 0.8,
+    max: 6.0,
+    step: 0.2,
+    unit: 'm',
+    apply(v) { Config.offballAgent.markDistance = v; }
+  },
+  // Defensive longitudinal zone depth from own goal (0% = own goal, 100% = opponent goal) where Mark (M) activates.
+  {
+    id: 'offballAgent.markZoneFraction',
+    category: 'offballAgent',
+    label: 'Mark Zone Depth',
+    description: 'Defensive longitudinal pitch fraction from own goal (0% = own goal) enabling man-marking (M).',
+    type: 'number',
+    default: 30,
+    min: 10,
+    max: 75,
+    step: 5,
+    unit: '%',
+    apply(v) { Config.offballAgent.markZoneFraction = v / 100; }
+  },
 
   // ===========================================================================
   // 6. FORMATIONS

@@ -13,7 +13,8 @@ import {
 export const OFFBALL_PLANNER_STATES = {
   TARGET:    { id: 'TARGET',    code: 'T', label: 'Target' },
   BLOCK:     { id: 'BLOCK',     code: 'B', label: 'Block Opponent' },
-  INTERCEPT: { id: 'INTERCEPT', code: 'I', label: 'Intercept Ball' }
+  INTERCEPT: { id: 'INTERCEPT', code: 'I', label: 'Intercept Ball' },
+  MARK:      { id: 'MARK',      code: 'M', label: 'Mark Opponent' }
 };
 
 function wrapOffballAngle(angle) {
@@ -101,12 +102,20 @@ export function computeOffballPlannerFreqHz(intelligenceRating = Config.sport?.d
  *   - Action A_plan = { targetNorm: { u, v }, urgent: boolean }
  *     (normalized target position p* in [-1, 1]^2 + binary urgency flag: false in T, true in B/I)
  *
- * Finite-state machine with base state T (Target, urgent=false) and defensive states B
- * (Block opponent ball carrier, urgent=true) and I (Intercept free ball, urgent=true).
+ * Finite-state machine with deterministic total transition priority order:
+ *   Exit -> T (if isGk || hasTeamPossession)  >  B ~ I  >  M  >  T
+ * Direct transitions between defensive states (M -> B/I, B/I -> I/B/M) execute on the same
+ * planner tick without detouring through T.
+ *   - T (Target, urgent=false): tactical formation law
+ *   - B (Block, urgent=true): closest n non-GK teammates to opponent ball carrier (exit n+1)
+ *   - I (Intercept, urgent=true): closest reachable non-GK teammate onto free-ball segment
+ *   - M (Mark, urgent=false): Voronoi-closest non-GK teammate to an unmarked non-carrier opponent
+ *     in the defensive mark zone, targeting a goal-side shadow position.
  */
 export class OffballAgentPlanner {
   constructor() {
     this.state = OFFBALL_PLANNER_STATES.TARGET.id;
+    this.markedOpponentId = null;
   }
 
   get stateCode() {
@@ -115,6 +124,99 @@ export class OffballAgentPlanner {
 
   reset() {
     this.state = OFFBALL_PLANNER_STATES.TARGET.id;
+    this.markedOpponentId = null;
+  }
+
+  #evaluateMark(selfId, outfieldTeammates, opponents, ballCarrierNorm, halfL, halfW, oCfg) {
+    const markDist = Math.max(0.4, oCfg.markDistance ?? 2.0);
+    const zoneFrac = Math.max(0.05, Math.min(0.95, oCfg.markZoneFraction ?? 0.30));
+    const zoneU = -1 + 2 * zoneFrac;
+    const exitHyst = Math.max(0, oCfg.markZoneExitHysteresis ?? 0.04);
+    const offsetRatio = Math.max(0.2, Math.min(0.9, oCfg.markGoalOffsetRatio ?? 0.55));
+
+    const selfTm = outfieldTeammates.find((tm) => tm.id === selfId);
+    if (!selfTm) return null;
+
+    const currentlyMarking = this.state === OFFBALL_PLANNER_STATES.MARK.id;
+    let bestCandidate = null;
+
+    for (const opp of opponents) {
+      if (opp.isGk) continue;
+
+      // Exclude the opponent ball carrier (handled by state B, not man-marking M)
+      if (ballCarrierNorm !== null) {
+        const carrierDist = Math.hypot(
+          (opp.posNorm.u - ballCarrierNorm.u) * halfL,
+          (opp.posNorm.v - ballCarrierNorm.v) * halfW
+        );
+        if (carrierDist <= 0.35) continue;
+      }
+
+      // Defensive longitudinal zone check with small exit hysteresis for the currently marked opponent
+      const maxU = (currentlyMarking && opp.id === this.markedOpponentId)
+        ? (zoneU + exitHyst)
+        : zoneU;
+      if (opp.posNorm.u > maxU) continue;
+
+      const ou = opp.posNorm.u * halfL;
+      const ov = opp.posNorm.v * halfW;
+
+      // Check whether any OTHER non-GK teammate already marks this opponent (< markDist),
+      // while simultaneously finding the unique closest non-GK teammate (Variant B Voronoi partition).
+      let markedByOther = false;
+      let closestTmId = null;
+      let closestDist = Infinity;
+      let selfDist = Infinity;
+
+      for (const tm of outfieldTeammates) {
+        const d = Math.hypot(tm.posNorm.u * halfL - ou, tm.posNorm.v * halfW - ov);
+        if (tm.id === selfId) {
+          selfDist = d;
+        } else if (d < markDist) {
+          markedByOther = true;
+          break;
+        }
+        if (
+          d < closestDist - 1e-6 ||
+          (Math.abs(d - closestDist) <= 1e-6 && (closestTmId === null || tm.id < closestTmId))
+        ) {
+          closestDist = d;
+          closestTmId = tm.id;
+        }
+      }
+
+      if (markedByOther || closestTmId !== selfId) continue;
+
+      // Mild stickiness (-0.15 m) toward the already-marked opponent prevents rapid swaps on ties
+      const score = selfDist - (currentlyMarking && opp.id === this.markedOpponentId ? 0.15 : 0);
+      if (
+        !bestCandidate ||
+        score < bestCandidate.score - 1e-6 ||
+        (Math.abs(score - bestCandidate.score) <= 1e-6 && opp.id < bestCandidate.opp.id)
+      ) {
+        bestCandidate = { opp, ou, ov, score };
+      }
+    }
+
+    if (!bestCandidate) return null;
+
+    // Goal-side shadow marking policy: offset toward own goal (-halfL, 0) so the defender stays
+    // goal-side of the attacker without body-colliding into them.
+    const gu = -halfL - bestCandidate.ou;
+    const gv = 0 - bestCandidate.ov;
+    const gDist = Math.hypot(gu, gv);
+    const offsetMeters = Math.max(0.65, Math.min(1.50, markDist * offsetRatio));
+    const step = gDist > 1e-4 ? Math.min(offsetMeters, gDist * 0.5) : 0;
+    const tu = bestCandidate.ou + (gDist > 1e-4 ? (gu / gDist) * step : 0);
+    const tv = bestCandidate.ov + (gDist > 1e-4 ? (gv / gDist) * step : 0);
+
+    return {
+      opponentId: bestCandidate.opp.id,
+      targetNorm: {
+        u: Math.max(-0.98, Math.min(0.98, tu / halfL)),
+        v: Math.max(-0.98, Math.min(0.98, tv / halfW))
+      }
+    };
   }
 
   observeAndPlan(
@@ -138,9 +240,10 @@ export class OffballAgentPlanner {
     const halfW = fieldWidth * 0.5;
     const oCfg = Config.offballAgent || {};
 
-    // Goalkeepers and teams in possession always stay in base tactical state T (urgent = false)
+    // Priority 0: Goalkeepers and teams in possession always return to base state T (urgent = false)
     if (isGk || hasTeamPossession) {
       this.state = OFFBALL_PLANNER_STATES.TARGET.id;
+      this.markedOpponentId = null;
       return {
         targetNorm: evaluateRoleNormalizedTarget(role, Boolean(hasTeamPossession), ballNorm),
         urgent: false
@@ -150,13 +253,9 @@ export class OffballAgentPlanner {
     const outfieldTeammates = teammates.filter((tm) => !tm.isGk);
 
     // -------------------------------------------------------------------------
-    // Case 1: Opponent player holds the ball -> evaluate state B (Block, urgent = true)
+    // Priority 1a: State B (Block opponent ball carrier, urgent = true) when ballCarrierNorm != null
     // -------------------------------------------------------------------------
     if (ballCarrierNorm !== null) {
-      if (this.state === OFFBALL_PLANNER_STATES.INTERCEPT.id) {
-        this.state = OFFBALL_PLANNER_STATES.TARGET.id;
-      }
-
       const cu = ballCarrierNorm.u * halfL;
       const cv = ballCarrierNorm.v * halfW;
       const ranked = outfieldTeammates
@@ -169,16 +268,14 @@ export class OffballAgentPlanner {
       const myRank = ranked.findIndex((entry) => entry.id === selfId) + 1; // 1-indexed (0 if not found)
       const pressCount = Math.max(1, Math.round(oCfg.blockPressCount ?? 1));
       const exitRank = pressCount + 1;
+      const wasBlocking = this.state === OFFBALL_PLANNER_STATES.BLOCK.id;
+      const blockActive = wasBlocking
+        ? (myRank > 0 && myRank <= exitRank)
+        : (myRank > 0 && myRank <= pressCount);
 
-      if (this.state === OFFBALL_PLANNER_STATES.BLOCK.id) {
-        if (myRank === 0 || myRank > exitRank) {
-          this.state = OFFBALL_PLANNER_STATES.TARGET.id;
-        }
-      } else if (myRank > 0 && myRank <= pressCount) {
+      if (blockActive) {
         this.state = OFFBALL_PLANNER_STATES.BLOCK.id;
-      }
-
-      if (this.state === OFFBALL_PLANNER_STATES.BLOCK.id) {
+        this.markedOpponentId = null;
         return {
           targetNorm: {
             u: clampNormCoord(ballCarrierNorm.u),
@@ -187,78 +284,95 @@ export class OffballAgentPlanner {
           urgent: true
         };
       }
+    } else {
+      // -----------------------------------------------------------------------
+      // Priority 1b: State I (Intercept free ball, urgent = true) when ballCarrierNorm == null
+      // -----------------------------------------------------------------------
+      const b0u = ballNorm.u * halfL;
+      const b0v = ballNorm.v * halfW;
+      const vU = ballVelNorm?.u || 0;
+      const vV = ballVelNorm?.v || 0;
+      const vMag = Math.hypot(vU, vV);
 
+      let dirU = 1;
+      let dirV = 0;
+      let segLen = 0;
+
+      if (vMag >= 0.5) {
+        dirU = vU / vMag;
+        dirV = vV / vMag;
+        const receiverR = Math.max(0.5, oCfg.interceptReceiverRadius ?? 2.0);
+        const sOpp = computeNearestOpponentRayHit(b0u, b0v, dirU, dirV, opponents, receiverR, halfL, halfW);
+        const sPitch = computeRayPitchExit(b0u, b0v, dirU, dirV, halfL, halfW);
+        const aRoll = Math.max(0.5, Config.ball?.freePhysics?.rollingFriction ?? 4.0);
+        const sStop = (vMag * vMag) / (2 * aRoll);
+        segLen = Number.isFinite(sOpp) ? Math.min(sOpp, sPitch) : Math.min(sPitch, sStop);
+      }
+
+      let bestReachable = null;
+      for (const tm of outfieldTeammates) {
+        const pu = tm.posNorm.u * halfL;
+        const pv = tm.posNorm.v * halfW;
+        const sProj = segLen > 0
+          ? Math.max(0, Math.min(segLen, (pu - b0u) * dirU + (pv - b0v) * dirV))
+          : 0;
+        const qu = b0u + sProj * dirU;
+        const qv = b0v + sProj * dirV;
+        const dist = Math.hypot(pu - qu, pv - qv);
+        const sprintSpeed = Math.max(1.0, tm.sprintSpeed || Config.poses.running.translationalSpeed || 5.25);
+
+        const tPlayer = dist / sprintSpeed;
+        const tBall = vMag < 0.5 ? Infinity : (sProj / vMag);
+        if (tPlayer <= tBall) {
+          if (
+            !bestReachable ||
+            dist < bestReachable.dist - 1e-6 ||
+            (Math.abs(dist - bestReachable.dist) <= 1e-6 && tm.id < bestReachable.id)
+          ) {
+            bestReachable = { id: tm.id, dist, qu, qv };
+          }
+        }
+      }
+
+      if (bestReachable && bestReachable.id === selfId) {
+        this.state = OFFBALL_PLANNER_STATES.INTERCEPT.id;
+        this.markedOpponentId = null;
+        return {
+          targetNorm: {
+            u: clampNormCoord(bestReachable.qu / halfL),
+            v: clampNormCoord(bestReachable.qv / halfW)
+          },
+          urgent: true
+        };
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Priority 2: State M (Mark unmarked opponent in defensive zone, urgent = false)
+    // -------------------------------------------------------------------------
+    const markPlan = this.#evaluateMark(
+      selfId,
+      outfieldTeammates,
+      opponents,
+      ballCarrierNorm,
+      halfL,
+      halfW,
+      oCfg
+    );
+    if (markPlan) {
+      this.state = OFFBALL_PLANNER_STATES.MARK.id;
+      this.markedOpponentId = markPlan.opponentId;
       return {
-        targetNorm: evaluateRoleNormalizedTarget(role, false, ballNorm),
+        targetNorm: markPlan.targetNorm,
         urgent: false
       };
     }
 
     // -------------------------------------------------------------------------
-    // Case 2: Ball is free (ballCarrierNorm === null) -> evaluate state I (Intercept, urgent = true)
+    // Priority 3: Fallback base state T (Target, urgent = false)
     // -------------------------------------------------------------------------
-    if (this.state === OFFBALL_PLANNER_STATES.BLOCK.id) {
-      this.state = OFFBALL_PLANNER_STATES.TARGET.id;
-    }
-
-    const b0u = ballNorm.u * halfL;
-    const b0v = ballNorm.v * halfW;
-    const vU = ballVelNorm?.u || 0;
-    const vV = ballVelNorm?.v || 0;
-    const vMag = Math.hypot(vU, vV);
-
-    let dirU = 1;
-    let dirV = 0;
-    let segLen = 0;
-
-    if (vMag >= 0.5) {
-      dirU = vU / vMag;
-      dirV = vV / vMag;
-      const receiverR = Math.max(0.5, oCfg.interceptReceiverRadius ?? 2.0);
-      const sOpp = computeNearestOpponentRayHit(b0u, b0v, dirU, dirV, opponents, receiverR, halfL, halfW);
-      const sPitch = computeRayPitchExit(b0u, b0v, dirU, dirV, halfL, halfW);
-      const aRoll = Math.max(0.5, Config.ball?.freePhysics?.rollingFriction ?? 4.0);
-      const sStop = (vMag * vMag) / (2 * aRoll);
-      segLen = Number.isFinite(sOpp) ? Math.min(sOpp, sPitch) : Math.min(sPitch, sStop);
-    }
-
-    let bestReachable = null;
-    for (const tm of outfieldTeammates) {
-      const pu = tm.posNorm.u * halfL;
-      const pv = tm.posNorm.v * halfW;
-      const sProj = segLen > 0
-        ? Math.max(0, Math.min(segLen, (pu - b0u) * dirU + (pv - b0v) * dirV))
-        : 0;
-      const qu = b0u + sProj * dirU;
-      const qv = b0v + sProj * dirV;
-      const dist = Math.hypot(pu - qu, pv - qv);
-      const sprintSpeed = Math.max(1.0, tm.sprintSpeed || Config.poses.running.translationalSpeed || 5.25);
-
-      const tPlayer = dist / sprintSpeed;
-      const tBall = vMag < 0.5 ? Infinity : (sProj / vMag);
-      if (tPlayer <= tBall) {
-        if (
-          !bestReachable ||
-          dist < bestReachable.dist - 1e-6 ||
-          (Math.abs(dist - bestReachable.dist) <= 1e-6 && tm.id < bestReachable.id)
-        ) {
-          bestReachable = { id: tm.id, dist, qu, qv };
-        }
-      }
-    }
-
-    if (bestReachable && bestReachable.id === selfId) {
-      this.state = OFFBALL_PLANNER_STATES.INTERCEPT.id;
-      return {
-        targetNorm: {
-          u: clampNormCoord(bestReachable.qu / halfL),
-          v: clampNormCoord(bestReachable.qv / halfW)
-        },
-        urgent: true
-      };
-    }
-
     this.state = OFFBALL_PLANNER_STATES.TARGET.id;
+    this.markedOpponentId = null;
     return {
       targetNorm: evaluateRoleNormalizedTarget(role, false, ballNorm),
       urgent: false

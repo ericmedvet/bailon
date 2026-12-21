@@ -327,7 +327,11 @@ export const Config = {
     sprintDistanceThreshold: 2.0, // Min target distance (m) to request sprint (C) when planner urgent == false
     sprintMaxTurnAngleDeg: 45,    // Heading error (deg) above which mover walks (W) while turning (even when urgent)
     blockPressCount: 1,           // Number of closest non-GK teammates (n) entering Block (B); exit hysteresis n+1
-    interceptReceiverRadius: 2.0  // Receiver circle radius (m) truncating estimated ball trajectory in Intercept (I)
+    interceptReceiverRadius: 2.0, // Receiver circle radius (m) truncating estimated ball trajectory in Intercept (I)
+    markDistance: 2.0,            // Distance (m) below which an opponent is considered marked by another teammate
+    markZoneFraction: 0.30,       // Longitudinal defensive zone from own goal (0..1; 0.30 -> u <= -0.40) enabling Mark (M)
+    markZoneExitHysteresis: 0.04, // Normalized-u hysteresis margin on the mark zone boundary to prevent M <-> T flicker
+    markGoalOffsetRatio: 0.55     // Goal-side target offset as a fraction of markDistance (clamped 0.65..1.50 m)
   },
   formations: {
     flankBandThreshold: 1 / 3,      // Outer 33% width bands (|v| >= 1/3) activating flank possession shape

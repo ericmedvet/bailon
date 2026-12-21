@@ -339,6 +339,7 @@ export class TacticsTab {
     let sprintingCount = 0;
     let blockCount = 0;
     let interceptCount = 0;
+    let markCount = 0;
 
     for (const actor of this.actors) {
       if (actor === this.ballCarrierActor) {
@@ -370,6 +371,7 @@ export class TacticsTab {
         if (input.sprint) sprintingCount++;
         if (actor.agent.stateCode === 'B') blockCount++;
         if (actor.agent.stateCode === 'I') interceptCount++;
+        if (actor.agent.stateCode === 'M') markCount++;
 
         actor.controller.update(dt, input, false, null);
         actor.mannequin.update(dt);
@@ -425,7 +427,7 @@ export class TacticsTab {
         : 'Free ball';
       this.statusReadoutEl.textContent =
         `Ball: ${carrierLabel} (${this.ballWorldPos.x.toFixed(1)}m, ${this.ballWorldPos.z.toFixed(1)}m)\n` +
-        `States: B=${blockCount}  I=${interceptCount}  |  Moving: ${movingCount}/22\n` +
+        `States: B=${blockCount}  I=${interceptCount}  M=${markCount}  |  Moving: ${movingCount}/22\n` +
         `Collisions: ${this.collisionCount}`;
     }
   }
@@ -524,6 +526,8 @@ export class TacticsTab {
       borderClass = 'border-amber-300 ring-1 ring-amber-400/80';
     } else if (stateCode === 'I') {
       borderClass = 'border-emerald-300 ring-1 ring-emerald-400/80';
+    } else if (stateCode === 'M') {
+      borderClass = 'border-fuchsia-300 ring-1 ring-fuchsia-400/80';
     }
 
     actor.badgeEl.className = `absolute -translate-x-1/2 -translate-y-full px-1 py-px rounded border text-[9px] leading-tight font-mono font-bold text-white whitespace-nowrap shadow-xs ${baseBg} ${borderClass}`;
