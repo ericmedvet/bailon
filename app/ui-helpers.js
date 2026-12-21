@@ -230,6 +230,15 @@ export function buildAgilityStarsRow(getAgility, setAgility, { label = 'Agility'
   });
 }
 
+export function buildIntelligenceStarsRow(getIntelligence, setIntelligence, { label = 'Intelligence', onChange = null } = {}) {
+  return buildStarRatingRow(getIntelligence, setIntelligence, {
+    label,
+    min: Config.sport.minIntelligence ?? 1,
+    max: Config.sport.maxIntelligence ?? 5,
+    onChange
+  });
+}
+
 export function buildSportCharacteristicsSection(mannequin) {
   const section = createControlSection('Sport Characteristics');
   const footRow = document.createElement('div');
@@ -263,6 +272,10 @@ export function buildSportCharacteristicsSection(mannequin) {
     () => mannequin.agility,
     (val) => mannequin.setAgility(val)
   );
+  const intelligenceControl = buildIntelligenceStarsRow(
+    () => mannequin.intelligence,
+    (val) => mannequin.setIntelligence(val)
+  );
 
   const sync = () => {
     for (const [value, btn] of Object.entries(buttons)) {
@@ -273,6 +286,7 @@ export function buildSportCharacteristicsSection(mannequin) {
     speedControl.sync();
     staminaControl.sync();
     agilityControl.sync();
+    intelligenceControl.sync();
   };
 
   [
@@ -299,8 +313,9 @@ export function buildSportCharacteristicsSection(mannequin) {
   section.appendChild(speedControl.row);
   section.appendChild(staminaControl.row);
   section.appendChild(agilityControl.row);
+  section.appendChild(intelligenceControl.row);
 
-  return { section, buttons, strengthControl, techniqueControl, speedControl, staminaControl, agilityControl, sync };
+  return { section, buttons, strengthControl, techniqueControl, speedControl, staminaControl, agilityControl, intelligenceControl, sync };
 }
 
 export function buildPoseSelectionSection(
@@ -428,8 +443,9 @@ export function buildRandomMannequinProfile({ physical = true, sport = true, kit
     profile.strength  = randomSportInt(Config.sport.minStrength ?? 1,  Config.sport.maxStrength ?? 5);
     profile.technique = randomSportInt(Config.sport.minTechnique ?? 1, Config.sport.maxTechnique ?? 5);
     profile.speed     = randomSportInt(Config.sport.minSpeed ?? 1,     Config.sport.maxSpeed ?? 5);
-    profile.stamina   = randomSportInt(Config.sport.minStamina ?? 1,   Config.sport.maxStamina ?? 5);
-    profile.agility   = randomSportInt(Config.sport.minAgility ?? 1,   Config.sport.maxAgility ?? 5);
+    profile.stamina      = randomSportInt(Config.sport.minStamina ?? 1,      Config.sport.maxStamina ?? 5);
+    profile.agility      = randomSportInt(Config.sport.minAgility ?? 1,      Config.sport.maxAgility ?? 5);
+    profile.intelligence = randomSportInt(Config.sport.minIntelligence ?? 1, Config.sport.maxIntelligence ?? 5);
   }
 
   return profile;

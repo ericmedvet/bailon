@@ -7,9 +7,9 @@ export const PARAM_CATEGORIES = [
   { id: 'ballPhysics', label: 'Ball Physics',            description: 'Free-ball aerodynamics, gravity, bounce, and turf rolling.' },
   { id: 'locomotion',  label: 'Locomotion & Stamina',    description: 'Walk/sprint base speeds, steering turn rates, and stamina recovery.' },
   { id: 'kicks',       label: 'Kicks & First Touch',     description: 'Charge timing, aim cone, pass/shot speed curves, and first-touch reach.' },
-  { id: 'collisions',  label: 'Collisions & Control',    description: 'Body-body knockback, fall thresholds, and ball capture/rebound rules.' },
-  { id: 'cpuLow',      label: 'CPU Low',                 description: 'Off-ball cpu-low target arrival hysteresis, sprint gating, and turn thresholds.' },
-  { id: 'formations',  label: 'Formations',              description: 'Elastic tactical shape rules shared across all team formations.' },
+  { id: 'collisions',   label: 'Collisions & Control',    description: 'Body-body knockback, fall thresholds, and ball capture/rebound rules.' },
+  { id: 'offballAgent', label: 'Offball Agent',           description: 'Offball-agent-mover arrival hysteresis, sprint distance, and turn thresholds.' },
+  { id: 'formations',   label: 'Formations',              description: 'Elastic tactical shape rules shared across all team formations.' },
   { id: 'audio',               label: 'Audio',                   description: '3D camera-distance attenuation curve and spatial loudness bounds.' },
   { id: 'hud',                 label: 'HUD',                     description: 'On-screen and player-anchored placement for gameplay meters.' },
   { id: 'mannequinGeometrics', label: 'Mannequin Geometrics',    description: 'Parametric mannequin proportion rules shared across all actors.' },
@@ -553,78 +553,106 @@ export const CONFIGURABLE_PARAMS = [
   },
 
   // ===========================================================================
-  // 5. CPU LOW
+  // 5. OFFBALL AGENT
   // ===========================================================================
 
-  // Distance threshold within which a cpu-low player stops in S upon reaching its tactical target.
+  // Update frequency of offball-agent-mover converting target position into (direction, sprint).
   {
-    id: 'cpuLow.arriveStopRadius',
-    category: 'cpuLow',
+    id: 'offballAgent.moverFreqHz',
+    category: 'offballAgent',
+    label: 'Mover Frequency',
+    description: 'Update cadence of offball-agent-mover converting target position into motor actions (ZOH between ticks).',
+    type: 'number',
+    default: 15.0,
+    min: 5.0,
+    max: 30.0,
+    step: 1.0,
+    unit: 'Hz',
+    apply(v) { Config.offballAgent.moverFreqHz = v; }
+  },
+  // Reference planner update frequency for a 5★ Intelligence player.
+  {
+    id: 'offballAgent.plannerFreqMaxHz',
+    category: 'offballAgent',
+    label: 'Planner Frequency (5★ Intel)',
+    description: 'Decision cadence of offball-agent-planner for a 5-star Intelligence player.',
+    type: 'number',
+    default: 2.0,
+    min: 0.5,
+    max: 10.0,
+    step: 0.25,
+    unit: 'Hz',
+    apply(v) { Config.offballAgent.plannerFreqMaxHz = v; }
+  },
+  // Planner frequency multiplier for a 1★ Intelligence player relative to 5★ (linear scaling 1★..5★ -> min..1.0×).
+  {
+    id: 'offballAgent.plannerFreqMinFactor',
+    category: 'offballAgent',
+    label: 'Planner Min Freq Factor (1★)',
+    description: 'Planner frequency multiplier for 1-star Intelligence relative to 5-star (scales linearly up to 1.0× at 5★).',
+    type: 'number',
+    default: 0.25,
+    min: 0.10,
+    max: 0.90,
+    step: 0.05,
+    unit: '×',
+    apply(v) { Config.offballAgent.plannerFreqMinFactor = v; }
+  },
+  // Distance threshold within which offball-agent-mover stops (d = idle) upon reaching its target.
+  {
+    id: 'offballAgent.arriveStopRadius',
+    category: 'offballAgent',
     label: 'Arrive Stop Radius',
-    description: 'Distance to target below which a cpu-low player stops moving and holds standing posture.',
+    description: 'Distance to target below which offball-agent-mover stops moving and holds standing posture.',
     type: 'number',
     default: 0.45,
     min: 0.15,
     max: 1.50,
     step: 0.05,
     unit: 'm',
-    apply(v) { Config.cpuLow.arriveStopRadius = v; }
+    apply(v) { Config.offballAgent.arriveStopRadius = v; }
   },
-  // Hysteresis distance above which a stopped cpu-low player resumes moving toward a shifted target.
+  // Hysteresis distance above which a stopped offball-agent-mover resumes moving toward a shifted target.
   {
-    id: 'cpuLow.arriveResumeRadius',
-    category: 'cpuLow',
+    id: 'offballAgent.arriveResumeRadius',
+    category: 'offballAgent',
     label: 'Arrive Resume Radius',
-    description: 'Hysteresis distance beyond which a stopped cpu-low player starts moving again.',
+    description: 'Hysteresis distance beyond which a stopped offball-agent-mover starts moving again.',
     type: 'number',
     default: 0.95,
     min: 0.30,
     max: 2.50,
     step: 0.05,
     unit: 'm',
-    apply(v) { Config.cpuLow.arriveResumeRadius = v; }
+    apply(v) { Config.offballAgent.arriveResumeRadius = v; }
   },
-  // Minimum distance to tactical target required for cpu-low to engage sprint (R) instead of walk (W).
+  // Minimum distance to target required for offball-agent-mover to request sprint (C) instead of walk (W).
   {
-    id: 'cpuLow.sprintDistanceThreshold',
-    category: 'cpuLow',
+    id: 'offballAgent.sprintDistanceThreshold',
+    category: 'offballAgent',
     label: 'Sprint Distance Threshold',
-    description: 'Minimum target distance required for cpu-low to sprint (R) instead of walking (W).',
+    description: 'Minimum target distance required for offball-agent-mover to sprint (C) instead of walking.',
     type: 'number',
     default: 5.5,
     min: 1.5,
     max: 15.0,
     step: 0.5,
     unit: 'm',
-    apply(v) { Config.cpuLow.sprintDistanceThreshold = v; }
+    apply(v) { Config.offballAgent.sprintDistanceThreshold = v; }
   },
-  // Minimum stamina reserve percentage required before cpu-low engages sprint (R) toward a target.
+  // Heading error threshold above which offball-agent-mover walks while turning before sprinting.
   {
-    id: 'cpuLow.sprintStaminaReserve',
-    category: 'cpuLow',
-    label: 'Sprint Stamina Reserve',
-    description: 'Minimum stamina percentage kept in reserve before cpu-low chooses to sprint.',
-    type: 'number',
-    default: 25,
-    min: 0,
-    max: 60,
-    step: 5,
-    unit: '%',
-    apply(v) { Config.cpuLow.sprintStaminaReserve = v / 100; }
-  },
-  // Heading error threshold above which cpu-low temporarily walks (W) instead of sprinting (R) while turning.
-  {
-    id: 'cpuLow.sprintMaxTurnAngleDeg',
-    category: 'cpuLow',
+    id: 'offballAgent.sprintMaxTurnAngleDeg',
+    category: 'offballAgent',
     label: 'Sprint Max Turn Angle',
-    description: 'Heading error above which cpu-low walks while turning before sprinting (180° disables).',
+    description: 'Heading error above which offball-agent-mover walks while turning before sprinting (180° disables).',
     type: 'number',
     default: 75,
     min: 30,
     max: 180,
     step: 5,
     unit: '°',
-    apply(v) { Config.cpuLow.sprintMaxTurnAngleDeg = v; }
+    apply(v) { Config.offballAgent.sprintMaxTurnAngleDeg = v; }
   },
 
   // ===========================================================================

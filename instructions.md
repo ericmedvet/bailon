@@ -25,7 +25,7 @@ While remaining a single-page application, keep the code organized into independ
 3. **`DynamicPoseController` & `Mannequin`**: **locked/frozen** unless animations are explicitly being modified; they only expose rigid-body positions/velocities and receive movement commands.
 4. **`Ball`**: ball entity (mesh + spherical `CANNON.Body` with rolling friction and bounce).
 5. **`BallControlSystem`**: ball possession, dribbling, shooting, and passing logic.
-6. **`InputController` & `CPUAgent`**: translate human inputs or AI decisions into intents (direction, speed, kick).
+6. **`Gamer` (`human-gamer` / `cpu-gamer`) & `OffballAgent` (`offball-agent-planner` + `offball-agent-mover`)**: translate human inputs or AI observations into standardized `PlayerController` intents (`direction/idle`, `sprint`, and for `gamer`, `A`/`B`/`D`).
 
 ---
 

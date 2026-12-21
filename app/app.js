@@ -118,6 +118,41 @@ export class SimulationApp {
       Config.visual.measurementGrid !== 'off' && this.activeTab.showMeasurementGrid !== false
     );
     this.#updateTabBarStyles();
+    this.#updateCapabilityBadges();
+  }
+
+  #updateCapabilityBadges() {
+    const host = document.getElementById('viewport-capabilities');
+    if (!host || !this.activeTab) return;
+
+    const caps = this.activeTab.capabilities || {};
+    const items = [
+      { key: 'sequences',    label: 'Sequences',     title: 'Poses & Transitions' },
+      { key: 'physics',      label: 'Physics',       title: 'Collisions & Free Ball Physics' },
+      { key: 'offballAgent', label: 'Offball Agent', title: 'Offball-Agent Planner & Mover' }
+    ];
+
+    host.innerHTML = '';
+    items.forEach((item) => {
+      const enabled = Boolean(caps[item.key]);
+      const pill = document.createElement('span');
+      pill.title = `${item.title}: ${enabled ? 'Enabled' : 'Disabled'}`;
+      pill.className = enabled
+        ? 'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold tracking-wide bg-emerald-950/75 text-emerald-100 border border-emerald-400/50 backdrop-blur-xs shadow-xs'
+        : 'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold tracking-wide bg-rose-950/70 text-rose-200/90 border border-rose-400/40 backdrop-blur-xs shadow-xs';
+
+      const dot = document.createElement('span');
+      dot.className = enabled
+        ? 'w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0'
+        : 'w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0';
+
+      const text = document.createElement('span');
+      text.textContent = item.label;
+
+      pill.appendChild(dot);
+      pill.appendChild(text);
+      host.appendChild(pill);
+    });
   }
 
   #updateTabBarStyles() {

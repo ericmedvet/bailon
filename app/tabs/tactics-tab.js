@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { Config } from '../config.js';
 import { Mannequin } from '../mannequin.js';
 import { Ball } from '../ball.js';
+import { CollisionEngine } from '../collisions.js';
 import { PlayerController } from '../player.js';
+import { SOUND_EVENTS } from '../sound.js';
 import {
   DEFAULT_FORMATION_ID,
   getFormation,
@@ -10,7 +12,7 @@ import {
   evaluateRoleNormalizedTarget,
   evaluateRoleWorldTarget
 } from '../formations.js';
-import { CpuLowAgent } from '../cpu-low.js';
+import { OffballAgent } from '../offball-agent.js';
 import {
   createControlSection,
   styleToggleButton,
@@ -50,12 +52,7 @@ const TACTICS_TEAM_KITS = {
   }
 };
 
-const TACTICS_LINE_COLORS = {
-  gk:  '#eab308',
-  def: '#2563eb',
-  mid: '#0d9488',
-  fwd: '#e11d48'
-};
+const TACTICS_CORRIDOR_COLOR = '#e0f2fe';
 
 function makeTacticsSvgEl(tag, attrs = {}) {
   const el = document.createElementNS(TACTICS_SVG_NS, tag);
@@ -66,21 +63,26 @@ function makeTacticsSvgEl(tag, attrs = {}) {
 }
 
 /**
- * Tactics tab: full-pitch 11 vs 11 sandbox for testing tactical formations and cpu-low
- * off-ball movement (REACH_TARGET), with interactive 2D formation corridor diagram,
- * click/drag ball placement, overhead role+state labels, and ground target projection lines.
+ * Tactics tab: full-pitch 11 vs 11 sandbox for testing tactical formations and offball-agent
+ * movement (offball-agent-planner in state T + offball-agent-mover), with interactive 2D
+ * formation corridor diagram, click/drag ball placement, overhead role+state labels, and
+ * ground target projection lines.
  */
 export class TacticsTab {
-  constructor({ mannequin, ball, sceneRenderer, physicsWorld, paramRegistry = null }) {
+  constructor({ mannequin, ball, sceneRenderer, physicsWorld, soundEngine = null, paramRegistry = null }) {
     this.id = 'tactics';
     this.label = 'Tactics';
     this.managesSimulation = true;
+    this.capabilities = { sequences: true, physics: true, offballAgent: true };
 
     this.primaryMannequin = mannequin;
     this.primaryBall = ball;
     this.sceneRenderer = sceneRenderer;
     this.physicsWorld = physicsWorld;
+    this.soundEngine = soundEngine;
     this.paramRegistry = paramRegistry;
+    this.collisionEngine = new CollisionEngine();
+    this.collisionCount = 0;
 
     this.fieldLength = Config.fullField.length;
     this.fieldWidth = Config.fullField.width;
@@ -185,6 +187,9 @@ export class TacticsTab {
   onReset() {
     if (this.actors.length === 0) return;
 
+    this.collisionEngine.reset();
+    this.collisionCount = 0;
+
     const rolesByTeam = {
       A: getFormation(this.teamFormations.A).roles,
       B: getFormation(this.teamFormations.B).roles
@@ -196,7 +201,6 @@ export class TacticsTab {
       const slot = slotByTeam[actor.teamId]++;
       const role = roles[slot % roles.length];
       actor.role = role;
-      actor.agent.setRole(role);
       this.#applyTeamKit(actor.mannequin, actor.teamId, role.line === 'gk');
 
       const hasTeamPossession = actor.teamId === this.possessionTeam;
@@ -220,7 +224,12 @@ export class TacticsTab {
       actor.mannequin.update(0);
 
       actor.controller.reset();
-      actor.agent.reset(target);
+      actor.agent.reset(target, {
+        teamSide: actor.teamSide,
+        intelligence: actor.mannequin.intelligence,
+        fieldLength: this.fieldLength,
+        fieldWidth: this.fieldWidth
+      });
       actor.badgeEl.textContent = `${role.code} · ${actor.agent.stateCode}`;
     });
 
@@ -238,7 +247,6 @@ export class TacticsTab {
       const role = roles[slot % roles.length];
       slot++;
       actor.role = role;
-      actor.agent.setRole(role);
       this.#applyTeamKit(actor.mannequin, actor.teamId, role.line === 'gk');
       actor.badgeEl.textContent = `${role.code} · ${actor.agent.stateCode}`;
     }
@@ -263,11 +271,15 @@ export class TacticsTab {
 
     for (const actor of this.actors) {
       const hasTeamPossession = actor.teamId === this.possessionTeam;
-      const input = actor.agent.computeInput({
-        mannequin: actor.mannequin,
-        playerController: actor.controller,
-        hasTeamPossession,
+      const input = actor.agent.stepWorld(dt, {
+        worldPos: actor.mannequin.rootPosition,
+        worldHeading: actor.mannequin.heading,
         ballWorldPos: this.ballWorldPos,
+        teamSide: actor.teamSide,
+        hasTeamPossession,
+        formationId: this.teamFormations[actor.teamId],
+        roleCode: actor.role.code,
+        intelligence: actor.mannequin.intelligence,
         fieldLength: this.fieldLength,
         fieldWidth: this.fieldWidth
       });
@@ -283,13 +295,45 @@ export class TacticsTab {
       actor.mannequin.rootPosition.z = Math.max(-halfW, Math.min(halfW, actor.mannequin.rootPosition.z));
     }
 
+    // Resolve mannequin-mannequin collisions across all 22 players and emit vocalizations
+    const collisionEvents = this.collisionEngine.resolveMannequinCollisions(
+      this.actors.map((a) => a.mannequin),
+      dt
+    );
+    if (collisionEvents.length > 0) {
+      this.collisionCount += collisionEvents.length;
+      this.#playCollisionVocalizations(collisionEvents);
+    }
+
     this.#updateTargetVisuals();
     this.#updateOverheadBadges();
 
     if (this.statusReadoutEl) {
       this.statusReadoutEl.textContent =
         `Ball: (${this.ballWorldPos.x.toFixed(1)}m, ${this.ballWorldPos.z.toFixed(1)}m)\n` +
-        `Moving: ${movingCount}/22 (Sprint: ${sprintingCount})`;
+        `Moving: ${movingCount}/22 (Sprint: ${sprintingCount})\n` +
+        `Collisions: ${this.collisionCount}`;
+    }
+  }
+
+  #playCollisionVocalizations(events) {
+    if (!this.soundEngine) return;
+    let voiceIdx = 0;
+    for (const ev of events) {
+      const list = ev.vocalizations || ev.falls || [];
+      for (const v of list) {
+        const rp = v.mannequin.rootPosition;
+        this.soundEngine.emit({
+          type: SOUND_EVENTS.VOICE_COLLISION,
+          shoulderWidth: v.mannequin.physique?.shoulderWidth || 'M',
+          kind: v.kind || 'fall',
+          fallPose: v.fallPose || 'groundBack',
+          intensity: v.intensity ?? 0.5,
+          position: { x: rp.x, y: 1.0, z: rp.z },
+          delaySec: voiceIdx === 0 ? 0 : (0.025 + Math.random() * 0.025) * voiceIdx
+        });
+        voiceIdx++;
+      }
     }
   }
 
@@ -351,11 +395,7 @@ export class TacticsTab {
         mannequin.setVisible(false);
 
         const controller = new PlayerController(mannequin);
-        const agent = new CpuLowAgent({
-          teamId: team.teamId,
-          teamSide: team.teamSide,
-          role
-        });
+        const agent = new OffballAgent();
 
         const badgeEl = document.createElement('div');
         badgeEl.className = `absolute -translate-x-1/2 -translate-y-full px-1 py-px rounded border text-[9px] leading-tight font-mono font-bold text-white whitespace-nowrap shadow-xs ${team.badgeClass}`;
@@ -457,7 +497,7 @@ export class TacticsTab {
       if (buf) {
         const o = offsets[actor.teamId];
         const rp = actor.mannequin.rootPosition;
-        const tp = actor.agent.targetPos;
+        const tp = actor.agent.targetWorld;
         buf.positions[o]     = rp.x;
         buf.positions[o + 1] = lineY;
         buf.positions[o + 2] = rp.z;
@@ -469,7 +509,7 @@ export class TacticsTab {
 
       const marker = this.targetMarkers[idx];
       if (marker) {
-        marker.position.set(actor.agent.targetPos.x, 0.025, actor.agent.targetPos.z);
+        marker.position.set(actor.agent.targetWorld.x, 0.025, actor.agent.targetWorld.z);
       }
     });
 
@@ -777,23 +817,23 @@ export class TacticsTab {
 
     const formation = getFormation(this.teamFormations.A);
     formation.roles.forEach((role) => {
-      const color = TACTICS_LINE_COLORS[role.line] || '#2563eb';
       const pMin = this.#normToMiniXY(role.corridor.uMin, role.corridor.vMin);
       const pMax = this.#normToMiniXY(role.corridor.uMax, role.corridor.vMax);
 
-      // Static tactical corridor rectangle
+      // Uniform-color tactical corridor rectangle (hidden until hovering this role's marker)
       const rect = makeTacticsSvgEl('rect', {
         x: pMin.x.toFixed(1),
         y: pMin.y.toFixed(1),
         width: Math.max(2, pMax.x - pMin.x).toFixed(1),
         height: Math.max(2, pMax.y - pMin.y).toFixed(1),
         rx: 2,
-        fill: color,
-        'fill-opacity': 0.13,
-        stroke: color,
-        'stroke-opacity': 0.55,
-        'stroke-width': 0.85,
-        'stroke-dasharray': '2.5 2',
+        fill: TACTICS_CORRIDOR_COLOR,
+        'fill-opacity': 0.28,
+        stroke: '#ffffff',
+        'stroke-opacity': 0.92,
+        'stroke-width': 1.25,
+        'stroke-dasharray': '3 2',
+        display: 'none',
         'pointer-events': 'none'
       });
       corridorsLayer.appendChild(rect);
@@ -880,11 +920,7 @@ export class TacticsTab {
 
       const rect = this.miniCorridorEls.get(role.code);
       if (rect) {
-        const isHover = this.hoveredRoleCode === role.code;
-        const dimOthers = this.hoveredRoleCode !== null && !isHover;
-        rect.setAttribute('fill-opacity', isHover ? '0.36' : dimOthers ? '0.05' : '0.13');
-        rect.setAttribute('stroke-opacity', isHover ? '1.0' : dimOthers ? '0.22' : '0.55');
-        rect.setAttribute('stroke-width', isHover ? '1.5' : '0.85');
+        rect.setAttribute('display', this.hoveredRoleCode === role.code ? 'inline' : 'none');
       }
     });
 

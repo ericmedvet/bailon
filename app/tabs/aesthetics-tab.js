@@ -19,6 +19,7 @@ export class AestheticsTab {
   constructor({ mannequin }) {
     this.id = 'aesthetics';
     this.label = 'Aesthetics';
+    this.capabilities = { sequences: true, physics: false, offballAgent: false };
     this.mannequin = mannequin;
 
     this.rootEl = null;

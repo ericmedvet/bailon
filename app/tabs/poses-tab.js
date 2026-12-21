@@ -15,6 +15,7 @@ export class PosesTab {
   constructor({ mannequin }) {
     this.id = 'poses';
     this.label = 'Poses';
+    this.capabilities = { sequences: true, physics: false, offballAgent: false };
     this.mannequin = mannequin;
 
     const defaults = Config.transitions['standing->standingBall']?.defaults || {};

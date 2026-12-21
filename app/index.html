@@ -1,4 +1,4 @@
-<!-- VERSION: v0.7.4 -->
+<!-- VERSION: v0.8.0 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -54,7 +54,7 @@
             <polyline id="sidebar-toggle-chevron" points="12.5 7.5 10 10 12.5 12.5" />
           </svg>
         </button>
-        <h1 class="text-xs font-semibold uppercase tracking-wider text-slate-500 shrink-0">Bailon (v0.7.4)</h1>
+        <h1 class="text-xs font-semibold uppercase tracking-wider text-slate-500 shrink-0">Bailon (v0.8.0)</h1>
         <nav id="tab-bar" class="flex items-center gap-1" aria-label="Workspace Tabs"></nav>
       </div>
 
@@ -71,7 +71,7 @@
         <span class="w-px h-4 bg-slate-200" aria-hidden="true"></span>
 
         <div class="flex items-center gap-0.5" role="group" aria-label="Camera View">
-          <button data-camera="field" type="button" title="45° Field View" class="camera-btn px-1.5 py-1 text-[11px] font-medium rounded-md bg-slate-900 text-white transition cursor-pointer">45°</button>
+          <button data-camera="field" type="button" title="Free Camera" class="camera-btn px-1.5 py-1 text-[11px] font-medium rounded-md bg-slate-900 text-white transition cursor-pointer">Free</button>
           <button data-camera="broadcast" type="button" title="30° Wide TV Broadcast Camera" aria-label="30° Wide TV Broadcast Camera" class="camera-btn px-1.5 py-1 text-[11px] font-medium rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer">🏟️</button>
           <button data-camera="follow" type="button" title="Tight Player Follow" aria-label="Tight Player Follow" class="camera-btn px-1.5 py-1 text-[11px] font-medium rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer">🏃</button>
         </div>
@@ -109,7 +109,14 @@
       </aside>
 
       <!-- Right 3D World Viewport -->
-      <main id="viewport-container" class="relative flex-1 h-full min-w-0 overflow-hidden bg-[#e8eaed]"></main>
+      <main id="viewport-container" class="relative flex-1 h-full min-w-0 overflow-hidden bg-[#e8eaed]">
+        <!-- Non-interactive active-subsystem capability badges -->
+        <div
+          id="viewport-capabilities"
+          class="pointer-events-none select-none absolute top-3 right-3 z-20 flex items-center gap-1.5"
+          aria-label="Active Simulation Subsystems"
+        ></div>
+      </main>
     </div>
   </div>
 

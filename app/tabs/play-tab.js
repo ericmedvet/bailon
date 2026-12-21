@@ -35,6 +35,7 @@ export class PlayTab {
     this.id = 'play';
     this.label = 'Play';
     this.managesSimulation = true;
+    this.capabilities = { sequences: true, physics: true, offballAgent: false };
 
     this.primaryMannequin = mannequin;
     this.primaryBall = ball;
@@ -161,6 +162,7 @@ export class PlayTab {
       this.primaryMannequin.setSpeed(this.playMannequin.speed);
       this.primaryMannequin.setStamina(this.playMannequin.stamina);
       this.primaryMannequin.setAgility(this.playMannequin.agility);
+      this.primaryMannequin.setIntelligence(this.playMannequin.intelligence);
     }
 
     this.isActive = false;

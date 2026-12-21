@@ -383,7 +383,7 @@ export class PlayerController {
 
     // 3. Locomotion & Steering
     if (isGrounded) {
-      if (!ctrl.isTransitioning() && (input.hasMove || input.sprint)) {
+      if (!ctrl.isTransitioning()) {
         if (currentPose === 'groundFront' && input.sprint && !this.isExhausted && ctrl.canTransitionTo('running')) {
           ctrl.requestPose('running');
         } else if (ctrl.canTransitionTo('standing')) {
@@ -421,11 +421,6 @@ export class PlayerController {
         ctrl.requestPose(desiredPose);
       }
     } else {
-      if (Number.isFinite(input.faceHeading) && dt > 0) {
-        const diff = wrapPlayerAngle(input.faceHeading - m.heading);
-        const turnRate = computePlayerTurnRate(0, hasBall, m.agility);
-        m.heading += Math.sign(diff) * Math.min(Math.abs(diff), turnRate * dt);
-      }
       const desiredPose = hasBall ? 'standingBall' : 'standing';
       if (!ctrl.isTransitioning() && currentPose !== desiredPose && ctrl.canTransitionTo(desiredPose)) {
         ctrl.requestPose(desiredPose);

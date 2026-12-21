@@ -259,7 +259,10 @@ export const Config = {
     maxStamina: 5,
     defaultAgility: 3,
     minAgility: 1,
-    maxAgility: 5
+    maxAgility: 5,
+    defaultIntelligence: 3,
+    minIntelligence: 1,
+    maxIntelligence: 5
   },
   player: {
     // Speed rating (1..5 stars) scales ONLY running (R / Rb), never walking (W / Wb)
@@ -313,12 +316,14 @@ export const Config = {
     ballMannequinRecoil: 0.045,    // Minimal mannequin knockback from ball impact
     ballMannequinYawMax: 0.06      // Minimal mannequin yaw nudge (rad) from ball impact
   },
-  cpuLow: {
-    arriveStopRadius: 0.45,       // Distance (m) within which REACH_TARGET stops in S
-    arriveResumeRadius: 0.95,     // Hysteresis distance (m) beyond which a stopped agent resumes moving
-    sprintDistanceThreshold: 5.5, // Min target distance (m) to engage sprint (R) instead of walk (W)
-    sprintStaminaReserve: 0.25,   // Min stamina fraction (0..1) required to sprint toward target
-    sprintMaxTurnAngleDeg: 75     // Heading error (deg) above which agent walks (W) while turning
+  offballAgent: {
+    plannerFreqMaxHz: 2.0,        // Offball-agent-planner cadence (Hz) at 5★ Intelligence
+    plannerFreqMinFactor: 0.25,   // 1★ Intelligence planner frequency factor (linear 1★..5★ -> min..1.0)
+    moverFreqHz: 15.0,            // Offball-agent-mover motor-tracking cadence (Hz, ZOH between ticks)
+    arriveStopRadius: 0.45,       // Distance (m) within which mover stops in S upon reaching target
+    arriveResumeRadius: 0.95,     // Hysteresis distance (m) beyond which a stopped mover resumes
+    sprintDistanceThreshold: 5.5, // Min target distance (m) to request sprint (C) instead of walk (W)
+    sprintMaxTurnAngleDeg: 75     // Heading error (deg) above which mover walks (W) while turning
   },
   formations: {
     flankBandThreshold: 1 / 3,      // Outer 33% width bands (|v| >= 1/3) activating flank possession shape
@@ -753,7 +758,7 @@ export const Config = {
   },
   // Single mannequin spawn configuration
   mannequins: [
-    { id: 'P1', name: 'Player 1', x: 0.0, z: 0.0, heading: 0.0, preferredFoot: 'right', strength: 3, technique: 3, speed: 3, stamina: 3, agility: 3, shirtColor: 0x2563eb, shortColor: 0x1e293b, pose: 'standing' }
+    { id: 'P1', name: 'Player 1', x: 0.0, z: 0.0, heading: 0.0, preferredFoot: 'right', strength: 3, technique: 3, speed: 3, stamina: 3, agility: 3, intelligence: 3, shirtColor: 0x2563eb, shortColor: 0x1e293b, pose: 'standing' }
   ],
   mannequinProportions: {
     headRadiusRatio: 0.155,

@@ -13,6 +13,7 @@ export class ParamsTab {
   constructor({ sceneRenderer, paramRegistry }) {
     this.id = 'params';
     this.label = 'Parameters';
+    this.capabilities = { sequences: true, physics: false, offballAgent: false };
     this.sceneRenderer = sceneRenderer;
     this.paramRegistry = paramRegistry;
 

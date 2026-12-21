@@ -51,6 +51,7 @@ export class PosesShowTab {
     this.id = 'poses-show';
     this.label = 'Poses Show';
     this.managesSimulation = true;
+    this.capabilities = { sequences: true, physics: false, offballAgent: false };
 
     this.primaryMannequin = mannequin;
     this.primaryBall = ball;

@@ -113,15 +113,23 @@ export class CollisionEngine {
   #resolvePair(a, b, dt) {
     if (!a.visible || !b.visible) return null;
 
+    const idA = a.spawnConfig?.id || 'A';
+    const idB = b.spawnConfig?.id || 'B';
+    const pairKey = idA < idB ? `${idA}|${idB}` : `${idB}|${idA}`;
+    const postState = this.postImpactPairs.get(pairKey);
+
+    // Fast broad-phase reject for distant pairs (keeps 22-player full-pitch checks O(1) in practice)
+    if (!postState) {
+      const roughDx = b.rootPosition.x - a.rootPosition.x;
+      const roughDz = b.rootPosition.z - a.rootPosition.z;
+      if (roughDx * roughDx + roughDz * roughDz > 9.0) return null;
+    }
+
     const proxyA = a.getCollisionProxy();
     const proxyB = b.getCollisionProxy();
 
     // Vertical overlap check (so grounded / airborne bodies respect capsule height)
     if (proxyA.yMax < proxyB.yMin || proxyB.yMax < proxyA.yMin) return null;
-
-    const idA = a.spawnConfig?.id || 'A';
-    const idB = b.spawnConfig?.id || 'B';
-    const pairKey = idA < idB ? `${idA}|${idB}` : `${idB}|${idA}`;
 
     const wA = getStrengthWeight(a.strength);
     const wB = getStrengthWeight(b.strength);
@@ -140,7 +148,6 @@ export class CollisionEngine {
 
     // Smooth post-impact clearance separation: after the brief physical clash window,
     // glide settled / stopping mannequins cleanly apart so no arms, legs, or feet remain overlapping.
-    const postState = this.postImpactPairs.get(pairKey);
     const cfg = Config.collisions;
     const bothSettled = (gaitA === 'S' || gaitA === 'G') && (gaitB === 'S' || gaitB === 'G');
     if (postState || bothSettled) {
