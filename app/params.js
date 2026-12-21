@@ -748,6 +748,48 @@ export const CONFIGURABLE_PARAMS = [
     unit: '%',
     apply(v) { Config.offballAgent.markZoneFraction = v / 100; }
   },
+  // Maximum lateral distance from the estimated free-ball trajectory ray for a teammate to enter Receive (R).
+  {
+    id: 'offballAgent.receiveCorridorRadius',
+    category: 'offballAgent',
+    label: 'Receive Corridor Radius',
+    description: 'Maximum lateral tolerance from the forward ball trajectory ray for a teammate to enter Receive (R).',
+    type: 'number',
+    default: 3.0,
+    min: 1.0,
+    max: 8.0,
+    step: 0.5,
+    unit: 'm',
+    apply(v) { Config.offballAgent.receiveCorridorRadius = v; }
+  },
+  // Number of closest non-GK teammates (excluding the carrier) entering Passing Lane (L); exit hysteresis n+1.
+  {
+    id: 'offballAgent.laneSupportCount',
+    category: 'offballAgent',
+    label: 'Lane Support Count (n)',
+    description: 'Closest non-GK teammates to the ball carrier entering Passing Lane (L) (exit rank = n + 1).',
+    type: 'number',
+    default: 2,
+    min: 1,
+    max: 5,
+    step: 1,
+    unit: null,
+    apply(v) { Config.offballAgent.laneSupportCount = Math.round(v); }
+  },
+  // Minimum distance from the passing segment to opponents/teammates and minimum support circle radius around the carrier.
+  {
+    id: 'offballAgent.laneClearanceDistance',
+    category: 'offballAgent',
+    label: 'Lane Clearance Distance (d)',
+    description: 'Minimum clearance from the passing segment to other players (and minimum circle radius around carrier) in L.',
+    type: 'number',
+    default: 3.5,
+    min: 1.5,
+    max: 10.0,
+    step: 0.5,
+    unit: 'm',
+    apply(v) { Config.offballAgent.laneClearanceDistance = v; }
+  },
 
   // ===========================================================================
   // 6. FORMATIONS

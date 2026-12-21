@@ -331,7 +331,10 @@ export const Config = {
     markDistance: 2.0,            // Distance (m) below which an opponent is considered marked by another teammate
     markZoneFraction: 0.30,       // Longitudinal defensive zone from own goal (0..1; 0.30 -> u <= -0.40) enabling Mark (M)
     markZoneExitHysteresis: 0.04, // Normalized-u hysteresis margin on the mark zone boundary to prevent M <-> T flicker
-    markGoalOffsetRatio: 0.55     // Goal-side target offset as a fraction of markDistance (clamped 0.65..1.50 m)
+    markGoalOffsetRatio: 0.55,    // Goal-side target offset as a fraction of markDistance (clamped 0.65..1.50 m)
+    receiveCorridorRadius: 3.0,   // Max lateral distance (m) from forward free-ball ray to trigger Receive (R)
+    laneSupportCount: 2,          // Closest non-GK teammates (n) to ball carrier entering Passing Lane (L); exit n+1
+    laneClearanceDistance: 3.5    // Min distance (m) from passing segment to obstacles & min circle radius around carrier
   },
   formations: {
     flankBandThreshold: 1 / 3,      // Outer 33% width bands (|v| >= 1/3) activating flank possession shape
