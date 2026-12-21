@@ -408,7 +408,7 @@ export const Config = {
     pelvisWidth: 'M'
   },
   headFeaturePresets: {
-    hair:  ['none', 'short', 'long'],
+    hair:  ['none', 'short', 'quiff', 'mohawk', 'ponytail', 'long'],
     beard: ['none', 'mustache', 'short', 'long'],
     nose:  ['small', 'medium', 'large']
   },

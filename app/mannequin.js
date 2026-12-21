@@ -72,6 +72,86 @@ function createTruncatedPyramidShapes({
 }
 
 /**
+ * Builds a watertight 2-tier convex polyhedron (lower frustum + upper beveled crown frustum)
+ * for both Three.js and cannon-es, keeping a single rigid body.
+ */
+function createDoubleFrustumShapes({
+  bottomW,
+  midW,
+  topW,
+  height,
+  splitRatio = 0.80,
+  bottomD,
+  midD,
+  topD,
+  bottomZOffset = 0,
+  midZOffset = 0,
+  topZOffset = 0
+}) {
+  const bw = bottomW * 0.5;
+  const mw = midW * 0.5;
+  const tw = topW * 0.5;
+  const hh = height * 0.5;
+  const midY = -hh + height * splitRatio;
+  const bd = bottomD * 0.5;
+  const md = midD * 0.5;
+  const td = topD * 0.5;
+
+  const v = [
+    // Lower ring (y = -hh)
+    [-bw, -hh,  bottomZOffset + bd], // 0: bottom-left-front
+    [ bw, -hh,  bottomZOffset + bd], // 1: bottom-right-front
+    [ bw, -hh,  bottomZOffset - bd], // 2: bottom-right-back
+    [-bw, -hh,  bottomZOffset - bd], // 3: bottom-left-back
+    // Middle seam ring (y = midY)
+    [-mw, midY, midZOffset + md],    // 4: mid-left-front
+    [ mw, midY, midZOffset + md],    // 5: mid-right-front
+    [ mw, midY, midZOffset - md],    // 6: mid-right-back
+    [-mw, midY, midZOffset - md],    // 7: mid-left-back
+    // Upper crown ring (y = +hh)
+    [-tw,  hh,  topZOffset + td],    // 8: top-left-front
+    [ tw,  hh,  topZOffset + td],    // 9: top-right-front
+    [ tw,  hh,  topZOffset - td],    // 10: top-right-back
+    [-tw,  hh,  topZOffset - td]     // 11: top-left-back
+  ];
+
+  const faces = [
+    [0, 3, 2, 1],    // bottom (-Y)
+    [8, 9, 10, 11],  // top (+Y)
+    // Lower frustum sides
+    [0, 1, 5, 4],    // front (+Z)
+    [2, 3, 7, 6],    // back (-Z)
+    [3, 0, 4, 7],    // left (-X)
+    [1, 2, 6, 5],    // right (+X)
+    // Upper crown bevel sides
+    [4, 5, 9, 8],    // front (+Z)
+    [6, 7, 11, 10],  // back (-Z)
+    [7, 4, 8, 11],   // left (-X)
+    [5, 6, 10, 9]    // right (+X)
+  ];
+
+  const positions = [];
+  for (const face of faces) {
+    const [a, b, c, d] = face;
+    const triIndices = [a, b, c, a, c, d];
+    for (const idx of triIndices) {
+      positions.push(v[idx][0], v[idx][1], v[idx][2]);
+    }
+  }
+  const threeGeometry = new THREE.BufferGeometry();
+  threeGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  threeGeometry.computeVertexNormals();
+
+  const cannonVertices = v.map((pt) => new CANNON.Vec3(pt[0], pt[1], pt[2]));
+  const cannonShape = new CANNON.ConvexPolyhedron({
+    vertices: cannonVertices,
+    faces
+  });
+
+  return { threeGeometry, cannonShape };
+}
+
+/**
  * 13-rigid-body parametric mannequin driven by DynamicPoseController.
  */
 export class Mannequin {
@@ -651,15 +731,19 @@ export class Mannequin {
       bottomD: d.torsoDepth
     }, m.shirt);
 
-    // 3. Head (sculpted flat-faced prism with slight forward brow taper for pose legibility)
-    this.#createPrismPart('head', {
+    // 3. Head (2-tier flat-faced cranium: lower 80% brow taper + upper 20% beveled crown)
+    this.#createDoublePrismPart('head', {
       bottomW: d.headRadius * 1.15,
-      topW: d.headRadius * 1.62,
+      midW: d.headRadius * 1.526,
+      topW: d.headRadius * 1.15,
       height: d.headRadius * 2.0,
+      splitRatio: 0.80,
       bottomD: d.headRadius * 1.30,
-      topD: d.headRadius * 1.78,
+      midD: d.headRadius * 1.684,
+      topD: d.headRadius * 1.30,
       bottomZOffset: d.headRadius * 0.05,
-      topZOffset: d.headRadius * 0.14
+      midZOffset: d.headRadius * 0.122,
+      topZOffset: d.headRadius * 0.05
     }, m.skin);
     this.#rebuildHeadFeatures();
 
@@ -896,6 +980,20 @@ export class Mannequin {
     this.#createCustomPart(name, threeGeometry, cannonShape, material, bounds);
   }
 
+  #createDoublePrismPart(name, dimensions, material) {
+    const { threeGeometry, cannonShape } = createDoubleFrustumShapes(dimensions);
+    const bounds = {
+      bw: dimensions.bottomW * 0.5,
+      tw: Math.max(dimensions.midW, dimensions.topW) * 0.5,
+      hh: dimensions.height * 0.5,
+      bd: dimensions.bottomD * 0.5,
+      td: Math.max(dimensions.midD, dimensions.topD) * 0.5,
+      bz: dimensions.bottomZOffset || 0,
+      tz: dimensions.midZOffset || 0
+    };
+    this.#createCustomPart(name, threeGeometry, cannonShape, material, bounds);
+  }
+
   #disposeHeadFeatures() {
     const headMesh = this.parts.head?.mesh;
     if (!headMesh) return;
@@ -1043,27 +1141,126 @@ export class Mannequin {
       }
     }
 
-    // Hair (none, short athletic cap, long Carlos Valderrama mane)
+    // Hair (none, short athletic cap, quiff, Mr. T mohawk, low ponytail, long Valderrama mane)
     if (hair === 'short') {
       this.#addHeadSubPrism(headMesh, {
         y: 0.85 * r,
-        bottomW: 1.66 * r,
-        topW: 1.54 * r,
-        height: 0.74 * r,
-        bottomD: 1.76 * r,
-        topD: 1.60 * r,
-        bottomZOffset: 0.06 * r,
-        topZOffset: 0.04 * r
+        bottomW: 1.64 * r,
+        topW: 1.44 * r,
+        height: 0.70 * r,
+        bottomD: 1.80 * r,
+        topD: 1.50 * r,
+        bottomZOffset: 0.11 * r,
+        topZOffset: 0.06 * r
       }, m.hair);
       this.#addHeadSubPrism(headMesh, {
         y: 0.155 * r,
         bottomW: 1.34 * r,
-        topW: 1.62 * r,
+        topW: 1.60 * r,
         height: 0.81 * r,
-        bottomD: 0.56 * r,
-        topD: 0.68 * r,
+        bottomD: 0.58 * r,
+        topD: 0.72 * r,
         bottomZOffset: -0.52 * r,
-        topZOffset: -0.56 * r
+        topZOffset: -0.54 * r
+      }, m.hair);
+    } else if (hair === 'quiff') {
+      // Shaved sides & back: hair strictly on top crown with a forward-swept peak over the forehead
+      this.#addHeadSubPrism(headMesh, {
+        y: 0.98 * r,
+        bottomW: 1.34 * r,
+        topW: 1.08 * r,
+        height: 0.68 * r,
+        bottomD: 1.54 * r,
+        topD: 1.38 * r,
+        bottomZOffset: 0.12 * r,
+        topZOffset: 0.34 * r
+      }, m.hair);
+      // Forward angular peak jutting above the brow
+      this.#addHeadSubPrism(headMesh, {
+        y: 1.03 * r,
+        bottomW: 1.12 * r,
+        topW: 0.66 * r,
+        height: 0.66 * r,
+        bottomD: 0.68 * r,
+        topD: 0.78 * r,
+        bottomZOffset: 0.82 * r,
+        topZOffset: 1.12 * r
+      }, m.hair);
+    } else if (hair === 'mohawk') {
+      // Classic Mr. T central mohawk: bold vertical crest over crown + rear nape strip, shaved sides
+      this.#addHeadSubPrism(headMesh, {
+        y: 1.10 * r,
+        bottomW: 0.44 * r,
+        topW: 0.38 * r,
+        height: 0.88 * r,
+        bottomD: 1.72 * r,
+        topD: 1.62 * r,
+        bottomZOffset: 0.08 * r,
+        topZOffset: 0.14 * r
+      }, m.hair);
+      this.#addHeadSubPrism(headMesh, {
+        y: 0.22 * r,
+        bottomW: 0.40 * r,
+        topW: 0.44 * r,
+        height: 1.16 * r,
+        bottomD: 0.46 * r,
+        topD: 0.56 * r,
+        bottomZOffset: -0.68 * r,
+        topZOffset: -0.82 * r
+      }, m.hair);
+    } else if (hair === 'ponytail') {
+      // Sleek tied-back cap + low ponytail cascading behind the nape
+      this.#addHeadSubPrism(headMesh, {
+        y: 0.82 * r,
+        bottomW: 1.62 * r,
+        topW: 1.38 * r,
+        height: 0.64 * r,
+        bottomD: 1.80 * r,
+        topD: 1.48 * r,
+        bottomZOffset: 0.10 * r,
+        topZOffset: 0.04 * r
+      }, m.hair);
+      this.#addHeadSubPrism(headMesh, {
+        y: 0.10 * r,
+        bottomW: 1.24 * r,
+        topW: 1.58 * r,
+        height: 1.04 * r,
+        bottomD: 0.56 * r,
+        topD: 0.72 * r,
+        bottomZOffset: -0.52 * r,
+        topZOffset: -0.54 * r
+      }, m.hair);
+      // Low tie knot at nape
+      this.#addHeadSubPrism(headMesh, {
+        y: -0.38 * r,
+        bottomW: 0.44 * r,
+        topW: 0.50 * r,
+        height: 0.32 * r,
+        bottomD: 0.36 * r,
+        topD: 0.38 * r,
+        bottomZOffset: -0.86 * r,
+        topZOffset: -0.80 * r
+      }, m.hair);
+      // Upper flare & lower tapered tail clear of the upper back
+      this.#addHeadSubPrism(headMesh, {
+        y: -0.64 * r,
+        bottomW: 0.58 * r,
+        topW: 0.36 * r,
+        height: 0.60 * r,
+        bottomD: 0.46 * r,
+        topD: 0.32 * r,
+        bottomZOffset: -1.14 * r,
+        topZOffset: -0.92 * r
+      }, m.hair);
+      this.#addHeadSubPrism(headMesh, {
+        y: -1.22 * r,
+        bottomW: 0.24 * r,
+        topW: 0.56 * r,
+        height: 0.60 * r,
+        bottomD: 0.22 * r,
+        topD: 0.44 * r,
+        bottomZOffset: -1.24 * r,
+        topZOffset: -1.14 * r
       }, m.hair);
     } else if (hair === 'long') {
       this.#addHeadSubPrism(headMesh, {

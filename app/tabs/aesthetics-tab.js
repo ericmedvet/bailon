@@ -80,9 +80,12 @@ export class AestheticsTab {
         key: 'hair',
         label: 'Hair',
         options: [
-          { value: 'none',  label: 'None' },
-          { value: 'short', label: 'Short' },
-          { value: 'long',  label: 'Long' }
+          { value: 'none',     label: 'None' },
+          { value: 'short',    label: 'Short' },
+          { value: 'quiff',    label: 'Quiff' },
+          { value: 'mohawk',   label: 'Mohawk' },
+          { value: 'ponytail', label: 'Ponytail' },
+          { value: 'long',     label: 'Long' }
         ]
       },
       {
@@ -116,7 +119,7 @@ export class AestheticsTab {
       fLabel.textContent = feature.label;
 
       const optGroup = document.createElement('div');
-      optGroup.className = 'flex gap-1';
+      optGroup.className = 'flex flex-wrap justify-end gap-1';
 
       headBtnMap[feature.key] = {};
       feature.options.forEach((opt) => {
