@@ -37,12 +37,20 @@ For complex mechanics (such as ball control and CPU intelligence):
 
 ---
 
-## 4. Routine Verification Checks (Poses & Transitions)
-Whenever a pose or transition is created or modified, run these routine checks before presenting the change:
-1. **Syntax & single-file bundle check:** verify modified JS modules (`node --check`) and confirm `node build.mjs <ver> --stdout` bundles into valid ESM with no top-level identifier collisions.
-2. **Finite-value check (`NaN`/`Inf`):** evaluate all poses and transition variants to ensure no joint or root parameter ever becomes `NaN` or non-finite.
-3. **Ground-clearance check:** verify across `S`, `M`, and `L` physiques that no mannequin segment violates the global ground penetration tolerance (`groundPenetrationTolerance = 0.02 m`).
-4. **Ball–mannequin interpenetration check:** verify across all ball poses and ball-involved transitions (and `S`, `M`, `L` physiques) that the ball never interpenetrates any mannequin rigid body by more than **`0.02 m` for longer than `0.10 s`** continuously.
+## 4. Routine Verification Checks (`checks/`)
+All automated verification scripts live in `checks/` and are documented in detail in `checks/README.md`. Run the full suite before presenting pose, transition, physique, physics, parameter, or AI changes (and before every version bump):
+
+```bash
+node checks/run-all.mjs
+```
+
+The master runner executes all 6 suites:
+1. **`checks/check-syntax-bundle.mjs` — Syntax & single-file bundle check:** validates `build.mjs`, all `app/**/*.js`, and all `checks/*.mjs` (`node --check`) and confirms `node build.mjs <ver> --stdout` bundles into valid ESM with no top-level identifier collisions.
+2. **`checks/check-finite.mjs` — Finite-value check (`NaN`/`Inf`):** evaluates all `270` `computeBodyDimensions` combos (`XS–XL` × `S/M/L` × head modes) and every pose & transition variant to ensure no dimension or joint value becomes `NaN` or non-finite.
+3. **`checks/check-ground.mjs` — Ground-clearance check:** verifies across all height presets (`XS`, `S`, `M`, `L`, `XL`) that no mannequin segment violates `groundPenetrationTolerance = 0.02 m`.
+4. **`checks/check-ball-penetration.mjs` — Ball–mannequin interpenetration check:** verifies across all `290` ball poses and ball-involved transitions (`XS`–`XL`) that ball penetration never exceeds **`0.02 m` for longer than `0.10 s`** continuously.
+5. **`checks/check-arm-hip.mjs` — Arm–hip self-interpenetration check:** exact 3D SAT check across all `135` physiques × `11` poses (`1,485` cases) + `188` transitions verifying arms never interpenetrate hips (`pelvis` / upper `thigh`, while tolerating intentional crossed-forearm overlaps such as in `SW`).
+6. **`checks/check-gameplay-ai.mjs` — Gameplay, goals & AI unit tests:** validates `ParamRegistry`, regulation goal post/net collisions (`resolveBallGoalCollisions`), `OffballAgentPlanner` total-priority FSM (`T`/`B`/`I`/`M`/`R`/`L`), and `OffballAgentMover` (`urgent` + `45°` anti-orbiting gate).
 
 ---
 

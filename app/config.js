@@ -415,9 +415,9 @@ export const Config = {
       }
     }
   },
-  // Categorical physique presets (S, M, L) for the 4 morphological parameters
+  // Categorical physique presets (XS/S/M/L/XL for totalHeight; S/M/L for the other 3 parameters)
   physiquePresets: {
-    totalHeight:   { S: 1.48, M: 1.80, L: 2.15 }, // Overall height (m)
+    totalHeight:   { XS: 1.48, S: 1.64, M: 1.80, L: 1.98, XL: 2.15 }, // Overall height (m)
     hipRatio:      { S: 0.42, M: 0.517, L: 0.61 }, // Hip-to-total-height ratio
     shoulderWidth: { S: 0.32, M: 0.46, L: 0.64 }, // Shoulder width (m)
     pelvisWidth:   { S: 0.22, M: 0.31, L: 0.44 }  // Pelvis width (m)

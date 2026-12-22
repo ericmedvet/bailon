@@ -260,6 +260,65 @@ export class DynamicPoseController {
   }
 
   update(dt) {
+    const state = this.#computeRawPoseState(dt);
+    return this.#enforceArmHipClearance(state);
+  }
+
+  /**
+   * Ensures arms clear the pelvis and upper thighs by at least forearm thickness on narrow-shoulder /
+   * wide-pelvis physiques, smoothly gated off for intentionally crossed (SW) or overhead (GF) arms.
+   */
+  #enforceArmHipClearance(pose) {
+    const d = this.bodyDimensions;
+    if (!d || !pose) return pose;
+
+    const chestYaw = pose.chestYaw || 0;
+    const pelvisTwistExtra = d.torsoDepth * 0.5 * Math.abs(Math.sin(chestYaw));
+    const pelvisOuterX = d.pelvisWidth * 0.5 + pelvisTwistExtra;
+    const shX = d.shoulderOffset * Math.cos(chestYaw);
+    // Desired lateral distance from hip outer surface to arm centerline:
+    // arm inner half-width (~1.08 * forearmRadius) + 1.0 * forearm thickness (2.0 * forearmRadius)
+    const armMargin = d.forearmRadius * 3.08;
+
+    for (const [side, sign] of [['left', 1], ['right', -1]]) {
+      const shPitch = pose[`${side}ShoulderPitch`] || 0;
+      const shYaw = pose[`${side}ShoulderYaw`] || 0;
+      const shRoll = pose[`${side}ShoulderRoll`] || 0;
+      const elPitch = pose[`${side}ElbowPitch`] || 0;
+
+      // Smoothly disable when arms are intentionally crossed across chest (SW) or overhead (GF)
+      const yawGate = 1 - smoothstep(Math.max(0, Math.min(1, (Math.abs(shYaw) - 0.55) / 0.45)));
+      const pitchGate = smoothstep(Math.max(0, Math.min(1, (shPitch + 1.95) / 0.45)));
+      const gate = yawGate * pitchGate;
+      if (gate <= 1e-4) continue;
+
+      const hipSpread = Math.max(0, sign * (pose[`${side}HipRoll`] || 0));
+      const shToHipVert = d.chestHeight * 0.92 + d.pelvisHeight;
+      const armReachBelowHip = Math.max(0, Math.min(d.thighLength * 0.50, (d.upperArmLength + d.forearmLength) - shToHipVert));
+      const thighOuterX = d.hipOffset + d.thighRadius * 1.15 + armReachBelowHip * Math.sin(hipSpread);
+      const hipOuterX = Math.max(pelvisOuterX, thighOuterX);
+
+      const dx = hipOuterX + armMargin - shX;
+      if (dx <= 0) continue;
+
+      // Effective vertical lever arm down to pelvis/upper-thigh height
+      const armReachVert =
+        d.upperArmLength * Math.cos(Math.min(1.05, Math.abs(shPitch))) +
+        d.forearmLength * 0.40 * Math.cos(Math.min(1.15, Math.abs(shPitch - elPitch)));
+      const hipDropVert = d.chestHeight * 0.92 + d.pelvisHeight * 0.55;
+      const effLever = Math.max(0.14, Math.min(armReachVert, hipDropVert));
+
+      const reqRoll = Math.min(0.95, Math.asin(Math.min(0.90, dx / effLever)));
+      const curOutward = sign * shRoll;
+      if (reqRoll > curOutward) {
+        pose[`${side}ShoulderRoll`] = sign * lerp(curOutward, reqRoll, gate);
+      }
+    }
+
+    return pose;
+  }
+
+  #computeRawPoseState(dt) {
     if (this.transition) {
       const tr = this.transition;
       tr.elapsed += dt;
@@ -1788,7 +1847,7 @@ export class DynamicPoseController {
     // Phase 3 (0.72 -> 1.00):
     //   release hands and stand up pushing predominantly with the planted strong leg
     const armSlide = smoothstep(t / 0.14);
-    const armYawUntwist = smoothstep((t - 0.07) / 0.10);
+    const armYawUntwist = smoothstep((t - 0.02) / 0.10);
     const pushUp = smoothstep((t - 0.16) / 0.24);
     const hipLift = smoothstep((t - 0.38) / 0.18);
     const kneeDrive = smoothstep((t - 0.48) / 0.24);
@@ -1992,7 +2051,7 @@ export class DynamicPoseController {
       // 3 (0.32 -> 0.64): lift hips & tuck strong knee under chest, planting strong foot firmly
       // 4 (0.64 -> 1.00): explosive sprint drive from planted strong foot with torso kept pitched deeply forward
       const armSlide = smoothstep(u / 0.12);
-      const armYawUntwist = smoothstep((u - 0.06) / 0.08);
+      const armYawUntwist = smoothstep((u - 0.02) / 0.08);
       const pushUp = smoothstep((u - 0.13) / 0.21);
       const hipLift = smoothstep((u - 0.32) / 0.16);
       const kneeDrive = smoothstep((u - 0.42) / 0.22);
@@ -2549,15 +2608,24 @@ export class DynamicPoseController {
         rightAnklePitch: 0,
         rightAnkleRoll: 0,
         flatFootBlend: 1.0,
-        // Crossed arms at chest height (left forearm slightly over right, clear of chest front face)
-        leftShoulderPitch: -0.44,
-        leftShoulderYaw: -1.18,
-        leftShoulderRoll: 0.34,
-        leftElbowPitch: 1.50,
-        rightShoulderPitch: -0.32,
-        rightShoulderYaw: 1.18,
-        rightShoulderRoll: -0.34,
-        rightElbowPitch: 1.38,
+        // Crossed arms at chest height (left forearm slightly over right, clear of chest front face);
+        // lift elbows proportionally on short torsos so crossed forearms stay above the pelvis.
+        ...(() => {
+          const shortTorsoRatio = Math.max(
+            0,
+            Math.min(1, (d.upperArmLength + d.forearmRadius * 1.6 - d.chestHeight * 0.88) / Math.max(0.10, d.upperArmLength))
+          );
+          return {
+            leftShoulderPitch: -0.44 - shortTorsoRatio * 0.84,
+            leftShoulderYaw: -1.18,
+            leftShoulderRoll: 0.34 + shortTorsoRatio * 0.44,
+            leftElbowPitch: 1.50,
+            rightShoulderPitch: -0.32 - shortTorsoRatio * 0.94,
+            rightShoulderYaw: 1.18,
+            rightShoulderRoll: -(0.34 + shortTorsoRatio * 0.44),
+            rightElbowPitch: 1.38
+          };
+        })(),
         translationalSpeed: 0.0
       };
     }

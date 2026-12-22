@@ -561,7 +561,7 @@ export class Ball {
 
     // Forward & gentle outward scatter so the loose ball rolls clear of the falling body and outstretched arms
     const fwdSpeed = isFrontFall
-      ? Math.max(4.4, preSpeed * 1.45)
+      ? Math.max(5.2, preSpeed * 1.45)
       : Math.max(1.6, preSpeed * 0.72);
     const latSpeed = prefSign * (isFrontFall ? 1.75 : 0.45);
     const upSpeed = isFrontFall ? 0.95 : 0.45;

@@ -90,24 +90,29 @@ export function buildBodyDimensionsBlock(mannequin) {
   wrapper.className = 'space-y-2';
 
   const physiqueDims = [
-    { key: 'totalHeight',   label: 'Height' },
+    { key: 'totalHeight',   label: 'Height',            unit: 'm' },
     { key: 'hipRatio',      label: 'Hip / Height Ratio' },
-    { key: 'shoulderWidth', label: 'Shoulder Width' },
-    { key: 'pelvisWidth',   label: 'Pelvis Width' }
+    { key: 'shoulderWidth', label: 'Shoulder Width',    unit: 'm' },
+    { key: 'pelvisWidth',   label: 'Pelvis Width',      unit: 'm' }
   ];
-  const sizeChoices = ['S', 'M', 'L'];
   const buttons = {};
+  const choiceCountByDim = {};
 
   const sync = () => {
     for (const [dimKey, sizeButtons] of Object.entries(buttons)) {
       const selectedSize = mannequin.physique[dimKey];
+      const padClass = choiceCountByDim[dimKey] > 3 ? 'px-1.5 py-0.5' : 'w-6 py-0.5';
       for (const [sz, btn] of Object.entries(sizeButtons)) {
-        styleToggleButton(btn, sz === selectedSize, 'w-6 py-0.5');
+        styleToggleButton(btn, sz === selectedSize, padClass);
       }
     }
   };
 
   physiqueDims.forEach((dim) => {
+    const presetMap = Config.physiquePresets[dim.key] || { S: 0, M: 0, L: 0 };
+    const sizeChoices = Object.keys(presetMap);
+    choiceCountByDim[dim.key] = sizeChoices.length;
+
     const row = document.createElement('div');
     row.className = 'flex items-center justify-between gap-2';
 
@@ -123,7 +128,8 @@ export function buildBodyDimensionsBlock(mannequin) {
       const sBtn = document.createElement('button');
       sBtn.type = 'button';
       sBtn.textContent = sz;
-      sBtn.title = `${dim.label}: ${sz}`;
+      const val = presetMap[sz];
+      sBtn.title = dim.unit ? `${dim.label}: ${sz} (${val.toFixed(2)} ${dim.unit})` : `${dim.label}: ${sz}`;
       sBtn.addEventListener('click', () => {
         mannequin.setPhysiqueParameter(dim.key, sz);
         sync();
