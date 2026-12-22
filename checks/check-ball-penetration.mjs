@@ -412,8 +412,9 @@ for (const { sz, prop } of [
       const dropStart = isFallDrop ? evalPoseBallLocal(fromPose, c.transition.fromPhase, d, 'right') : null;
       const isFrontFall = cfg.customCurve === 'fallToGroundFront';
       const preSpeed = (Config.poses[fromPose]?.translationalSpeed || 0) * (d.hipHeight / REFERENCE_LEG_LENGTH);
-      const dropFwd = isFrontFall ? Math.max(5.2, preSpeed * 1.45) : Math.max(1.6, preSpeed * 0.72);
-      const dropLat = -(isFrontFall ? 1.75 : 0.45); // right preferred -> prefSign = -1
+      const isFootOnBallBack = !isFrontFall && fromPose === 'standingControlBall';
+      const dropFwd = isFrontFall ? Math.max(5.2, preSpeed * 1.45) : Math.max(isFootOnBallBack ? 3.2 : 1.6, preSpeed * 0.72);
+      const dropLat = -(isFrontFall ? 1.75 : (isFootOnBallBack ? 0.65 : 0.45)); // right preferred -> prefSign = -1
       const dropHoriz = Math.hypot(dropFwd, dropLat) || 1;
       const dropDur = isFrontFall ? 0.76 : 0.72;
       const dropDist = dropHoriz * dropDur * 0.85;

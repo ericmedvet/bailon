@@ -1343,12 +1343,22 @@ export class Mannequin {
     this.lastTranslationalSpeed = translationalSpeed || 0;
     if (dt <= 0) return;
 
-    // Apply smooth collision-induced heading deflection
+    // Apply smooth collision-induced heading deflection (capped / forbidden by pose/transition maxTurnRate)
     if (Math.abs(this.pendingHeadingDelta) > 1e-4) {
-      const turnRate = Config.collisions.headingTurnRate ?? 11.0;
-      const step = Math.sign(this.pendingHeadingDelta) * Math.min(Math.abs(this.pendingHeadingDelta), turnRate * dt);
-      this.heading += step;
-      this.pendingHeadingDelta -= step;
+      const tr = this.poseController.transition;
+      const trCfg = tr ? Config.transitions[`${tr.fromPose}->${tr.toPose}`] : null;
+      const poseCfg = Config.poses[this.poseController.currentPose];
+      const maxTurnCap = (trCfg && Number.isFinite(trCfg.maxTurnRate))
+        ? trCfg.maxTurnRate
+        : (poseCfg && Number.isFinite(poseCfg.maxTurnRate) ? poseCfg.maxTurnRate : Infinity);
+      if (maxTurnCap <= 0) {
+        this.pendingHeadingDelta = 0;
+      } else {
+        const turnRate = Math.min(Config.collisions.headingTurnRate ?? 11.0, maxTurnCap);
+        const step = Math.sign(this.pendingHeadingDelta) * Math.min(Math.abs(this.pendingHeadingDelta), turnRate * dt);
+        this.heading += step;
+        this.pendingHeadingDelta -= step;
+      }
     }
 
     // Apply decaying root-level collision knockback velocity (even when standing)

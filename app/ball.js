@@ -560,10 +560,12 @@ export class Ball {
     const preSpeed = owner.lastTranslationalSpeed || Config.poses[tr.fromPose]?.translationalSpeed || 0;
 
     // Forward & gentle outward scatter so the loose ball rolls clear of the falling body and outstretched arms
+    // (when knocked backward off SCb, the foot resting on top squirts the ball briskly forward out from under the sole)
+    const isFootOnBallBack = !isFrontFall && tr.fromPose === 'standingControlBall';
     const fwdSpeed = isFrontFall
       ? Math.max(5.2, preSpeed * 1.45)
-      : Math.max(1.6, preSpeed * 0.72);
-    const latSpeed = prefSign * (isFrontFall ? 1.75 : 0.45);
+      : Math.max(isFootOnBallBack ? 3.2 : 1.6, preSpeed * 0.72);
+    const latSpeed = prefSign * (isFrontFall ? 1.75 : (isFootOnBallBack ? 0.65 : 0.45));
     const upSpeed = isFrontFall ? 0.95 : 0.45;
 
     const fwdX = Math.sin(owner.heading);

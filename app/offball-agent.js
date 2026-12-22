@@ -16,7 +16,8 @@ export const OFFBALL_PLANNER_STATES = {
   INTERCEPT: { id: 'INTERCEPT', code: 'I', label: 'Intercept Ball' },
   MARK:      { id: 'MARK',      code: 'M', label: 'Mark Opponent' },
   RECEIVE:   { id: 'RECEIVE',   code: 'R', label: 'Receive Ball' },
-  LANE:      { id: 'LANE',      code: 'L', label: 'Passing Lane' }
+  LANE:      { id: 'LANE',      code: 'L', label: 'Passing Lane' },
+  FREE:      { id: 'FREE',      code: 'F', label: 'Get Free' }
 };
 
 function wrapOffballAngle(angle) {
@@ -75,7 +76,7 @@ function computeNearestOpponentRayHit(u0, v0, dirU, dirV, opponents, receiverR, 
 export function computeOffballPlannerFreqHz(intelligenceRating = Config.sport?.defaultIntelligence ?? 3) {
   const oCfg = Config.offballAgent || {};
   const sCfg = Config.sport || {};
-  const maxHz = Math.max(0.2, oCfg.plannerFreqMaxHz ?? 2.0);
+  const maxHz = Math.max(0.2, oCfg.plannerFreqMaxHz ?? 5.0);
   const minFactor = Math.max(0.05, Math.min(1.0, oCfg.plannerFreqMinFactor ?? 0.25));
   const minI = sCfg.minIntelligence ?? 1;
   const maxI = sCfg.maxIntelligence ?? 5;
@@ -99,15 +100,15 @@ export function computeOffballPlannerFreqHz(intelligenceRating = Config.sport?.d
  *       selfId: string,
  *       selfNorm: { u, v },
  *       teammates: [{ id, posNorm, isGk, sprintSpeed }],
- *       opponents: [{ id, posNorm, isGk }]
+ *       opponents: [{ id, posNorm, speed, isGk }]
  *     }
  *   - Action A_plan = { targetNorm: { u, v }, urgent: boolean }
- *     (normalized target position p* in [-1, 1]^2 + binary urgency flag: false in T, true in B/I)
+ *     (normalized target position p* in [-1, 1]^2 + binary urgency flag: false in T/M/L/F, true in B/I/R)
  *
  * Finite-state machine with deterministic total transition priority order:
  *   - Goalkeepers (isGk): T
  *   - Out of possession (!hasTeamPossession): B ~ I  >  M  >  T (direct defensive transitions)
- *   - In possession (hasTeamPossession):      R ~ L  >  T (with F *Free* planned next)
+ *   - In possession (hasTeamPossession):      R ~ L  >  F  >  T (direct offensive transitions)
  * States:
  *   - T (Target, urgent=false): tactical formation law
  *   - B (Block, urgent=true): closest n non-GK teammates to opponent ball carrier (exit n+1)
@@ -118,8 +119,13 @@ export function computeOffballPlannerFreqHz(intelligenceRating = Config.sport?.d
  *     within receiveCorridorRadius (or closest teammate to a stopped free ball), targeting the
  *     estimated meeting point along the decelerating trajectory
  *   - L (Passing Lane, urgent=false): closest n non-GK teammates (excluding carrier, exit n+1)
- *     sliding along the circle centered at the ball carrier (radius >= d) to the closest in-bounds
- *     point whose passing segment C->Q stays >= d away from all opponents and other teammates.
+ *     positioned on rank-tiered concentric circles around the ball carrier (5 m, 9 m, 12 m, +3 m)
+ *     at the closest in-bounds angular bisector whose half-gap to nearest players P', P'' is >= laneMinAngleDeg
+ *     (or the widest in-bounds bisector when crowded)
+ *   - F (Free, urgent=false): active when marked by a settled nearest opponent A1 (< freeMarkedDistance,
+ *     speed < freeMarkerMaxSpeed) while within freeTacticMaxDistance of natural T target; peels off
+ *     to the deeper legal (in-bounds & onside) point N at distance d from A1 perpendicular to A2-A1,
+ *     falling back to A2 if neither perpendicular point is legal.
  */
 export class OffballAgentPlanner {
   constructor() {
@@ -164,111 +170,138 @@ export class OffballAgentPlanner {
       : (myRank > 0 && myRank <= supportCount);
     if (!laneActive) return null;
 
+    // Concentric circle radius by 1-indexed proximity rank: 1st -> 5m, 2nd -> 9m, 3rd -> 12m, +3m beyond
+    const radii = oCfg.laneRingRadii || [5.0, 9.0, 12.0];
+    const radius = myRank <= radii.length
+      ? radii[myRank - 1]
+      : radii[radii.length - 1] + (myRank - radii.length) * 3.0;
+
     const selfEntry = candidates[myRank - 1];
     const pu = selfEntry.tm.posNorm.u * halfL;
     const pv = selfEntry.tm.posNorm.v * halfW;
-    const clearD = Math.max(1.0, oCfg.laneClearanceDistance ?? 3.5);
-    const radius = Math.max(clearD, selfEntry.dist);
     const baseAngle = selfEntry.dist > 1e-4 ? Math.atan2(pv - cv, pu - cu) : 0;
 
-    // Gather all obstacles (opponents + other outfield teammates, excluding self and carrier)
-    const obstacles = [];
-    for (const opp of opponents) {
-      obstacles.push({ x: opp.posNorm.u * halfL, z: opp.posNorm.v * halfW });
-    }
-    for (const tm of outfieldTeammates) {
-      if (tm.id === selfId || tm.id === carrierId) continue;
-      obstacles.push({ x: tm.posNorm.u * halfL, z: tm.posNorm.v * halfW });
-    }
-
+    const radialLimit = radius + Math.max(0.5, oCfg.laneRadialMargin ?? 3.0);
+    const minAngleRad = ((oCfg.laneMinAngleDeg ?? 25) * Math.PI) / 180;
     const margin = 1.5;
     const maxU = Math.max(1.0, halfL - margin);
     const maxV = Math.max(1.0, halfW - margin);
 
-    const evaluateAngle = (ang) => {
-      const cosA = Math.cos(ang);
-      const sinA = Math.sin(ang);
-      const qu = cu + radius * cosA;
-      const qv = cv + radius * sinA;
-      if (Math.abs(qu) > maxU || Math.abs(qv) > maxV) return null;
-
-      let minDist = Infinity;
-      for (const obs of obstacles) {
-        const ox = obs.x - cu;
-        const oz = obs.z - cv;
-        const proj = ox * cosA + oz * sinA;
-        // Obstacles strictly behind the carrier (proj <= 0) do not block the passing lane
-        // and are mathematically guaranteed to be >= radius >= clearD away from Q.
-        if (proj <= 0) continue;
-        const sClamped = Math.min(radius, proj);
-        const d = Math.hypot(ox - sClamped * cosA, oz - sClamped * sinA);
-        if (d < minDist) minDist = d;
-      }
-
-      return { ang, qu, qv, minDist, forwardBias: cosA };
+    const isInBounds = (ang) => {
+      const qu = cu + radius * Math.cos(ang);
+      const qv = cv + radius * Math.sin(ang);
+      return Math.abs(qu) <= maxU + 1e-4 && Math.abs(qv) <= maxV + 1e-4;
     };
 
-    const scoreTie = (cand) => {
-      let score = cand.forwardBias * 0.25;
-      if (wasInLane && this.lastLaneAngle !== null) {
-        const diff = Math.abs(wrapOffballAngle(cand.ang - this.lastLaneAngle));
-        score -= diff * 0.4;
+    // 1. Collect polar angles of all relevant nearby players (both teams, excluding self & carrier)
+    const blockAngles = [];
+    for (const opp of opponents) {
+      const ox = opp.posNorm.u * halfL - cu;
+      const oz = opp.posNorm.v * halfW - cv;
+      const r = Math.hypot(ox, oz);
+      if (r > 1e-4 && r <= radialLimit) {
+        blockAngles.push(Math.atan2(oz, ox));
       }
-      return score;
-    };
-
-    // Search symmetrically outward from current angle (0, +/-5 deg, +/-10 deg, ... +/-180 deg)
-    const stepRad = (5 * Math.PI) / 180;
-    const halfSteps = 36;
-    let bestFallback = null;
-    let chosen = null;
-
-    const considerFallback = (cand) => {
-      if (!cand) return;
-      if (
-        !bestFallback ||
-        cand.minDist > bestFallback.minDist + 1e-4 ||
-        (Math.abs(cand.minDist - bestFallback.minDist) <= 1e-4 && scoreTie(cand) > scoreTie(bestFallback))
-      ) {
-        bestFallback = cand;
-      }
-    };
-
-    const c0 = evaluateAngle(baseAngle);
-    considerFallback(c0);
-    if (c0 && c0.minDist >= clearD) {
-      chosen = c0;
-    } else {
-      for (let k = 1; k <= halfSteps; k++) {
-        const delta = k * stepRad;
-        const cp = evaluateAngle(wrapOffballAngle(baseAngle + delta));
-        const cm = k < halfSteps ? evaluateAngle(wrapOffballAngle(baseAngle - delta)) : null;
-        considerFallback(cp);
-        considerFallback(cm);
-
-        const pOk = Boolean(cp && cp.minDist >= clearD);
-        const mOk = Boolean(cm && cm.minDist >= clearD);
-        if (pOk && mOk) {
-          chosen = scoreTie(cp) >= scoreTie(cm) ? cp : cm;
-          break;
-        } else if (pOk) {
-          chosen = cp;
-          break;
-        } else if (mOk) {
-          chosen = cm;
-          break;
-        }
+    }
+    for (const tm of outfieldTeammates) {
+      if (tm.id === selfId || tm.id === carrierId) continue;
+      const ox = tm.posNorm.u * halfL - cu;
+      const oz = tm.posNorm.v * halfW - cv;
+      const r = Math.hypot(ox, oz);
+      if (r > 1e-4 && r <= radialLimit) {
+        blockAngles.push(Math.atan2(oz, ox));
       }
     }
 
-    const finalPick = chosen || bestFallback;
-    if (!finalPick) return null;
+    // 2. Insert exact circle-vs-pitch-boundary intersection angles so every gap between adjacent
+    //    sorted angles is either 100% in-bounds or 100% out-of-bounds.
+    for (const boundU of [-maxU, maxU]) {
+      const dx = boundU - cu;
+      if (Math.abs(dx) < radius - 1e-6) {
+        const dz = Math.sqrt(radius * radius - dx * dx);
+        blockAngles.push(Math.atan2(dz, dx), Math.atan2(-dz, dx));
+      }
+    }
+    for (const boundV of [-maxV, maxV]) {
+      const dz = boundV - cv;
+      if (Math.abs(dz) < radius - 1e-6) {
+        const dx = Math.sqrt(radius * radius - dz * dz);
+        blockAngles.push(Math.atan2(dz, dx), Math.atan2(dz, -dx));
+      }
+    }
+
+    // Completely unobstructed in-bounds ring -> stay on current angle at concentric radius R
+    if (blockAngles.length === 0) {
+      const qu = cu + radius * Math.cos(baseAngle);
+      const qv = cv + radius * Math.sin(baseAngle);
+      return {
+        angle: baseAngle,
+        targetNorm: {
+          u: clampNormCoord(qu / halfL),
+          v: clampNormCoord(qv / halfW)
+        }
+      };
+    }
+
+    // 3. Sort & deduplicate angles (O(K log K), K <= 28) and evaluate all in-bounds angular bisectors
+    blockAngles.sort((a, b) => a - b);
+    const sorted = [blockAngles[0]];
+    for (let i = 1; i < blockAngles.length; i++) {
+      if (blockAngles[i] - sorted[sorted.length - 1] > 1e-5) {
+        sorted.push(blockAngles[i]);
+      }
+    }
+
+    let bestQualifying = null; // Closest in-bounds bisector with halfGap >= minAngleRad (Option 1)
+    let bestWidest = null;     // Fallback: widest in-bounds bisector when no gap meets minAngleRad
+
+    const count = sorted.length;
+    for (let i = 0; i < count; i++) {
+      const a0 = sorted[i];
+      const a1 = i + 1 < count ? sorted[i + 1] : (sorted[0] + TWO_PI);
+      const gapWidth = a1 - a0;
+      if (gapWidth <= 1e-5) continue;
+
+      const halfGap = gapWidth * 0.5;
+      const midAng = wrapOffballAngle(a0 + halfGap);
+      if (!isInBounds(midAng)) continue;
+
+      const rawTravel = Math.abs(wrapOffballAngle(midAng - baseAngle));
+      const continuityBonus = (wasInLane && this.lastLaneAngle !== null)
+        ? Math.max(0, 0.10 - Math.abs(wrapOffballAngle(midAng - this.lastLaneAngle)) * 0.15)
+        : 0;
+      const travelCost = rawTravel - continuityBonus;
+      const cand = { ang: midAng, halfGap, travelCost, forwardBias: Math.cos(midAng) };
+
+      if (halfGap >= minAngleRad) {
+        if (
+          !bestQualifying ||
+          cand.travelCost < bestQualifying.travelCost - 1e-4 ||
+          (Math.abs(cand.travelCost - bestQualifying.travelCost) <= 1e-4 && cand.halfGap > bestQualifying.halfGap)
+        ) {
+          bestQualifying = cand;
+        }
+      }
+
+      if (
+        !bestWidest ||
+        cand.halfGap > bestWidest.halfGap + 1e-4 ||
+        (Math.abs(cand.halfGap - bestWidest.halfGap) <= 1e-4 && cand.travelCost < bestWidest.travelCost)
+      ) {
+        bestWidest = cand;
+      }
+    }
+
+    const chosen = bestQualifying || bestWidest;
+    const finalAng = chosen ? chosen.ang : baseAngle;
+    const qu = Math.max(-maxU, Math.min(maxU, cu + radius * Math.cos(finalAng)));
+    const qv = Math.max(-maxV, Math.min(maxV, cv + radius * Math.sin(finalAng)));
 
     return {
-      angle: finalPick.ang,
+      angle: finalAng,
       targetNorm: {
-        u: clampNormCoord(finalPick.qu / halfL),
-        v: clampNormCoord(finalPick.qv / halfW)
+        u: clampNormCoord(qu / halfL),
+        v: clampNormCoord(qv / halfW)
       }
     };
   }
@@ -305,7 +338,7 @@ export class OffballAgentPlanner {
     // Moving free ball -> first non-GK teammate along forward ray within receiveCorridorRadius
     const dirU = vU / vMag;
     const dirV = vV / vMag;
-    const corridorR = Math.max(0.5, oCfg.receiveCorridorRadius ?? 3.0);
+    const corridorR = Math.max(0.5, oCfg.receiveCorridorRadius ?? 5.0);
 
     let winner = null;
     for (const tm of outfieldTeammates) {
@@ -477,6 +510,135 @@ export class OffballAgentPlanner {
     };
   }
 
+  #evaluateFree(selfNorm, ballNorm, tacticTargetNorm, opponents, halfL, halfW, oCfg) {
+    if (!selfNorm || !opponents || opponents.length === 0) return null;
+
+    const markedDist = Math.max(0.5, oCfg.freeMarkedDistance ?? 2.5);
+    const markerMaxSpeed = Math.max(0.2, oCfg.freeMarkerMaxSpeed ?? 2.5);
+    const tacticMaxDist = Math.max(0.5, oCfg.freeTacticMaxDistance ?? 3.0);
+    const peelDist = Math.max(1.0, oCfg.freePeelDistance ?? 5.0);
+
+    const pu = selfNorm.u * halfL;
+    const pv = selfNorm.v * halfW;
+
+    // Exit F back to T once the player has drifted beyond freeTacticMaxDistance from natural T target
+    const distToTactic = Math.hypot(
+      pu - tacticTargetNorm.u * halfL,
+      pv - tacticTargetNorm.v * halfW
+    );
+    if (distToTactic > tacticMaxDist) return null;
+
+    // Locate nearest opponent A1
+    let a1 = null;
+    let distA1 = Infinity;
+    for (const opp of opponents) {
+      const d = Math.hypot(opp.posNorm.u * halfL - pu, opp.posNorm.v * halfW - pv);
+      if (
+        d < distA1 - 1e-6 ||
+        (Math.abs(d - distA1) <= 1e-6 && (!a1 || opp.id < a1.id))
+      ) {
+        distA1 = d;
+        a1 = opp;
+      }
+    }
+    if (!a1) return null;
+
+    const wasFree = this.state === OFFBALL_PLANNER_STATES.FREE.id;
+    if (wasFree) {
+      // Gentle stay hysteresis on marker distance so the peel-off run completes smoothly
+      if (distA1 >= markedDist * 1.6) return null;
+    } else {
+      const a1Speed = Number(a1.speed) || 0;
+      if (distA1 >= markedDist || a1Speed >= markerMaxSpeed) return null;
+    }
+
+    const a1u = a1.posNorm.u * halfL;
+    const a1v = a1.posNorm.v * halfW;
+
+    // Locate A2: opponent closest to marker A1 (excluding A1 itself)
+    let a2 = null;
+    let distA2 = Infinity;
+    for (const opp of opponents) {
+      if (opp.id === a1.id) continue;
+      const d = Math.hypot(opp.posNorm.u * halfL - a1u, opp.posNorm.v * halfW - a1v);
+      if (
+        d < distA2 - 1e-6 ||
+        (Math.abs(d - distA2) <= 1e-6 && (!a2 || opp.id < a2.id))
+      ) {
+        distA2 = d;
+        a2 = opp;
+      }
+    }
+
+    // Unit direction along A2 - A1 (fallback lateral axis if < 2 opponents or coincident)
+    let dirU = 0;
+    let dirV = 1;
+    if (a2) {
+      const dx = a2.posNorm.u * halfL - a1u;
+      const dz = a2.posNorm.v * halfW - a1v;
+      const len = Math.hypot(dx, dz);
+      if (len > 1e-4) {
+        dirU = dx / len;
+        dirV = dz / len;
+      }
+    }
+
+    // Two candidate points N1, N2 at distance peelDist from A1 perpendicular to A2 - A1
+    const candidates = [
+      { mu: a1u - dirV * peelDist, mv: a1v + dirU * peelDist },
+      { mu: a1u + dirV * peelDist, mv: a1v - dirU * peelDist }
+    ];
+
+    // Single-coordinate offside line: u_offside = max(0, ball_u, 2nd-closest opponent to opponent goal line)
+    const oppUs = opponents.map((o) => o.posNorm.u).sort((x, y) => y - x);
+    const secondLastOppU = oppUs.length >= 2 ? oppUs[1] : (oppUs[0] ?? 1.0);
+    const offsideU = Math.max(0, ballNorm.u, secondLastOppU);
+
+    const boundMargin = 1.0;
+    const maxU = Math.max(1.0, halfL - boundMargin);
+    const maxV = Math.max(1.0, halfW - boundMargin);
+
+    const valid = [];
+    for (const cand of candidates) {
+      const inBounds = Math.abs(cand.mu) <= maxU && Math.abs(cand.mv) <= maxV;
+      const nu = cand.mu / halfL;
+      const nv = cand.mv / halfW;
+      const onside = nu <= offsideU + 1e-6;
+      if (inBounds && onside) {
+        valid.push({ nu, nv, distSelf: Math.hypot(cand.mu - pu, cand.mv - pv) });
+      }
+    }
+
+    if (valid.length === 2) {
+      // Both legal -> pick the one closer to opponent goal line (+u); tie-break closer to self
+      valid.sort((x, y) => (y.nu - x.nu) || (x.distSelf - y.distSelf));
+      return {
+        targetNorm: {
+          u: clampNormCoord(valid[0].nu),
+          v: clampNormCoord(valid[0].nv)
+        }
+      };
+    }
+
+    if (valid.length === 1) {
+      return {
+        targetNorm: {
+          u: clampNormCoord(valid[0].nu),
+          v: clampNormCoord(valid[0].nv)
+        }
+      };
+    }
+
+    // Neither perpendicular point is legal (out-of-bounds / offside) -> fall back to A2 position
+    const fallback = a2 ? a2.posNorm : a1.posNorm;
+    return {
+      targetNorm: {
+        u: clampNormCoord(fallback.u),
+        v: clampNormCoord(fallback.v)
+      }
+    };
+  }
+
   observeAndPlan(
     {
       ballNorm,
@@ -487,6 +649,7 @@ export class OffballAgentPlanner {
       roleCode,
       isGk = false,
       selfId = '',
+      selfNorm = null,
       teammates = [],
       opponents = []
     },
@@ -512,7 +675,7 @@ export class OffballAgentPlanner {
     const outfieldTeammates = teammates.filter((tm) => !tm.isGk);
 
     // =========================================================================
-    // IN POSSESSION (hasTeamPossession === true): R ~ L > T (F planned next)
+    // IN POSSESSION (hasTeamPossession === true): R ~ L > F > T
     // =========================================================================
     if (hasTeamPossession) {
       this.markedOpponentId = null;
@@ -553,10 +716,30 @@ export class OffballAgentPlanner {
           };
         }
       }
-      this.state = OFFBALL_PLANNER_STATES.TARGET.id;
+
       this.lastLaneAngle = null;
+      const tacticTargetNorm = evaluateRoleNormalizedTarget(role, true, ballNorm);
+      const resolvedSelfNorm = selfNorm || outfieldTeammates.find((tm) => tm.id === selfId)?.posNorm || null;
+      const freePlan = this.#evaluateFree(
+        resolvedSelfNorm,
+        ballNorm,
+        tacticTargetNorm,
+        opponents,
+        halfL,
+        halfW,
+        oCfg
+      );
+      if (freePlan) {
+        this.state = OFFBALL_PLANNER_STATES.FREE.id;
+        return {
+          targetNorm: freePlan.targetNorm,
+          urgent: false
+        };
+      }
+
+      this.state = OFFBALL_PLANNER_STATES.TARGET.id;
       return {
-        targetNorm: evaluateRoleNormalizedTarget(role, true, ballNorm),
+        targetNorm: tacticTargetNorm,
         urgent: false
       };
     }
@@ -863,6 +1046,7 @@ export class OffballAgent {
       const opponents = opponentsWorld.map((opp) => ({
         id: opp.id,
         posNorm: worldToTeamNormalized(opp.worldPos, teamSide, fieldLength, fieldWidth),
+        speed: Math.abs(Number(opp.speed) || 0),
         isGk: Boolean(opp.isGk)
       }));
 

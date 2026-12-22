@@ -1,6 +1,7 @@
 import { Config } from '../config.js';
 import { Mannequin } from '../mannequin.js';
 import { Ball } from '../ball.js';
+import { createActivePlayerRing, createHeightScaledBallRing } from '../renderer.js';
 import { CollisionEngine } from '../collisions.js';
 import { KEYMAP_PRESETS, KeyboardInputProvider, GamepadInputProvider } from '../input.js';
 import { PlayerController } from '../player.js';
@@ -35,7 +36,7 @@ export class PlayTab {
     this.id = 'play';
     this.label = 'Play';
     this.managesSimulation = true;
-    this.capabilities = { sequences: true, physics: true, offballAgent: false };
+    this.capabilities = { sequences: true, physics: true, offballAgent: false, matchRules: false };
 
     this.primaryMannequin = mannequin;
     this.primaryBall = ball;
@@ -170,6 +171,8 @@ export class PlayTab {
     this.gamepadProvider.setEnabled(false);
     this.playMannequin?.setVisible(false);
     this.playBall?.setEnabled(false);
+    this.playerRing?.setVisible(false);
+    this.ballMarkerRing?.setVisible(false);
     if (this.overlayRoot) {
       this.overlayRoot.classList.add('hidden');
     }
@@ -193,6 +196,7 @@ export class PlayTab {
     this.playerController.reset();
     this.collisionEngine.reset();
     this.#dropFreeBallInFront();
+    this.#updateGroundMarkers();
     this.syncAll();
     this.#updateBarsAndStatus({ activeActions: {} });
   }
@@ -249,7 +253,21 @@ export class PlayTab {
   }
 
   getCameraTarget() {
-    return this.playMannequin?.rootPosition || null;
+    if (this.playBall?.mode === 'free') {
+      const bp = this.playBall.freePosition;
+      const bv = this.playBall.freeVelocity;
+      return { x: bp.x, y: 0, z: bp.z, vx: bv.x || 0, vz: bv.z || 0 };
+    }
+    if (!this.playMannequin) return null;
+    const rp = this.playMannequin.rootPosition;
+    const spd = this.playMannequin.lastTranslationalSpeed || 0;
+    return {
+      x: rp.x,
+      y: 0,
+      z: rp.z,
+      vx: Math.sin(this.playMannequin.heading) * spd,
+      vz: Math.cos(this.playMannequin.heading) * spd
+    };
   }
 
   onUpdate(dt) {
@@ -299,7 +317,26 @@ export class PlayTab {
       }
     }
 
+    this.#updateGroundMarkers();
     this.#updateBarsAndStatus(input);
+  }
+
+  #updateGroundMarkers() {
+    if (this.playerRing && this.playMannequin) {
+      this.playerRing.setVisible(this.isActive);
+      if (this.isActive) {
+        const rp = this.playMannequin.rootPosition;
+        this.playerRing.setPosition(rp.x, rp.z, this.playMannequin.heading);
+      }
+    }
+    if (this.ballMarkerRing && this.playBall) {
+      const bp = this.playBall.freePosition;
+      const isAirborneFree = this.isActive && this.playBall.mode === 'free' && bp.y > 0.35;
+      this.ballMarkerRing.setVisible(isAirborneFree);
+      if (isAirborneFree) {
+        this.ballMarkerRing.update(bp.x, bp.y, bp.z, this.playBall.radius);
+      }
+    }
   }
 
   #createEntities() {
@@ -319,6 +356,23 @@ export class PlayTab {
     this.playBall.setEnabled(false);
 
     this.playerController = new PlayerController(this.playMannequin);
+
+    this.playerRing = createActivePlayerRing({
+      radius: 1.0,
+      thickness: 0.20,
+      color: 0x2563eb
+    });
+    this.sceneRenderer.scene.add(this.playerRing.mesh);
+
+    this.ballMarkerRing = createHeightScaledBallRing({
+      minRadius: 0.5,
+      maxRadius: 1.0,
+      maxHeight: 10.0,
+      thickness: 0.20,
+      color: 0xffffff,
+      dashCount: 12
+    });
+    this.sceneRenderer.scene.add(this.ballMarkerRing.mesh);
   }
 
   #dropFreeBallInFront() {

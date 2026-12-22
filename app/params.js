@@ -615,9 +615,9 @@ export const CONFIGURABLE_PARAMS = [
     label: 'Planner Frequency (5★ Intel)',
     description: 'Decision cadence of offball-agent-planner for a 5-star Intelligence player.',
     type: 'number',
-    default: 2.0,
+    default: 5.0,
     min: 0.5,
-    max: 10.0,
+    max: 12.0,
     step: 0.25,
     unit: 'Hz',
     apply(v) { Config.offballAgent.plannerFreqMaxHz = v; }
@@ -755,9 +755,9 @@ export const CONFIGURABLE_PARAMS = [
     label: 'Receive Corridor Radius',
     description: 'Maximum lateral tolerance from the forward ball trajectory ray for a teammate to enter Receive (R).',
     type: 'number',
-    default: 3.0,
+    default: 5.0,
     min: 1.0,
-    max: 8.0,
+    max: 10.0,
     step: 0.5,
     unit: 'm',
     apply(v) { Config.offballAgent.receiveCorridorRadius = v; }
@@ -776,19 +776,75 @@ export const CONFIGURABLE_PARAMS = [
     unit: null,
     apply(v) { Config.offballAgent.laneSupportCount = Math.round(v); }
   },
-  // Minimum distance from the passing segment to opponents/teammates and minimum support circle radius around the carrier.
+  // Minimum angular clearance on each side (P'-C-P* and P*-C-P'') when choosing an open bisector on the concentric ring in L.
   {
-    id: 'offballAgent.laneClearanceDistance',
+    id: 'offballAgent.laneMinAngleDeg',
     category: 'offballAgent',
-    label: 'Lane Clearance Distance (d)',
-    description: 'Minimum clearance from the passing segment to other players (and minimum circle radius around carrier) in L.',
+    label: 'Lane Min Angle',
+    description: 'Minimum angular clearance on each side of the passing lane bisector in Passing Lane (L).',
     type: 'number',
-    default: 3.5,
-    min: 1.5,
+    default: 25,
+    min: 10,
+    max: 60,
+    step: 5,
+    unit: '°',
+    apply(v) { Config.offballAgent.laneMinAngleDeg = v; }
+  },
+  // Maximum distance to the nearest opponent A1 to consider oneself marked and enter Free (F).
+  {
+    id: 'offballAgent.freeMarkedDistance',
+    category: 'offballAgent',
+    label: 'Free Marked Distance',
+    description: 'Maximum distance to nearest opponent A1 to enter Free (F) (stay hysteresis 1.6x).',
+    type: 'number',
+    default: 2.5,
+    min: 1.0,
+    max: 6.0,
+    step: 0.25,
+    unit: 'm',
+    apply(v) { Config.offballAgent.freeMarkedDistance = v; }
+  },
+  // Maximum speed of nearest opponent A1 to consider them settled/marking rather than sprinting past.
+  {
+    id: 'offballAgent.freeMarkerMaxSpeed',
+    category: 'offballAgent',
+    label: 'Free Marker Max Speed',
+    description: 'Maximum translational speed of marker A1 to trigger Free (F).',
+    type: 'number',
+    default: 2.5,
+    min: 0.5,
+    max: 5.0,
+    step: 0.25,
+    unit: 'm/s',
+    apply(v) { Config.offballAgent.freeMarkerMaxSpeed = v; }
+  },
+  // Maximum distance from the player's natural tactical target (T) to enter or stay in Free (F).
+  {
+    id: 'offballAgent.freeTacticMaxDistance',
+    category: 'offballAgent',
+    label: 'Free Tactic Radius',
+    description: 'Maximum distance from natural tactical target (T) allowed while in Free (F); beyond this returns to T.',
+    type: 'number',
+    default: 3.0,
+    min: 1.0,
     max: 10.0,
     step: 0.5,
     unit: 'm',
-    apply(v) { Config.offballAgent.laneClearanceDistance = v; }
+    apply(v) { Config.offballAgent.freeTacticMaxDistance = v; }
+  },
+  // Perpendicular peel-off distance d from marker A1 (orthogonal to A2-A1) used as target N in Free (F).
+  {
+    id: 'offballAgent.freePeelDistance',
+    category: 'offballAgent',
+    label: 'Free Peel Distance (d)',
+    description: 'Perpendicular peel-off distance from marker A1 (orthogonal to A2-A1) to compute target N in Free (F).',
+    type: 'number',
+    default: 5.0,
+    min: 2.0,
+    max: 12.0,
+    step: 0.5,
+    unit: 'm',
+    apply(v) { Config.offballAgent.freePeelDistance = v; }
   },
 
   // ===========================================================================
@@ -1005,12 +1061,12 @@ export const CONFIGURABLE_PARAMS = [
       rt?.sceneRenderer?.setShadowQuality(v);
     }
   },
-  // Vertical perspective field-of-view angle of the Three.js camera.
+  // Vertical perspective field-of-view angle of the Three.js camera (Free, Stadium, Follow).
   {
     id: 'visual.cameraFov',
     category: 'visual',
     label: 'Camera Field of View',
-    description: 'Vertical perspective FOV angle of the 3D viewport camera.',
+    description: 'Vertical perspective FOV angle for Free, Stadium, and Player Follow cameras.',
     type: 'number',
     default: 42,
     min: 28,
@@ -1021,6 +1077,54 @@ export const CONFIGURABLE_PARAMS = [
       Config.visual.cameraFov = v;
       rt?.sceneRenderer?.setCameraFov(v);
     }
+  },
+  // Vertical perspective FOV for the TV-Wide broadcast rail camera.
+  {
+    id: 'visual.tvWideFov',
+    category: 'visual',
+    label: 'TV-Wide FOV',
+    description: 'Vertical perspective FOV angle for the TV-Wide sideline dolly broadcast camera.',
+    type: 'number',
+    default: 34,
+    min: 24,
+    max: 55,
+    step: 1,
+    unit: '°',
+    apply(v, rt) {
+      Config.visual.tvWideFov = v;
+      rt?.sceneRenderer?.syncActiveCameraFov?.();
+    }
+  },
+  // Vertical perspective FOV for the TV-Narrow telephoto broadcast rail camera.
+  {
+    id: 'visual.tvNarrowFov',
+    category: 'visual',
+    label: 'TV-Narrow FOV',
+    description: 'Vertical perspective FOV angle for the tighter TV-Narrow telephoto broadcast camera.',
+    type: 'number',
+    default: 22,
+    min: 14,
+    max: 36,
+    step: 1,
+    unit: '°',
+    apply(v, rt) {
+      Config.visual.tvNarrowFov = v;
+      rt?.sceneRenderer?.syncActiveCameraFov?.();
+    }
+  },
+  // Look-ahead anticipation time (s) shifting TV-Wide / TV-Narrow cameras along ball movement direction.
+  {
+    id: 'visual.tvLeadTime',
+    category: 'visual',
+    label: 'TV Ball Lead Time',
+    description: 'Look-ahead anticipation duration along ball velocity for TV-Wide and TV-Narrow cameras.',
+    type: 'number',
+    default: 0.55,
+    min: 0.0,
+    max: 1.50,
+    step: 0.05,
+    unit: 's',
+    apply(v) { Config.visual.tvLeadTime = v; }
   }
 ];
 

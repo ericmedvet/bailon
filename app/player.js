@@ -33,6 +33,23 @@ export function computePlayerTurnRate(modeIndex, hasBall, agilityRating = Config
 }
 
 /**
+ * Returns the pose- or transition-specific hard cap on angular heading rate (rad/s),
+ * independent of Agility (0 on GF/GB and all fall/stand-up transitions, low >0 on kicks,
+ * Infinity when unrestricted).
+ */
+export function getActiveMaxTurnRate(poseController) {
+  if (!poseController) return Infinity;
+  if (poseController.transition) {
+    const key = `${poseController.transition.fromPose}->${poseController.transition.toPose}`;
+    const trCfg = Config.transitions[key];
+    if (trCfg && Number.isFinite(trCfg.maxTurnRate)) return trCfg.maxTurnRate;
+  }
+  const poseCfg = Config.poses[poseController.currentPose];
+  if (poseCfg && Number.isFinite(poseCfg.maxTurnRate)) return poseCfg.maxTurnRate;
+  return Infinity;
+}
+
+/**
  * Player gameplay controller wrapping a Mannequin:
  * translates an InputProvider state (direction + A Pass / B Shoot / C Sprint)
  * into locomotion, heading steering, stamina management, in-possession charge-and-aim kicks,
@@ -101,7 +118,11 @@ export class PlayerController {
 
     const currentPose = ctrl.currentPose;
     const activePoseName = ctrl.transition ? ctrl.transition.toPose : currentPose;
-    const isGrounded = activePoseName === 'groundBack' || activePoseName === 'groundFront';
+    const isGrounded =
+      currentPose === 'groundBack' ||
+      currentPose === 'groundFront' ||
+      activePoseName === 'groundBack' ||
+      activePoseName === 'groundFront';
     const isRunning = activePoseName === 'running' || activePoseName === 'runningBall';
     const isWalking = activePoseName === 'walking' || activePoseName === 'walkingBall';
     const isReleasing = ctrl.transition && (
@@ -109,6 +130,7 @@ export class PlayerController {
       ctrl.transition.customCurve === 'firstTouchKick' ||
       ctrl.transition.customCurve === 'firstTouchRunKick'
     );
+    const maxTurnRate = getActiveMaxTurnRate(ctrl);
 
     const passPressed = Boolean(input.pass) && !this.prevPass;
     const shootPressed = Boolean(input.shoot) && !this.prevShoot;
@@ -175,10 +197,10 @@ export class PlayerController {
           return;
         }
         // Direction input in SJb rotates the mannequin in place without moving
-        if (input.hasMove && dt > 0) {
+        if (input.hasMove && dt > 0 && maxTurnRate > 0) {
           const targetHeading = Math.atan2(input.moveX, input.moveZ);
           const diff = wrapPlayerAngle(targetHeading - m.heading);
-          const turnRate = computePlayerTurnRate(0, true, m.agility);
+          const turnRate = Math.min(computePlayerTurnRate(0, true, m.agility), maxTurnRate);
           m.heading += Math.sign(diff) * Math.min(Math.abs(diff), turnRate * dt);
         }
         return;
@@ -393,8 +415,6 @@ export class PlayerController {
       return;
     }
 
-    if (isReleasing) return;
-
     // While charging a kick, keep current heading & gait (do not turn mannequin with aim stick)
     if (this.chargeAction) {
       if (this.isExhausted && isRunning && !ctrl.isTransitioning()) {
@@ -405,12 +425,14 @@ export class PlayerController {
     }
 
     if (input.hasMove) {
-      const targetHeading = Math.atan2(input.moveX, input.moveZ);
-      const diff = wrapPlayerAngle(targetHeading - m.heading);
-      const modeIndex = isRunning ? 2 : isWalking ? 1 : 0;
-      const turnRate = computePlayerTurnRate(modeIndex, hasBall, m.agility);
-      const turnStep = Math.sign(diff) * Math.min(Math.abs(diff), turnRate * dt);
-      m.heading += turnStep;
+      if (maxTurnRate > 0) {
+        const targetHeading = Math.atan2(input.moveX, input.moveZ);
+        const diff = wrapPlayerAngle(targetHeading - m.heading);
+        const modeIndex = isRunning ? 2 : isWalking ? 1 : 0;
+        const turnRate = Math.min(computePlayerTurnRate(modeIndex, hasBall, m.agility), maxTurnRate);
+        const turnStep = Math.sign(diff) * Math.min(Math.abs(diff), turnRate * dt);
+        m.heading += turnStep;
+      }
 
       const canSprint = input.sprint && !this.isExhausted;
       const desiredPose = canSprint

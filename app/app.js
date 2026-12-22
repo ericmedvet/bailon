@@ -161,7 +161,8 @@ export class SimulationApp {
     const items = [
       { key: 'sequences',    label: 'Sequences',     title: 'Poses & Transitions' },
       { key: 'physics',      label: 'Physics',       title: 'Collisions & Free Ball Physics' },
-      { key: 'offballAgent', label: 'Offball Agent', title: 'Offball-Agent Planner & Mover' }
+      { key: 'offballAgent', label: 'Offball Agent', title: 'Offball-Agent Planner & Mover' },
+      { key: 'matchRules',   label: 'Match Rules',   title: 'Out-of-Bounds, Goals, Fouls & Restarts' }
     ];
 
     host.innerHTML = '';

@@ -63,7 +63,7 @@ export class CollisionsTab {
     this.id = 'collisions';
     this.label = 'Collisions';
     this.managesSimulation = true;
-    this.capabilities = { sequences: true, physics: true, offballAgent: false };
+    this.capabilities = { sequences: true, physics: true, offballAgent: false, matchRules: false };
 
     this.primaryMannequin = mannequin;
     this.primaryBall = ball;

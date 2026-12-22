@@ -240,6 +240,14 @@ export class PoseGraphView {
       ctrl = { x: 135, y: 20 };
     } else if (fromKey === 'standingBall' && toKey === 'groundBack') {
       ctrl = { x: 152, y: 112 };
+    } else if (fromKey === 'standingControlBall' && toKey === 'groundFront') {
+      ctrl = { x: 114, y: 26 };
+    } else if (fromKey === 'standingJugglingBall' && toKey === 'groundFront') {
+      ctrl = { x: 148, y: 4 };
+    } else if (fromKey === 'standingControlBall' && toKey === 'groundBack') {
+      ctrl = { x: 128, y: 92 };
+    } else if (fromKey === 'standingJugglingBall' && toKey === 'groundBack') {
+      ctrl = { x: 174, y: 116 };
     } else if (fromKey === 'walkingBall' && toKey === 'groundFront') {
       ctrl = { x: 148, y: 95 };
     } else if (fromKey === 'walkingBall' && toKey === 'groundBack') {

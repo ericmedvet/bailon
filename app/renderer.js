@@ -35,6 +35,145 @@ function createRedGoalNetTexture(repeatU, repeatV) {
 }
 
 /**
+ * Creates a reusable solid continuous ground ring (default diameter 2.0 m -> radius 1.0 m,
+ * thickness 0.20 m) with an inward-pointing 0.20 m heading triangle on its inner front rim,
+ * highlighting the active player controlled by a human-gamer or cpu-gamer (Blue / Red by team).
+ */
+export function createActivePlayerRing({
+  radius = 1.0,
+  thickness = 0.20,
+  color = 0x2563eb,
+  opacity = 0.85,
+  segments = 64
+} = {}) {
+  const rIn = Math.max(0.15, radius - thickness * 0.5);
+  const rOut = radius + thickness * 0.5;
+  const mat = new THREE.MeshBasicMaterial({
+    color,
+    transparent: true,
+    opacity,
+    side: THREE.DoubleSide,
+    depthWrite: false
+  });
+
+  const group = new THREE.Group();
+  group.position.set(0, 0.032, 0);
+  group.visible = false;
+
+  const ringMesh = new THREE.Mesh(new THREE.RingGeometry(rIn, rOut, segments), mat);
+  ringMesh.rotation.x = -Math.PI * 0.5;
+  group.add(ringMesh);
+
+  // Small inward-pointing heading triangle (height = thickness = 0.20 m):
+  // base flush on the inner rim (+Z in local mannequin heading frame), tip pointing toward center
+  const triHeight = thickness;
+  const halfBase = thickness * 0.72;
+  const zBase = rIn + 0.01; // 1 cm overlap into the ring for a watertight joint
+  const zTip = Math.max(0.05, rIn - triHeight);
+  const triGeom = new THREE.BufferGeometry();
+  triGeom.setAttribute(
+    'position',
+    new THREE.Float32BufferAttribute([
+      -halfBase, 0, zBase,
+       halfBase, 0, zBase,
+       0,        0, zTip
+    ], 3)
+  );
+  const triMesh = new THREE.Mesh(triGeom, mat);
+  group.add(triMesh);
+
+  return {
+    mesh: group,
+    setColor(hex) { mat.color.setHex(hex); },
+    setPosition(x, z, heading = 0, y = 0.032) {
+      group.position.set(x, y, z);
+      group.rotation.y = heading || 0;
+    },
+    setVisible(v) { group.visible = Boolean(v); }
+  };
+}
+
+/**
+ * Creates a reusable white dashed ground ring whose diameter scales linearly with ball height
+ * (1.0 m diameter / 0.5 m radius on turf up to 2.0 m diameter / 1.0 m radius at >= 10.0 m)
+ * while preserving constant stroke thickness (~0.20 m) at every height.
+ */
+export function createHeightScaledBallRing({
+  minRadius = 0.5,
+  maxRadius = 1.0,
+  maxHeight = 10.0,
+  thickness = 0.20,
+  color = 0xffffff,
+  opacity = 0.92,
+  dashCount = 12,
+  dashRatio = 0.55
+} = {}) {
+  const positions = new Float32Array(dashCount * 6 * 3);
+  const geom = new THREE.BufferGeometry();
+  const posAttr = new THREE.BufferAttribute(positions, 3);
+  geom.setAttribute('position', posAttr);
+
+  const mat = new THREE.MeshBasicMaterial({
+    color,
+    transparent: true,
+    opacity,
+    side: THREE.DoubleSide,
+    depthWrite: false
+  });
+  const mesh = new THREE.Mesh(geom, mat);
+  mesh.position.set(0, 0.038, 0);
+  mesh.visible = false;
+
+  let lastRadius = -1;
+  const stepAngle = (Math.PI * 2) / dashCount;
+  const dashAngle = stepAngle * dashRatio;
+
+  const rebuildRadius = (radius) => {
+    const rIn = Math.max(0.05, radius - thickness * 0.5);
+    const rOut = radius + thickness * 0.5;
+    let o = 0;
+    for (let i = 0; i < dashCount; i++) {
+      const a0 = i * stepAngle;
+      const a1 = a0 + dashAngle;
+      const c0 = Math.cos(a0), s0 = Math.sin(a0);
+      const c1 = Math.cos(a1), s1 = Math.sin(a1);
+
+      const ix0 = rIn * c0,  iz0 = rIn * s0;
+      const ox0 = rOut * c0, oz0 = rOut * s0;
+      const ix1 = rIn * c1,  iz1 = rIn * s1;
+      const ox1 = rOut * c1, oz1 = rOut * s1;
+
+      positions[o++] = ix0; positions[o++] = 0; positions[o++] = iz0;
+      positions[o++] = ox0; positions[o++] = 0; positions[o++] = oz0;
+      positions[o++] = ox1; positions[o++] = 0; positions[o++] = oz1;
+
+      positions[o++] = ix0; positions[o++] = 0; positions[o++] = iz0;
+      positions[o++] = ox1; positions[o++] = 0; positions[o++] = oz1;
+      positions[o++] = ix1; positions[o++] = 0; positions[o++] = iz1;
+    }
+    posAttr.needsUpdate = true;
+    geom.computeBoundingSphere();
+    lastRadius = radius;
+  };
+
+  rebuildRadius(minRadius);
+
+  return {
+    mesh,
+    update(x, y, z, ballRadius = Config.ball.radius) {
+      const hSpan = Math.max(0.5, maxHeight - ballRadius);
+      const t = Math.max(0, Math.min(1, ((y || 0) - ballRadius) / hSpan));
+      const r = minRadius + t * (maxRadius - minRadius);
+      if (Math.abs(r - lastRadius) > 0.004) {
+        rebuildRadius(r);
+      }
+      mesh.position.set(x, 0.038, z);
+    },
+    setVisible(v) { mesh.visible = Boolean(v); }
+  };
+}
+
+/**
  * Minimalist Three.js renderer with 20m x 12m field and ~45-degree full-pitch overhead view.
  */
 export class SceneRenderer {
@@ -46,12 +185,16 @@ export class SceneRenderer {
     this.scene.background = new THREE.Color(Config.colors.background);
     this.scene.fog = new THREE.Fog(Config.colors.background, 32, 68);
 
-    this.camera = new THREE.PerspectiveCamera(Config.visual?.cameraFov ?? 42, width / height, 0.1, 120);
-    this.cameraMode = 'field'; // 'field' (45 deg) | 'broadcast' (30 deg TV pan) | 'follow' (tight close-up)
+    this.baseFov = Config.visual?.cameraFov ?? 42;
+    this.camera = new THREE.PerspectiveCamera(this.baseFov, width / height, 0.1, 260);
+    this.cameraMode = 'field'; // 'field' | 'broadcast' (stadium) | 'tvWide' | 'tvNarrow' | 'follow'
     this.followTarget = false;
     this._followOffset = new THREE.Vector3(0, 3.6, 5.4);
     this._desiredCamPos = new THREE.Vector3();
     this._desiredTarget = new THREE.Vector3();
+    this._tvSmoothedVel = { x: 0, z: 0 };
+    this._tvPrevTarget = null;
+    this._tvLastRenderMs = null;
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setSize(width, height);
@@ -157,7 +300,12 @@ export class SceneRenderer {
       this.dirLight.shadow.camera.bottom = -shadowHalf;
       this.dirLight.shadow.camera.updateProjectionMatrix();
     }
-    if (this.cameraMode === 'field' || this.cameraMode === 'broadcast') {
+    if (
+      this.cameraMode === 'field' ||
+      this.cameraMode === 'broadcast' ||
+      this.cameraMode === 'tvWide' ||
+      this.cameraMode === 'tvNarrow'
+    ) {
       this.resetCameraView();
     }
   }
@@ -429,7 +577,18 @@ export class SceneRenderer {
   }
 
   setCameraFov(fovDeg) {
-    const clamped = Math.max(20, Math.min(85, Number(fovDeg) || 42));
+    this.baseFov = Math.max(20, Math.min(85, Number(fovDeg) || 42));
+    this.syncActiveCameraFov();
+  }
+
+  syncActiveCameraFov() {
+    let targetFov = this.baseFov;
+    if (this.cameraMode === 'tvWide') {
+      targetFov = Config.visual?.tvWideFov ?? 34;
+    } else if (this.cameraMode === 'tvNarrow') {
+      targetFov = Config.visual?.tvNarrowFov ?? 22;
+    }
+    const clamped = Math.max(12, Math.min(85, Number(targetFov) || 42));
     if (this.camera && Math.abs(this.camera.fov - clamped) > 0.01) {
       this.camera.fov = clamped;
       this.camera.updateProjectionMatrix();
@@ -437,14 +596,35 @@ export class SceneRenderer {
   }
 
   setCameraMode(mode, targetPosition = null) {
-    if (mode !== 'field' && mode !== 'broadcast' && mode !== 'follow') return;
+    if (
+      mode !== 'field' &&
+      mode !== 'broadcast' &&
+      mode !== 'tvWide' &&
+      mode !== 'tvNarrow' &&
+      mode !== 'follow'
+    ) {
+      return;
+    }
     this.cameraMode = mode;
     this.followTarget = mode !== 'field';
+    if (this.controls) {
+      this.controls.enabled = mode === 'field';
+    }
+    this._tvSmoothedVel.x = 0;
+    this._tvSmoothedVel.z = 0;
+    this._tvPrevTarget = targetPosition ? { x: targetPosition.x || 0, z: targetPosition.z || 0 } : null;
+    this._tvLastRenderMs = null;
+    this.syncActiveCameraFov();
 
     if (mode === 'field') {
       this.resetCameraView();
     } else if (mode === 'broadcast') {
       const { camPos, lookAt } = this.#computeBroadcastPose(targetPosition);
+      this.camera.position.copy(camPos);
+      this.controls.target.copy(lookAt);
+      this.controls.update();
+    } else if (mode === 'tvWide' || mode === 'tvNarrow') {
+      const { camPos, lookAt } = this.#computeTvDollyPose(targetPosition, 0);
       this.camera.position.copy(camPos);
       this.controls.target.copy(lookAt);
       this.controls.update();
@@ -477,9 +657,65 @@ export class SceneRenderer {
     return { camPos: this._desiredCamPos, lookAt: this._desiredTarget };
   }
 
+  #computeTvDollyPose(targetPosition, dt) {
+    // Broadcast dolly camera constrained to a sideline-parallel rail terminating at both penalty-box lines
+    // (x in [-railHalfLen, +railHalfLen]), positioned relatively close at medium height, dynamically panning,
+    // tilting, and sliding along the rail while anticipating ball movement direction.
+    const halfL = this.fieldLength * 0.5;
+    const halfW = this.fieldWidth * 0.5;
+    const isFullPitch = this.fieldLength >= 60;
+    const railHalfLen = isFullPitch ? Math.max(4.0, halfL - 16.5) : Math.max(2.0, this.fieldLength * 0.34);
+    const railZ = halfW + Math.max(8.0, this.fieldWidth * 0.24);
+    const railY = Math.max(6.5, this.fieldWidth * 0.26);
+
+    const tx = targetPosition ? (targetPosition.x || 0) : 0;
+    const tz = targetPosition ? (targetPosition.z || 0) : 0;
+
+    // Resolve velocity from explicit (vx, vz) when supplied, or smooth finite-difference fallback
+    let rawVx = 0;
+    let rawVz = 0;
+    if (targetPosition && Number.isFinite(targetPosition.vx) && Number.isFinite(targetPosition.vz)) {
+      rawVx = targetPosition.vx;
+      rawVz = targetPosition.vz;
+    } else if (dt > 1e-4 && this._tvPrevTarget) {
+      rawVx = (tx - this._tvPrevTarget.x) / dt;
+      rawVz = (tz - this._tvPrevTarget.z) / dt;
+    }
+    this._tvPrevTarget = { x: tx, z: tz };
+
+    const velAlpha = dt > 0 ? (1 - Math.exp(-dt * 4.5)) : 1;
+    this._tvSmoothedVel.x += (rawVx - this._tvSmoothedVel.x) * velAlpha;
+    this._tvSmoothedVel.z += (rawVz - this._tvSmoothedVel.z) * velAlpha;
+
+    const leadTime = Math.max(0, Config.visual?.tvLeadTime ?? 0.55);
+    const maxLeadX = isFullPitch ? 10.0 : Math.min(4.0, this.fieldLength * 0.20);
+    const maxLeadZ = isFullPitch ? 4.0 : Math.min(2.0, this.fieldWidth * 0.16);
+    const leadDx = Math.max(-maxLeadX, Math.min(maxLeadX, this._tvSmoothedVel.x * leadTime));
+    const leadDz = Math.max(-maxLeadZ, Math.min(maxLeadZ, this._tvSmoothedVel.z * leadTime));
+
+    const aimX = Math.max(-halfL, Math.min(halfL, tx + leadDx));
+    const aimZ = Math.max(-halfW, Math.min(halfW, tz + leadDz));
+    const camX = Math.max(-railHalfLen, Math.min(railHalfLen, aimX * 0.92));
+
+    this._desiredCamPos.set(camX, railY, railZ);
+    this._desiredTarget.set(aimX, 0.5, aimZ * 0.85);
+    return { camPos: this._desiredCamPos, lookAt: this._desiredTarget };
+  }
+
   resetCameraView() {
+    this.syncActiveCameraFov();
     if (this.cameraMode === 'broadcast') {
       const { camPos, lookAt } = this.#computeBroadcastPose(null);
+      this.camera.position.copy(camPos);
+      this.controls.target.copy(lookAt);
+      this.controls.update();
+      return;
+    }
+    if (this.cameraMode === 'tvWide' || this.cameraMode === 'tvNarrow') {
+      this._tvSmoothedVel.x = 0;
+      this._tvSmoothedVel.z = 0;
+      this._tvPrevTarget = null;
+      const { camPos, lookAt } = this.#computeTvDollyPose(null, 0);
       this.camera.position.copy(camPos);
       this.controls.target.copy(lookAt);
       this.controls.update();
@@ -497,10 +733,23 @@ export class SceneRenderer {
   }
 
   render(targetPosition) {
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const dt = this._tvLastRenderMs !== null
+      ? Math.max(0, Math.min(0.05, (nowMs - this._tvLastRenderMs) / 1000))
+      : 1 / 60;
+    this._tvLastRenderMs = nowMs;
+
     if (this.cameraMode === 'broadcast') {
       const { camPos, lookAt } = this.#computeBroadcastPose(targetPosition);
       this.camera.position.lerp(camPos, 0.12);
       this.controls.target.lerp(lookAt, 0.10);
+    } else if (this.cameraMode === 'tvWide' || this.cameraMode === 'tvNarrow') {
+      this.syncActiveCameraFov();
+      const { camPos, lookAt } = this.#computeTvDollyPose(targetPosition, dt);
+      const posAlpha = 1 - Math.exp(-dt * 4.8);
+      const lookAlpha = 1 - Math.exp(-dt * 6.0);
+      this.camera.position.lerp(camPos, posAlpha);
+      this.controls.target.lerp(lookAt, lookAlpha);
     } else if (this.cameraMode === 'follow' && targetPosition) {
       this._desiredTarget.set(targetPosition.x, 0.95, targetPosition.z);
       this._desiredCamPos.set(

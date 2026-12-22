@@ -50,6 +50,7 @@ const RELEASE_BALL_TRANSITION = {
   duration: 0.64,
   arcDip: 0.0,
   customCurve: 'releaseBall',
+  maxTurnRate: 0.8,
   flightDistance: 5.0,
   defaults: {
     speed: 'M',
@@ -78,6 +79,7 @@ const FIRST_TOUCH_KICK_TRANSITION = {
   duration: 0.88,
   arcDip: 0.0,
   customCurve: 'firstTouchKick',
+  maxTurnRate: 0.8,
   approachDistance: 5.0,
   flightDistance: 5.0,
   defaults: {
@@ -113,6 +115,7 @@ const FIRST_TOUCH_RUN_KICK_TRANSITION = {
   duration: 1.18,
   arcDip: 0.0,
   customCurve: 'firstTouchRunKick',
+  maxTurnRate: 0.8,
   approachDistance: 5.0,
   flightDistance: 5.0,
   defaults: {
@@ -148,6 +151,7 @@ const FALL_TO_GROUND_BACK_TRANSITION = {
   duration: 0.78,
   arcDip: 0.0,
   customCurve: 'fallToGroundBack',
+  maxTurnRate: 0.0,
   defaults: {
     variant: 'backward'
   },
@@ -174,6 +178,7 @@ const FALL_TO_GROUND_FRONT_TRANSITION = {
   duration: 0.76,
   arcDip: 0.0,
   customCurve: 'fallToGroundFront',
+  maxTurnRate: 0.0,
   defaults: {
     variant: 'pushBack'
   },
@@ -239,7 +244,10 @@ export const Config = {
   visual: {
     measurementGrid: 'on',  // 'on' | 'off'
     shadowQuality: 'soft',  // 'off' | 'soft'
-    cameraFov: 42           // Vertical perspective camera FOV (deg)
+    cameraFov: 42,          // Vertical perspective camera FOV (deg) for Free / Stadium / Follow
+    tvWideFov: 34,          // Vertical perspective FOV (deg) for TV-Wide broadcast dolly camera
+    tvNarrowFov: 22,        // Vertical perspective FOV (deg) for TV-Narrow telephoto dolly camera
+    tvLeadTime: 0.55        // Velocity anticipation lead time (s) for TV broadcast cameras
   },
   mannequinGeometrics: {
     variableHeadSize: 'off' // 'on' (scales with body proportions) | 'off' (fixed M reference head)
@@ -319,7 +327,7 @@ export const Config = {
     ballMannequinYawMax: 0.06      // Minimal mannequin yaw nudge (rad) from ball impact
   },
   offballAgent: {
-    plannerFreqMaxHz: 2.0,        // Offball-agent-planner cadence (Hz) at 5★ Intelligence
+    plannerFreqMaxHz: 5.0,        // Offball-agent-planner cadence (Hz) at 5★ Intelligence
     plannerFreqMinFactor: 0.25,   // 1★ Intelligence planner frequency factor (linear 1★..5★ -> min..1.0)
     moverFreqHz: 15.0,            // Offball-agent-mover motor-tracking cadence (Hz, ZOH between ticks)
     arriveStopRadius: 0.45,       // Distance (m) within which mover stops in S upon reaching target
@@ -332,9 +340,15 @@ export const Config = {
     markZoneFraction: 0.30,       // Longitudinal defensive zone from own goal (0..1; 0.30 -> u <= -0.40) enabling Mark (M)
     markZoneExitHysteresis: 0.04, // Normalized-u hysteresis margin on the mark zone boundary to prevent M <-> T flicker
     markGoalOffsetRatio: 0.55,    // Goal-side target offset as a fraction of markDistance (clamped 0.65..1.50 m)
-    receiveCorridorRadius: 3.0,   // Max lateral distance (m) from forward free-ball ray to trigger Receive (R)
+    receiveCorridorRadius: 5.0,   // Max lateral distance (m) from forward free-ball ray to trigger Receive (R)
     laneSupportCount: 2,          // Closest non-GK teammates (n) to ball carrier entering Passing Lane (L); exit n+1
-    laneClearanceDistance: 3.5    // Min distance (m) from passing segment to obstacles & min circle radius around carrier
+    laneRingRadii: [5.0, 9.0, 12.0], // Concentric support circle radii (m) by rank (1st=5m, 2nd=9m, 3rd=12m, +3m beyond)
+    laneRadialMargin: 3.0,        // Extra radial margin (m) beyond ring R to include angular obstacles around carrier
+    laneMinAngleDeg: 25,          // Min angular clearance (deg) on each side (P'-C-P* and P*-C-P'') in L (Option 1)
+    freeMarkedDistance: 2.5,      // Max distance (m) to nearest opponent A1 to enter Free (F) (stay hysteresis 1.6x)
+    freeMarkerMaxSpeed: 2.5,      // Max speed (m/s) of marker A1 to consider oneself caught up / marked in F
+    freeTacticMaxDistance: 3.0,   // Max distance (m) from natural T target to enter/stay in F before returning to T
+    freePeelDistance: 5.0         // Perpendicular peel-off distance d (m) of target N from A1 orthogonal to A2-A1
   },
   formations: {
     flankBandThreshold: 1 / 3,      // Outer 33% width bands (|v| >= 1/3) activating flank possession shape
@@ -691,6 +705,7 @@ export const Config = {
       label: 'GB',
       title: 'Ground Back',
       translationalSpeed: 0.0,
+      maxTurnRate: 0.0,
       cycleFrequency: 0.75,
       pelvisBackOffset: 0.72,
       pelvisPitch: -0.52,
@@ -707,6 +722,7 @@ export const Config = {
       label: 'GF',
       title: 'Ground Front',
       translationalSpeed: 0.0,
+      maxTurnRate: 0.0,
       cycleFrequency: 0.65,
       pelvisForwardOffset: 0.72,
       pelvisPitch: Math.PI * 0.5,
@@ -747,9 +763,13 @@ export const Config = {
     'standingBall->groundBack':  FALL_TO_GROUND_BACK_TRANSITION,
     'walkingBall->groundBack':   FALL_TO_GROUND_BACK_TRANSITION,
     'runningBall->groundBack':   FALL_TO_GROUND_BACK_TRANSITION,
+    'standingControlBall->groundBack':   FALL_TO_GROUND_BACK_TRANSITION,
+    'standingJugglingBall->groundBack':  FALL_TO_GROUND_BACK_TRANSITION,
     'standingBall->groundFront': FALL_TO_GROUND_FRONT_TRANSITION,
     'walkingBall->groundFront':  FALL_WALK_TO_GROUND_FRONT_TRANSITION,
     'runningBall->groundFront':  FALL_RUN_TO_GROUND_FRONT_TRANSITION,
+    'standingControlBall->groundFront':  FALL_TO_GROUND_FRONT_TRANSITION,
+    'standingJugglingBall->groundFront': FALL_TO_GROUND_FRONT_TRANSITION,
 
     'standing->standingBall': TRAP_TO_STANDING_BALL_TRANSITION,
     'walking->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,
@@ -773,9 +793,9 @@ export const Config = {
     'runningBall->walking':   RELEASE_BALL_TRANSITION,
     'runningBall->standing':  RELEASE_BALL_TRANSITION,
 
-    'groundBack->standing': { duration: 1.15, arcDip: 0.0, customCurve: 'standUpFromBack' },
-    'groundFront->standing': { duration: 1.55, arcDip: 0.0, customCurve: 'standUpFromFront' },
-    'groundFront->running': { duration: 1.18, arcDip: 0.0, customCurve: 'standUpFromFrontToRun' }
+    'groundBack->standing': { duration: 1.15, arcDip: 0.0, customCurve: 'standUpFromBack', maxTurnRate: 0.0 },
+    'groundFront->standing': { duration: 1.55, arcDip: 0.0, customCurve: 'standUpFromFront', maxTurnRate: 0.0 },
+    'groundFront->running': { duration: 1.18, arcDip: 0.0, customCurve: 'standUpFromFrontToRun', maxTurnRate: 0.0 }
   },
   // Single mannequin spawn configuration
   mannequins: [

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Config } from '../config.js';
 import { Mannequin } from '../mannequin.js';
 import { Ball } from '../ball.js';
+import { createActivePlayerRing, createHeightScaledBallRing } from '../renderer.js';
 import { CollisionEngine } from '../collisions.js';
 import { PlayerController } from '../player.js';
 import { SOUND_EVENTS } from '../sound.js';
@@ -91,7 +92,7 @@ export class TacticsTab {
     this.id = 'tactics';
     this.label = 'Tactics';
     this.managesSimulation = true;
-    this.capabilities = { sequences: true, physics: true, offballAgent: true };
+    this.capabilities = { sequences: true, physics: true, offballAgent: true, matchRules: false };
 
     this.primaryMannequin = mannequin;
     this.primaryBall = ball;
@@ -116,11 +117,12 @@ export class TacticsTab {
     this.hoveredRoleCode = null;
     this.showTargetLines = true;
     this.showBadges = true;
+    this.showBallMarker = true;
 
     this.actors = [];
     this.tacticsBall = null;
-    this.ballRingGroup = null;
-    this.ballRingFillMat = null;
+    this.carrierRing = null;
+    this.ballMarkerRing = null;
     this.passLineMesh = null;
     this.passLinePositions = null;
     this.targetVisualsGroup = null;
@@ -288,7 +290,18 @@ export class TacticsTab {
   }
 
   getCameraTarget() {
-    return { x: this.ballWorldPos.x, y: 0, z: this.ballWorldPos.z };
+    let vx = 0;
+    let vz = 0;
+    if (this.tacticsBall?.mode === 'free') {
+      vx = this.tacticsBall.freeVelocity.x || 0;
+      vz = this.tacticsBall.freeVelocity.z || 0;
+    } else if (this.ballCarrierActor) {
+      const m = this.ballCarrierActor.mannequin;
+      const spd = m.lastTranslationalSpeed || 0;
+      vx = Math.sin(m.heading) * spd;
+      vz = Math.cos(m.heading) * spd;
+    }
+    return { x: this.ballWorldPos.x, y: 0, z: this.ballWorldPos.z, vx, vz };
   }
 
   onUpdate(dt) {
@@ -311,9 +324,6 @@ export class TacticsTab {
         this.ballWorldPos.x = this.ballCarrierActor.mannequin.rootPosition.x;
         this.ballWorldPos.z = this.ballCarrierActor.mannequin.rootPosition.z;
       }
-      if (this.ballRingGroup) {
-        this.ballRingGroup.position.set(this.ballWorldPos.x, 0.035, this.ballWorldPos.z);
-      }
     }
 
     // 2. Build team snapshots once per frame for offball-agent-planner observations
@@ -322,6 +332,7 @@ export class TacticsTab {
       teamSnapshots[actor.teamId].push({
         id: actor.id,
         worldPos: actor.mannequin.rootPosition,
+        speed: Math.abs(actor.mannequin.lastTranslationalSpeed || 0),
         isGk: actor.role.line === 'gk',
         sprintSpeed: getMannequinSprintSpeed(actor.mannequin)
       });
@@ -342,6 +353,7 @@ export class TacticsTab {
     let markCount = 0;
     let receiveCount = 0;
     let laneCount = 0;
+    let freeCount = 0;
 
     for (const actor of this.actors) {
       if (actor === this.ballCarrierActor) {
@@ -376,6 +388,7 @@ export class TacticsTab {
         if (actor.agent.stateCode === 'M') markCount++;
         if (actor.agent.stateCode === 'R') receiveCount++;
         if (actor.agent.stateCode === 'L') laneCount++;
+        if (actor.agent.stateCode === 'F') freeCount++;
 
         actor.controller.update(dt, input, false, null);
         actor.mannequin.update(dt);
@@ -420,6 +433,7 @@ export class TacticsTab {
     }
 
     // 6. Update visuals & 2D diagram live positions
+    this.#updateGroundMarkers();
     this.#updatePassTrajectoryVisual();
     this.#updateTargetVisuals();
     this.#updateOverheadBadges();
@@ -431,7 +445,7 @@ export class TacticsTab {
         : 'Free ball';
       this.statusReadoutEl.textContent =
         `Ball: ${carrierLabel} (${this.ballWorldPos.x.toFixed(1)}m, ${this.ballWorldPos.z.toFixed(1)}m)\n` +
-        `States: B=${blockCount} I=${interceptCount} M=${markCount} R=${receiveCount} L=${laneCount}\n` +
+        `States: B=${blockCount} I=${interceptCount} M=${markCount} R=${receiveCount} L=${laneCount} F=${freeCount}\n` +
         `Moving: ${movingCount}/22  |  Collisions: ${this.collisionCount}`;
     }
   }
@@ -495,9 +509,7 @@ export class TacticsTab {
     if (this.tacticsBall) {
       this.tacticsBall.setEnabled(visible);
     }
-    if (this.ballRingGroup) {
-      this.ballRingGroup.visible = visible;
-    }
+    this.#updateGroundMarkers();
     if (this.passLineMesh) {
       this.passLineMesh.visible = visible && Boolean(this.passTrajectory);
     }
@@ -591,33 +603,25 @@ export class TacticsTab {
     this.tacticsBall.onSoundEvent = (evt) => this.soundEngine?.emit(evt);
     this.tacticsBall.setEnabled(false);
 
-    // Team-colored ball ground ring (Blue/Red by possession) with crisp white outer border
-    this.ballRingGroup = new THREE.Group();
-    this.ballRingFillMat = new THREE.MeshBasicMaterial({
-      color: 0x2563eb,
-      transparent: true,
-      opacity: 0.88,
-      side: THREE.DoubleSide,
-      depthWrite: false
+    // Active carrier continuous ground ring (2.0 m diameter -> 1.0 m radius, 0.20 m thick, Blue/Red)
+    this.carrierRing = createActivePlayerRing({
+      radius: 1.0,
+      thickness: 0.20,
+      color: 0x2563eb
     });
-    const innerRing = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.88, 32), this.ballRingFillMat);
-    innerRing.rotation.x = -Math.PI * 0.5;
-    const borderRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.88, 1.04, 32),
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.95,
-        side: THREE.DoubleSide,
-        depthWrite: false
-      })
-    );
-    borderRing.rotation.x = -Math.PI * 0.5;
-    this.ballRingGroup.add(innerRing, borderRing);
-    this.ballRingGroup.position.set(0, 0.035, 0);
-    this.ballRingGroup.visible = false;
-    this.sceneRenderer.scene.add(this.ballRingGroup);
-    this.#syncBallRingColor();
+    this.sceneRenderer.scene.add(this.carrierRing.mesh);
+
+    // Height-scaled white dashed ground marker for the ball (1.0 m -> 2.0 m diameter at 0 -> 10 m height)
+    this.ballMarkerRing = createHeightScaledBallRing({
+      minRadius: 0.5,
+      maxRadius: 1.0,
+      maxHeight: 10.0,
+      thickness: 0.20,
+      color: 0xffffff,
+      dashCount: 12
+    });
+    this.sceneRenderer.scene.add(this.ballMarkerRing.mesh);
+    this.#updateGroundMarkers();
 
     // Dashed gray 3D pass trajectory line
     this.passLinePositions = new Float32Array(2 * 3);
@@ -716,19 +720,38 @@ export class TacticsTab {
     }
     this.ballWorldPos.x = actor.mannequin.rootPosition.x;
     this.ballWorldPos.z = actor.mannequin.rootPosition.z;
-    if (this.ballRingGroup) {
-      this.ballRingGroup.position.set(this.ballWorldPos.x, 0.035, this.ballWorldPos.z);
-    }
 
-    this.#syncBallRingColor();
+    this.#updateGroundMarkers();
     this.#syncActorBadge(actor);
     this.#updatePassTrajectoryVisual();
     this.syncUI();
   }
 
   #syncBallRingColor() {
-    if (this.ballRingFillMat) {
-      this.ballRingFillMat.color.setHex(this.possessionTeam === 'A' ? 0x2563eb : 0xdc2626);
+    this.#updateGroundMarkers();
+  }
+
+  #updateGroundMarkers() {
+    if (this.carrierRing) {
+      const showCarrier = Boolean(this.isActive && this.ballCarrierActor);
+      this.carrierRing.setVisible(showCarrier);
+      if (showCarrier) {
+        const m = this.ballCarrierActor.mannequin;
+        const rp = m.rootPosition;
+        this.carrierRing.setColor(this.ballCarrierActor.teamId === 'A' ? 0x2563eb : 0xdc2626);
+        this.carrierRing.setPosition(rp.x, rp.z, m.heading);
+      }
+    }
+    if (this.ballMarkerRing) {
+      const showBall = Boolean(this.isActive && this.showBallMarker);
+      this.ballMarkerRing.setVisible(showBall);
+      if (showBall) {
+        const bp = this.tacticsBall?.mesh?.position;
+        const bx = bp ? bp.x : this.ballWorldPos.x;
+        const by = bp ? bp.y : (this.tacticsBall?.radius ?? Config.ball.radius);
+        const bz = bp ? bp.z : this.ballWorldPos.z;
+        this.ballMarkerRing.update(bx, by, bz, this.tacticsBall?.radius ?? Config.ball.radius);
+      }
     }
   }
 
@@ -741,10 +764,7 @@ export class TacticsTab {
       );
       this.tacticsBall.setEnabled(this.isActive);
     }
-    if (this.ballRingGroup) {
-      this.ballRingGroup.position.set(this.ballWorldPos.x, 0.035, this.ballWorldPos.z);
-    }
-    this.#syncBallRingColor();
+    this.#updateGroundMarkers();
   }
 
   #launchVirtualPass(startX, startZ, destX, destZ, passingTeam, kickerActor = null) {
@@ -1003,13 +1023,15 @@ export class TacticsTab {
 
     [
       { key: 'lines',  label: 'Target Lines', get: () => this.showTargetLines, toggle: () => { this.showTargetLines = !this.showTargetLines; } },
-      { key: 'badges', label: 'Role · State', get: () => this.showBadges,      toggle: () => { this.showBadges = !this.showBadges; } }
+      { key: 'badges', label: 'Role · State', get: () => this.showBadges,      toggle: () => { this.showBadges = !this.showBadges; } },
+      { key: 'ballMarker', label: 'Ball Marker', get: () => this.showBallMarker, toggle: () => { this.showBallMarker = !this.showBallMarker; } }
     ].forEach((item) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.textContent = item.label;
       btn.addEventListener('click', () => {
         item.toggle();
+        this.#updateGroundMarkers();
         this.#updateTargetVisuals();
         this.#updateOverheadBadges();
         this.syncUI();
