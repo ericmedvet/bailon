@@ -598,18 +598,26 @@ export class CollisionEngine {
       walking: 'walkingBall',
       running: 'runningBall'
     };
-    const targetBallPose = !ctrl.isTransitioning() ? targetBallPoseMap[currentPose] : null;
-    const canControlPose = Boolean(targetBallPose && ctrl.canTransitionTo(targetBallPose));
+    const isPromotingLocomotion =
+      ctrl.isTransitioning() &&
+      typeof ctrl.canPromoteLocomotionTransitionToBall === 'function' &&
+      ctrl.canPromoteLocomotionTransitionToBall();
+    const targetBallPose = !ctrl.isTransitioning()
+      ? targetBallPoseMap[currentPose]
+      : (isPromotingLocomotion ? targetBallPoseMap[ctrl.transition.toPose] : null);
+    const canControlPose = isPromotingLocomotion
+      ? Boolean(targetBallPose)
+      : Boolean(targetBallPose && ctrl.canTransitionTo(targetBallPose));
 
-    const frontalConeDeg = cfg.ballFrontalConeDeg ?? 45;
+    const frontalConeDeg = cfg.ballFrontalConeDeg ?? 65;
     const rearBlockDeg = cfg.ballRearBlockDeg ?? 150;
     const technique = Math.max(1, Math.min(5, Number(m.technique) || 3));
-    const capacity = 0.14 + (technique - 1) * 0.185; // 1★: 0.14, 2★: 0.325, 3★: 0.51, 4★: 0.695, 5★: 0.88
+    const capacity = 0.24 + (technique - 1) * 0.17; // 1★: 0.24, 2★: 0.41, 3★: 0.58, 4★: 0.75, 5★: 0.92
 
     const angNorm = Math.max(0, Math.min(1, (arrivalDeg - frontalConeDeg) / Math.max(1, 180 - frontalConeDeg)));
-    const spdNorm = Math.max(0, Math.min(1, (relSpeed - 4.0) / 14.0));
+    const spdNorm = Math.max(0, Math.min(1, (relSpeed - 6.0) / 22.0));
     const hNorm = Math.max(0, Math.min(1, (ballHeight - 0.15) / Math.max(0.6, m.dimensions.totalHeight - 0.25)));
-    const difficulty = Math.max(0, Math.min(1, 0.50 * angNorm + 0.30 * spdNorm + 0.20 * hNorm));
+    const difficulty = Math.max(0, Math.min(1, 0.45 * angNorm + 0.30 * spdNorm + 0.25 * hNorm));
 
     let controlled = false;
     let reason = '';
@@ -633,10 +641,14 @@ export class CollisionEngine {
 
     if (controlled) {
       const variant = isHigh ? 'high' : 'low';
-      ctrl.requestPose(targetBallPose, {
-        variant,
-        startAtContact: true
-      });
+      if (isPromotingLocomotion) {
+        ctrl.promoteLocomotionTransitionToBall();
+      } else {
+        ctrl.requestPose(targetBallPose, {
+          variant,
+          startAtContact: true
+        });
+      }
       const tr = ctrl.transition;
       const remainingDuration = tr ? Math.max(0.24, tr.duration - tr.elapsed) : 0.40;
       ball.captureByMannequin(m, { x: bp.x, y: bp.y, z: bp.z }, remainingDuration);
@@ -750,8 +762,15 @@ function collideSphereSegment(pos, vel, ballR, ax, ay, az, bx, by, bz, capR, res
  * Resolves 3D sphere collisions against both regulation goals' cylindrical posts/crossbars
  * (elastic rebound) and flat net planes (very low restitution + strong tangential damping).
  */
-export function resolveBallGoalCollisions(pos, vel, ballR, fieldLength, goalCfg = Config.goals) {
-  if (!goalCfg) return null;
+export function resolveBallGoalCollisions(
+  pos,
+  vel,
+  ballR,
+  fieldLength,
+  goalCfg = Config.goals,
+  goalSides = [-1, 1]
+) {
+  if (!goalCfg || !goalSides || goalSides.length === 0) return null;
   const halfL = fieldLength * 0.5;
   const halfW = (goalCfg.innerWidth ?? 7.32) * 0.5;
   const goalH = goalCfg.innerHeight ?? 2.44;
@@ -770,7 +789,7 @@ export function resolveBallGoalCollisions(pos, vel, ballR, fieldLength, goalCfg 
     }
   };
 
-  for (const side of [-1, 1]) {
+  for (const side of goalSides) {
     const goalX = side * halfL;
     if (Math.abs(pos.x - side * (halfL + goalD * 0.5)) > goalD * 0.5 + 1.2) continue;
     if (Math.abs(pos.z) > postZ + ballR + 0.5 || pos.y > barY + ballR + 0.5) continue;
@@ -791,10 +810,11 @@ export function resolveBallGoalCollisions(pos, vel, ballR, fieldLength, goalCfg 
         pos.x = side * (halfL + goalD - ballR);
         const vn = side * vel.x;
         if (vn > 0) {
+          const totalSpd = Math.hypot(vel.x, vel.y, vel.z);
           vel.x = -vel.x * netRest;
           vel.y *= netTang;
           vel.z *= netTang;
-          recordHit({ hit: 'net', impactSpeed: vn });
+          recordHit({ hit: 'net', impactSpeed: totalSpd });
         }
       }
       // Left & right side nets (inside)
@@ -803,21 +823,22 @@ export function resolveBallGoalCollisions(pos, vel, ballR, fieldLength, goalCfg 
         pos.z = sz * (halfW - ballR);
         const vn = sz * vel.z;
         if (vn > 0) {
+          const totalSpd = Math.hypot(vel.x, vel.y, vel.z);
           vel.z = -vel.z * netRest;
           vel.x *= netTang;
           vel.y *= netTang;
-          recordHit({ hit: 'net', impactSpeed: vn });
+          recordHit({ hit: 'net', impactSpeed: totalSpd });
         }
       }
       // Top roof net (inside)
       if (pos.y + ballR > goalH) {
         pos.y = goalH - ballR;
         if (vel.y > 0) {
-          const vn = vel.y;
+          const totalSpd = Math.hypot(vel.x, vel.y, vel.z);
           vel.y = -vel.y * netRest;
           vel.x *= netTang;
           vel.z *= netTang;
-          recordHit({ hit: 'net', impactSpeed: vn });
+          recordHit({ hit: 'net', impactSpeed: totalSpd });
         }
       }
     } else if (localX > postR && localX < goalD + ballR) {
@@ -826,31 +847,31 @@ export function resolveBallGoalCollisions(pos, vel, ballR, fieldLength, goalCfg 
         const sz = Math.sign(pos.z);
         pos.z = sz * (halfW + ballR);
         if (sz * vel.z < 0) {
-          const vn = -sz * vel.z;
+          const totalSpd = Math.hypot(vel.x, vel.y, vel.z);
           vel.z = -vel.z * netRest;
           vel.x *= netTang;
           vel.y *= netTang;
-          recordHit({ hit: 'net', impactSpeed: vn });
+          recordHit({ hit: 'net', impactSpeed: totalSpd });
         }
       }
       if (pos.y > goalH && pos.y < goalH + ballR && inMouthZ) {
         pos.y = goalH + ballR;
         if (vel.y < 0) {
-          const vn = -vel.y;
+          const totalSpd = Math.hypot(vel.x, vel.y, vel.z);
           vel.y = -vel.y * netRest;
           vel.x *= netTang;
           vel.z *= netTang;
-          recordHit({ hit: 'net', impactSpeed: vn });
+          recordHit({ hit: 'net', impactSpeed: totalSpd });
         }
       }
       if (localX > goalD && localX < goalD + ballR && inMouthZ && inMouthY) {
         pos.x = side * (halfL + goalD + ballR);
         if (side * vel.x < 0) {
-          const vn = -side * vel.x;
+          const totalSpd = Math.hypot(vel.x, vel.y, vel.z);
           vel.x = -vel.x * netRest;
           vel.y *= netTang;
           vel.z *= netTang;
-          recordHit({ hit: 'net', impactSpeed: vn });
+          recordHit({ hit: 'net', impactSpeed: totalSpd });
         }
       }
     }

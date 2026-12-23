@@ -241,6 +241,47 @@ export class DynamicPoseController {
     return Boolean(Config.transitions[`${this.currentPose}->${targetPoseName}`]);
   }
 
+  /**
+   * Returns true if the currently active transition is one of the 6 upright no-ball
+   * locomotion transitions (S<->W, W<->R, S<->R) that has an equivalent with-ball twin.
+   */
+  canPromoteLocomotionTransitionToBall() {
+    const tr = this.transition;
+    if (!tr) return false;
+    const map = { standing: 'standingBall', walking: 'walkingBall', running: 'runningBall' };
+    const nextFrom = map[tr.fromPose];
+    const nextTo = map[tr.toPose];
+    if (!nextFrom || !nextTo || nextFrom === nextTo) return false;
+    return Boolean(Config.transitions[`${nextFrom}->${nextTo}`]);
+  }
+
+  /**
+   * Promotes an active upright no-ball locomotion transition (e.g. S->W) in-place into its
+   * with-ball twin (Sb->Wb) while preserving normalized temporal progress, so trapping a free
+   * ball mid-transition lands cleanly in a ball-carrying pose without breaking graph invariants.
+   */
+  promoteLocomotionTransitionToBall() {
+    if (!this.canPromoteLocomotionTransitionToBall()) return null;
+    const tr = this.transition;
+    const map = { standing: 'standingBall', walking: 'walkingBall', running: 'runningBall' };
+    const nextFrom = map[tr.fromPose];
+    const nextTo = map[tr.toPose];
+    const nextCfg = Config.transitions[`${nextFrom}->${nextTo}`];
+    const progress = tr.duration > 0 ? Math.max(0, Math.min(1, tr.elapsed / tr.duration)) : 1;
+
+    this.currentPose = nextFrom;
+    tr.fromPose = nextFrom;
+    tr.toPose = nextTo;
+    tr.duration = nextCfg.duration;
+    tr.elapsed = progress * nextCfg.duration;
+    tr.arcDip = nextCfg.arcDip;
+    tr.customCurve = nextCfg.customCurve || null;
+    tr.transitionConfig = nextCfg;
+
+    this.#notifyStateChange();
+    return nextTo;
+  }
+
   isTransitioning() {
     return this.transition !== null;
   }

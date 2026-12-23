@@ -2,8 +2,16 @@ import assert from 'node:assert/strict';
 import { Config } from '../app/config.js';
 import { ParamRegistry, CONFIGURABLE_PARAMS } from '../app/params.js';
 import { resolveBallGoalCollisions } from '../app/collisions.js';
-import { OffballAgentPlanner, OffballAgentMover } from '../app/offball-agent.js';
-import { getActiveMaxTurnRate, PlayerController } from '../app/player.js';
+import { OffballAgent, OffballAgentPlanner, OffballAgentMover } from '../app/offball-agent.js';
+import {
+  getActiveMaxTurnRate,
+  PlayerController,
+  estimatePassDistance,
+  computeAimAssistFixFactor,
+  computeAssistedKickHeading,
+  selectProbableReceiver,
+  selectManualSwitchPlayer
+} from '../app/player.js';
 import { DynamicPoseController } from '../app/poses.js';
 
 const fieldOpts = { fieldLength: 105, fieldWidth: 68 };
@@ -13,13 +21,17 @@ const halfW = 34.0;
 // 1. ParamRegistry integrity & live apply/reset
 {
   const reg = new ParamRegistry();
-  assert.ok(CONFIGURABLE_PARAMS.length >= 72, `Expected >= 72 params, got ${CONFIGURABLE_PARAMS.length}`);
+  assert.ok(CONFIGURABLE_PARAMS.length >= 77, `Expected >= 77 params, got ${CONFIGURABLE_PARAMS.length}`);
   const ids = new Set();
   for (const p of CONFIGURABLE_PARAMS) {
     assert.ok(!ids.has(p.id), `Duplicate param id: ${p.id}`);
     ids.add(p.id);
     assert.equal(reg.get(p.id), p.default, `Initial value must equal default for ${p.id}`);
   }
+  assert.equal(Config.ball.freePhysics.airDrag, 0.40);
+  assert.equal(Config.player.passMaxSpeed, 22.0);
+  assert.equal(Config.player.passMaxSpeedHigh, 44.0);
+  assert.equal(Config.player.shootMaxSpeedByStrength[2], 30.0);
   reg.set('offballAgent.markZoneFraction', 45);
   assert.equal(Config.offballAgent.markZoneFraction, 0.45);
   reg.set('offballAgent.laneMinAngleDeg', 35);
@@ -27,15 +39,21 @@ const halfW = 34.0;
   reg.set('visual.tvWideFov', 38);
   reg.set('visual.tvNarrowFov', 20);
   reg.set('visual.tvLeadTime', 0.80);
+  reg.set('player.passAssistConeDeg', 30);
+  reg.set('player.aimAssistMaxFix5s', 0.90);
   assert.equal(Config.visual.tvWideFov, 38);
   assert.equal(Config.visual.tvNarrowFov, 20);
   assert.equal(Config.visual.tvLeadTime, 0.80);
+  assert.equal(Config.player.passAssistConeDeg, 30);
+  assert.equal(Config.player.aimAssistMaxFix5s, 0.90);
   reg.resetAll();
   assert.equal(Config.offballAgent.markZoneFraction, 0.30);
   assert.equal(Config.offballAgent.laneMinAngleDeg, 25);
   assert.equal(Config.visual.tvWideFov, 34);
   assert.equal(Config.visual.tvNarrowFov, 22);
   assert.equal(Config.visual.tvLeadTime, 0.55);
+  assert.equal(Config.player.passAssistConeDeg, 25);
+  assert.equal(Config.player.aimAssistMaxFix5s, 0.95);
 }
 
 // 2. Regulation FIFA goal physics (posts, crossbar, back/side nets, clean mouth)
@@ -63,6 +81,14 @@ const halfW = 34.0;
   const pCenter = { x: 52.5, y: 1.0, z: 0 };
   const vCenter = { x: 22, y: 0, z: 0 };
   assert.equal(resolveBallGoalCollisions(pCenter, vCenter, r, L, g), null);
+
+  // Single-goal half-pitch ([1]): +X goal collides, -X end does not
+  const pLeftPost = { x: -22.5 + 0.12, y: 1.0, z: 3.72 };
+  const vLeftPost = { x: -15, y: 0, z: 0 };
+  assert.equal(resolveBallGoalCollisions(pLeftPost, vLeftPost, r, 45, g, [1]), null);
+  const pRightPost = { x: 22.5 - 0.12, y: 1.0, z: 3.72 };
+  const vRightPost = { x: 15, y: 0, z: 0 };
+  assert.equal(resolveBallGoalCollisions(pRightPost, vRightPost, r, 45, g, [1])?.hit, 'post');
 }
 
 // 3. OffballAgentPlanner total-priority FSM: Defensive (B ~ I > M > T) & Offensive (R ~ L > T)
@@ -372,6 +398,172 @@ const halfW = 34.0;
   assert.equal(mockMannequin.heading, 0.5, 'Heading must stay frozen during GF');
   pc.update(0.10, moveRight, false, null); // mid GF -> S stand-up, heading must STILL NOT change
   assert.equal(mockMannequin.heading, 0.5, 'Heading must stay frozen during GF -> S stand-up');
+}
+
+// 6. Pass distance estimation (low vs high loft), deterministic Technique aim assist & probable receiver switch
+{
+  const lowPass = estimatePassDistance(22.0, 0);
+  const highPass = estimatePassDistance(44.0, (34 * Math.PI) / 180);
+  assert.ok(lowPass.totalDist > 20 && lowPass.totalDist < 32, `Low 22 m/s pass dist expected ~26m, got ${lowPass.totalDist}`);
+  assert.ok(highPass.totalDist > 65 && highPass.firstBounceDist > 55, `High 44 m/s pass must carry far, got ${highPass.totalDist}`);
+  assert.ok(highPass.totalDist > lowPass.totalDist * 2.5);
+
+  assert.ok(Math.abs(computeAimAssistFixFactor(5) - 0.95) < 1e-6);
+  assert.ok(Math.abs(computeAimAssistFixFactor(1) - 0.38) < 1e-6);
+
+  // Pass assist: two teammates nearly on +X ray (heading = pi/2): TM_NEAR at 7m, TM_FAR at 25m
+  const kickerPos = { x: 0, z: 0 };
+  const teammates = [
+    { id: 'TM_NEAR', x: 7.0,  z: 0.4 },
+    { id: 'TM_FAR',  x: 25.0, z: -1.0 }
+  ];
+  const tapRes = computeAssistedKickHeading({
+    action: 'pass', rawHeading: Math.PI * 0.5, lockedHeading: Math.PI * 0.5,
+    kickerPos, totalSpeed: 8.5, elevRad: 0, technique: 5, teammates
+  });
+  assert.equal(tapRes.targetId, 'TM_NEAR', 'Light pass must select nearer teammate on same ray');
+  assert.equal(tapRes.assisted, true);
+
+  const longRes = computeAssistedKickHeading({
+    action: 'pass', rawHeading: Math.PI * 0.5, lockedHeading: Math.PI * 0.5,
+    kickerPos, totalSpeed: 22.0, elevRad: 0, technique: 5, teammates
+  });
+  assert.equal(longRes.targetId, 'TM_FAR', 'Full-power pass must select farther teammate on same ray');
+
+  // 1★ Technique corrects significantly less than 5★ Technique deterministically
+  const res1s = computeAssistedKickHeading({
+    action: 'pass', rawHeading: Math.PI * 0.5 + 0.25, lockedHeading: Math.PI * 0.5,
+    kickerPos, totalSpeed: 8.5, elevRad: 0, technique: 1, teammates: [{ id: 'TM', x: 8.0, z: 0 }]
+  });
+  const res5s = computeAssistedKickHeading({
+    action: 'pass', rawHeading: Math.PI * 0.5 + 0.25, lockedHeading: Math.PI * 0.5,
+    kickerPos, totalSpeed: 8.5, elevRad: 0, technique: 5, teammates: [{ id: 'TM', x: 8.0, z: 0 }]
+  });
+  assert.ok(Math.abs(res5s.heading - Math.PI * 0.5) < Math.abs(res1s.heading - Math.PI * 0.5));
+
+  // Shot assist: aiming 12 deg wide of goal at x=+26.25 gets pulled toward goal corner; aiming 60 deg away stays unassisted
+  const goal = { x: 26.25, innerWidth: 7.32 };
+  const shotWide = computeAssistedKickHeading({
+    action: 'shoot', rawHeading: Math.PI * 0.5 + 0.35, lockedHeading: Math.PI * 0.5 + 0.20,
+    kickerPos: { x: 8.75, z: 0 }, totalSpeed: 28, elevRad: 0.2, technique: 5, targetGoal: goal
+  });
+  assert.equal(shotWide.assisted, true);
+  assert.ok(shotWide.heading < Math.PI * 0.5 + 0.35, 'Shot just outside post must be pulled back toward goal frame');
+
+  const shotWayOff = computeAssistedKickHeading({
+    action: 'shoot', rawHeading: -Math.PI * 0.5, lockedHeading: -Math.PI * 0.5,
+    kickerPos: { x: 5.0, z: 0 }, totalSpeed: 28, elevRad: 0.2, technique: 5, targetGoal: goal
+  });
+  assert.equal(shotWayOff.assisted, false, 'Shot aimed backward away from goal must remain unassisted');
+
+  // Automatic probable receiver selection (excludes kicker, picks first along forward ray)
+  const rec = selectProbableReceiver(
+    { x: 0.5, z: 0 },
+    { x: 14.0, y: 0, z: 0 },
+    [
+      { id: 'P1', x: 0, z: 0 },
+      { id: 'P2', x: 12, z: 1.5 },
+      { id: 'P3', x: 22, z: 0.2 }
+    ],
+    { kickerId: 'P1' }
+  );
+  assert.equal(rec?.id, 'P2', 'Probable receiver must pick first teammate along pass ray excluding kicker');
+
+  // Very short pass whose estimated stopping point is within 33% of kicker->receiver distance stays on kicker
+  const shortRec = selectProbableReceiver(
+    { x: 0.5, z: 0 },
+    { x: 4.5, y: 0, z: 0 },
+    [
+      { id: 'P1', x: 0, z: 0 },
+      { id: 'P2', x: 12, z: 0.5 },
+      { id: 'P3', x: 22, z: 0.2 }
+    ],
+    { kickerId: 'P1' }
+  );
+  assert.equal(shortRec?.id, 'P1', 'Very short pass (<33% of kicker->receiver distance) must keep control on kicker');
+
+  // In-place locomotion transition promotion (S->W => Sb->Wb) preserves normalized progress; non-locomotion stays rejected
+  const promoCtrl = new DynamicPoseController('standing');
+  promoCtrl.requestPose('walking');
+  promoCtrl.update(0.18); // 50% of 0.36s S->W
+  assert.equal(promoCtrl.canPromoteLocomotionTransitionToBall(), true, 'S->W must be promotable to Sb->Wb');
+  const promotedTo = promoCtrl.promoteLocomotionTransitionToBall();
+  assert.equal(promotedTo, 'walkingBall');
+  assert.equal(promoCtrl.transition.fromPose, 'standingBall');
+  assert.equal(promoCtrl.transition.toPose, 'walkingBall');
+  assert.ok(Math.abs(promoCtrl.transition.elapsed - 0.18) < 1e-6, 'Promoted S->W must preserve elapsed progress');
+  promoCtrl.update(0.25); // finish transition
+  assert.equal(promoCtrl.isTransitioning(), false);
+  assert.equal(promoCtrl.currentPose, 'walkingBall', 'Promoted S->W must land cleanly in walkingBall');
+
+  const fallCtrl = new DynamicPoseController('standing');
+  fallCtrl.requestPose('groundFront');
+  assert.equal(fallCtrl.canPromoteLocomotionTransitionToBall(), false, 'Fall transitions must never be promotable');
+
+  // Mini OffballAgent fixed-target state T mode (used by non-active teammates in Play)
+  const miniAgent = new OffballAgent();
+  miniAgent.reset({ x: -14, z: 0 }, { teamSide: 1, fieldLength: 52.5, fieldWidth: 68.0 });
+  const miniMove = miniAgent.stepWorld(0.1, {
+    worldPos: { x: -4, z: 0 },
+    worldHeading: -Math.PI * 0.5,
+    fixedTargetWorld: { x: -14, z: 0 },
+    teamSide: 1,
+    fieldLength: 52.5,
+    fieldWidth: 68.0
+  });
+  assert.equal(miniAgent.stateCode, 'T', 'Fixed-target OffballAgent must stay in state T');
+  assert.equal(miniMove.hasMove, true, 'Displaced teammate must move back toward spawn');
+  assert.ok(miniMove.moveX < -0.9, `Expected movement along -X toward spawn, got ${miniMove.moveX}`);
+
+  // Buffered in-possession kick released mid-transition (e.g. while Sb->Wb is running) must fire right after transition ends
+  const bufCtrl = new DynamicPoseController('standingBall');
+  bufCtrl.requestPose('walkingBall'); // 0.36s transition in progress
+  const bufMannequin = {
+    poseController: bufCtrl,
+    heading: Math.PI * 0.5,
+    agility: 3,
+    stamina: 3,
+    strength: 3,
+    technique: 3,
+    rootPosition: { x: 0, y: 0, z: 0 }
+  };
+  const bufPc = new PlayerController(bufMannequin);
+  // Hold A for 0.12s during Sb->Wb, then release while Sb->Wb is still running
+  bufPc.update(0.12, { moveX: 1, moveZ: 0, hasMove: true, pass: true, shoot: false, sprint: false }, true, null);
+  bufCtrl.update(0.12);
+  bufPc.update(0.02, { moveX: 1, moveZ: 0, hasMove: true, pass: false, shoot: false, sprint: false }, true, null);
+  assert.ok(bufPc.pendingPossessionKick !== null, 'Kick released mid-transition must be buffered, not dropped');
+  // Finish Sb->Wb transition, next update must fire releaseBall automatically
+  bufCtrl.update(0.30);
+  assert.equal(bufCtrl.isTransitioning(), false);
+  assert.equal(bufCtrl.currentPose, 'walkingBall');
+  bufPc.update(0.02, { moveX: 1, moveZ: 0, hasMove: true, pass: false, shoot: false, sprint: false }, true, null);
+  assert.equal(bufPc.pendingPossessionKick, null);
+  assert.equal(bufCtrl.transition?.customCurve, 'releaseBall', 'Buffered kick must trigger releaseBall immediately after transition');
+
+  // Shared manual player switch (button D): blocked when own team holds ball; toggles between 1st & 2nd closest to ball otherwise
+  const squad = [
+    { id: 'P1', x: -10, z: 0 },
+    { id: 'P2', x:   2, z: 0 },
+    { id: 'P3', x:   8, z: 0 }
+  ];
+  assert.equal(
+    selectManualSwitchPlayer({ x: 3, z: 0 }, squad, { activePlayerId: 'P2', teamHasBallControl: true }),
+    null,
+    'Manual switch D must be forbidden when a teammate controls the ball'
+  );
+  // Closest to ball (x=3) is P2, 2nd closest is P3: if P1 is active -> picks P2 (1st closest)
+  assert.equal(
+    selectManualSwitchPlayer({ x: 3, z: 0 }, squad, { activePlayerId: 'P1', teamHasBallControl: false })?.id,
+    'P2',
+    'Manual switch D must pick closest controllable player when not already active'
+  );
+  // If P2 (1st closest) is already active -> picks P3 (2nd closest)
+  assert.equal(
+    selectManualSwitchPlayer({ x: 3, z: 0 }, squad, { activePlayerId: 'P2', teamHasBallControl: false })?.id,
+    'P3',
+    'Manual switch D must toggle to 2nd closest controllable player when 1st closest is already active'
+  );
 }
 
 console.log('[PASS] Gameplay, ParamRegistry, goal physics & OffballAgent AI unit tests OK');

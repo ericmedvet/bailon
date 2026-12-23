@@ -11,6 +11,8 @@ export const SOUND_EVENTS = {
   BALL_CONTROL:    'ball.control',
   BALL_REBOUND:    'ball.rebound',
   BALL_DRIBBLE:    'ball.dribble',
+  BALL_POST:       'ball.post',
+  BALL_NET:        'ball.net',
   VOICE_COLLISION: 'voice.collision',
   VOICE_MAX_SHOT:  'voice.maxShot'
 };
@@ -38,6 +40,8 @@ export class SoundEngine {
     this.tabActive = true;
     this.lastDribbleTime = -1;
     this.lastBounceTime = -1;
+    this.lastPostTime = -1;
+    this.lastNetTime = -1;
 
     this._onUserGesture = () => this.unlock();
     if (typeof window !== 'undefined') {
@@ -78,6 +82,12 @@ export class SoundEngine {
         break;
       case SOUND_EVENTS.BALL_DRIBBLE:
         this.playDribbleTap({ ...event, ...coords });
+        break;
+      case SOUND_EVENTS.BALL_POST:
+        this.playGoalPost({ ...event, ...coords });
+        break;
+      case SOUND_EVENTS.BALL_NET:
+        this.playGoalNet({ ...event, ...coords });
         break;
       case SOUND_EVENTS.VOICE_COLLISION:
         this.playCollisionVocalization({ ...event, ...coords });
@@ -144,7 +154,7 @@ export class SoundEngine {
   }
 
   #createNoiseBuffer(ctx) {
-    const length = Math.floor(ctx.sampleRate * 0.25);
+    const length = Math.floor(ctx.sampleRate * 0.85);
     const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
     const data = buffer.getChannelData(0);
     // Lightly pink-tilted white noise for warmer leather/turf transients
@@ -438,6 +448,176 @@ export class SoundEngine {
       slapDecay: 0.013,
       slapGain: isRun ? 0.11 : isJuggle ? 0.10 : 0.07
     });
+  }
+
+  /**
+   * Plays a short, punchy hollow metallic post/crossbar clang whose amplitude scales
+   * strictly linearly with ball impact speed.
+   */
+  playGoalPost({ speed = null, energy = 0.5, x = 0, y = 1.2, z = 0 } = {}) {
+    if (!this.#isAudible()) return;
+    this.unlock();
+    if (!this.ctx || this.ctx.state !== 'running') return;
+
+    const now = this.ctx.currentTime;
+    if (now - this.lastPostTime < 0.045) return;
+    this.lastPostTime = now;
+
+    const linAmp = speed !== null
+      ? Math.max(0.04, Math.min(1.0, (Number(speed) || 0) / 28.0))
+      : this.#clamp01(energy);
+    if (linAmp <= 0.03) return;
+
+    const out = this.#createOutputNode(x, y, z);
+    if (!out) return;
+
+    // Layer 1: Hollow aluminum/steel cylindrical tube inharmonic modes (short resonant clang)
+    const baseHz = this.#jitter(315, 0.05);
+    const modes = [
+      { ratio: 1.00, wave: 'triangle', decay: 0.19, gain: 0.62 },
+      { ratio: 1.56, wave: 'sine',     decay: 0.15, gain: 0.44 },
+      { ratio: 2.38, wave: 'sine',     decay: 0.11, gain: 0.30 },
+      { ratio: 3.74, wave: 'sine',     decay: 0.065, gain: 0.19 }
+    ];
+    for (const m of modes) {
+      const osc = this.ctx.createOscillator();
+      osc.type = m.wave;
+      const f = this.#jitter(baseHz * m.ratio, 0.025);
+      osc.frequency.setValueAtTime(f * 1.015, now);
+      osc.frequency.exponentialRampToValueAtTime(f, now + 0.018);
+
+      const g = this.ctx.createGain();
+      const d = this.#jitter(m.decay, 0.07);
+      const peak = this.#jitter(m.gain * linAmp, 0.05);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(peak, now + 0.002);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + d);
+
+      osc.connect(g);
+      g.connect(out);
+      osc.start(now);
+      osc.stop(now + d + 0.015);
+    }
+
+    // Layer 2: Crisp leather-on-metal initial strike thud + bright metallic click
+    const thud = this.ctx.createOscillator();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(this.#jitter(195, 0.06), now);
+    thud.frequency.exponentialRampToValueAtTime(this.#jitter(72, 0.06), now + 0.032);
+    const thudGain = this.ctx.createGain();
+    thudGain.gain.setValueAtTime(0.0001, now);
+    thudGain.gain.linearRampToValueAtTime(0.48 * linAmp, now + 0.002);
+    thudGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.042);
+    thud.connect(thudGain);
+    thudGain.connect(out);
+    thud.start(now);
+    thud.stop(now + 0.05);
+
+    if (this.noiseBuffer) {
+      const click = this.ctx.createBufferSource();
+      click.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(this.#jitter(2300, 0.08), now);
+      bp.Q.setValueAtTime(2.4, now);
+
+      const cGain = this.ctx.createGain();
+      cGain.gain.setValueAtTime(0.0001, now);
+      cGain.gain.linearRampToValueAtTime(0.42 * linAmp, now + 0.0015);
+      cGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.020);
+
+      click.connect(bp);
+      bp.connect(cGain);
+      cGain.connect(out);
+      click.start(now, Math.random() * 0.25);
+      click.stop(now + 0.026);
+    }
+  }
+
+  /**
+   * Plays a soft, diffuse nylon-mesh rustle/brush when the ball rubs and settles into the goal net,
+   * with a gentle attack, downward-sweeping fibrous friction noise, and organic variable tail.
+   */
+  playGoalNet({ speed = null, energy = 0.5, x = 0, y = 1.0, z = 0 } = {}) {
+    if (!this.#isAudible()) return;
+    this.unlock();
+    if (!this.ctx || this.ctx.state !== 'running' || !this.noiseBuffer) return;
+
+    const now = this.ctx.currentTime;
+    if (now - this.lastNetTime < 0.09) return;
+    this.lastNetTime = now;
+
+    const linAmp = speed !== null
+      ? Math.max(0.10, Math.min(1.0, (Number(speed) || 0) / 24.0))
+      : this.#clamp01(energy);
+    if (linAmp <= 0.05) return;
+
+    const out = this.#createOutputNode(x, y, z);
+    if (!out) return;
+
+    // Variable organic duration (less sharp/fixed than a percussive hit)
+    const totalDur = this.#jitter(0.30 + 0.20 * linAmp, 0.18);
+    const attackDur = this.#jitter(0.032, 0.20);
+    const maxOffset = Math.max(0.01, this.noiseBuffer.duration - totalDur - 0.04);
+
+    // Layer 1: Fibrous mesh rustle (downward-swept bandpass noise with subtle knot-flutter AM)
+    const brushSrc = this.ctx.createBufferSource();
+    brushSrc.buffer = this.noiseBuffer;
+
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(this.#jitter(2150 + 650 * linAmp, 0.10), now);
+    bp.frequency.exponentialRampToValueAtTime(this.#jitter(860, 0.12), now + totalDur);
+    bp.Q.setValueAtTime(this.#jitter(0.95, 0.15), now);
+
+    // Gentle amplitude flutter simulating ball rubbing across mesh knots
+    const flutterGain = this.ctx.createGain();
+    flutterGain.gain.value = 0.84;
+    const lfo = this.ctx.createOscillator();
+    lfo.type = 'sine';
+    lfo.frequency.setValueAtTime(this.#jitter(21, 0.22), now);
+    const lfoDepth = this.ctx.createGain();
+    lfoDepth.gain.value = 0.16;
+    lfo.connect(lfoDepth);
+    lfoDepth.connect(flutterGain.gain);
+
+    const env = this.ctx.createGain();
+    const peakBrush = this.#jitter(0.46 * (0.28 + 0.72 * linAmp), 0.08);
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(peakBrush, now + attackDur);
+    env.gain.exponentialRampToValueAtTime(Math.max(0.001, peakBrush * 0.38), now + totalDur * 0.55);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + totalDur);
+
+    brushSrc.connect(bp);
+    bp.connect(flutterGain);
+    flutterGain.connect(env);
+    env.connect(out);
+
+    brushSrc.start(now, Math.random() * maxOffset);
+    brushSrc.stop(now + totalDur + 0.02);
+    lfo.start(now);
+    lfo.stop(now + totalDur + 0.02);
+
+    // Layer 2: Soft low-passed billow/tension pocket sound as the net absorbs momentum
+    const pocketSrc = this.ctx.createBufferSource();
+    pocketSrc.buffer = this.noiseBuffer;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(this.#jitter(460, 0.12), now);
+    lp.frequency.exponentialRampToValueAtTime(this.#jitter(190, 0.12), now + totalDur * 0.85);
+    lp.Q.setValueAtTime(0.7, now);
+
+    const pEnv = this.ctx.createGain();
+    const peakPocket = this.#jitter(0.32 * (0.25 + 0.75 * linAmp), 0.08);
+    pEnv.gain.setValueAtTime(0.0001, now);
+    pEnv.gain.linearRampToValueAtTime(peakPocket, now + attackDur * 1.25);
+    pEnv.gain.exponentialRampToValueAtTime(0.0001, now + totalDur * 0.88);
+
+    pocketSrc.connect(lp);
+    lp.connect(pEnv);
+    pEnv.connect(out);
+    pocketSrc.start(now, Math.random() * maxOffset);
+    pocketSrc.stop(now + totalDur + 0.02);
   }
 
   /**

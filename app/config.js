@@ -290,9 +290,14 @@ export const Config = {
     kickChargeDuration: 0.375,       // Seconds to reach 100% kick/pass charge
     maxKickAimAngleDeg: 45,          // Max left/right deflection from locked heading while charging
     passMinSpeed: 6.5,               // m/s at tap
-    passMaxSpeed: 15.5,              // m/s at full charge
+    passMaxSpeed: 22.0,              // m/s at full charge (low driven ground pass)
+    passMaxSpeedHigh: 44.0,          // m/s at full charge (high lofted aerial pass, blended by loftFactor)
     shootMinSpeed: 10.0,             // m/s at tap
-    shootMaxSpeedByStrength: [18.0, 20.5, 23.0, 25.5, 28.0], // Max shot speed for Strength 1..5 stars
+    shootMaxSpeedByStrength: [25.0, 27.5, 30.0, 32.5, 35.0], // Max shot speed for Strength 1..5 stars
+    passAssistConeDeg: 25,           // Max angular cone (deg) around stick aim to snap a Pass (A) to a teammate
+    shotAssistConeDeg: 25,           // Max angular cone (deg) outside goal mouth to snap a Shot (B) on target
+    aimAssistMaxFix5s: 0.95,         // Deterministic aim-fix interpolation weight at 5★ Technique (0..1)
+    aimAssistMinFactor1s: 0.40,      // 1★ Technique multiplier relative to 5★ aim-fix (linear 1★..5★ -> min..1.0)
     kickIgnoreSeconds: 0.28,         // Post-kick self-collision immunity (s)
     firstTouchChargeRange: 2.6,      // Max horizontal distance (m) to start charging a first-touch kick
     firstTouchCancelRange: 3.4,      // Cancel out-of-possession charge if ball moves farther than this (m)
@@ -317,8 +322,8 @@ export const Config = {
     clearanceMaxSpeed: 2.6,        // Max smooth separation speed (m/s)
     clearanceMargin: 0.04,         // Extra steady-state air gap (m) beyond live limb extents
     ballPairCooldown: 0.25,        // Cooldown (s) after a ball-mannequin rebound before re-triggering
-    ballControlReachExtra: 0.28,   // Extra foot-reach radius (m) when taking control of a free ball
-    ballFrontalConeDeg: 45,        // Arrival angle <= 45 deg: always controlled by upright mannequin
+    ballControlReachExtra: 0.42,   // Extra foot-reach radius (m) when taking control of a free ball
+    ballFrontalConeDeg: 65,        // Arrival angle <= 65 deg: always controlled by upright mannequin
     ballRearBlockDeg: 150,         // Arrival angle > 150 deg + high ball: never controlled
     ballReboundRestitution: 0.30,  // Damped restitution for ball rebound off mannequin capsule
     ballReboundTangentDamp: 0.72,  // Tangential speed retention on damped body rebound
@@ -366,6 +371,12 @@ export const Config = {
     thickness: 0.25,
     turnMargin: 1.35
   },
+  playField: {
+    length: 52.5, // Half-pitch length along X for Play tab (50% of 105m regulation length)
+    width: 68.0,  // Full regulation pitch width along Z (matching Tactics)
+    apron: 3.5,   // Turf apron outside lines around the single regulation goal (m)
+    goalSides: [1]
+  },
   fullField: {
     length: 105.0, // Standard regulation soccer pitch length along X (m)
     width: 68.0,   // Standard regulation soccer pitch width along Z (m)
@@ -384,7 +395,7 @@ export const Config = {
   ball: {
     radius: 0.11, // Standard size-5 soccer ball (~22 cm diameter)
     freePhysics: {
-      airDrag: 0.60,              // Aerodynamic drag slowing airborne free balls (1/s)
+      airDrag: 0.40,              // Aerodynamic drag slowing airborne free balls (1/s)
       groundRestitution: 0.62,    // Vertical bounce restitution on turf
       groundBounceFriction: 0.84, // Horizontal speed retained on each turf bounce
       rollingFriction: 4.0,       // Grass rolling deceleration (m/s^2)

@@ -999,9 +999,10 @@ export class OffballAgent {
   stepWorld(dt, {
     worldPos,
     worldHeading,
-    ballWorldPos,
+    ballWorldPos = null,
     ballVelWorld = { x: 0, z: 0 },
     ballCarrierWorldPos = null,
+    fixedTargetWorld = null,
     teamSide = 1,
     hasTeamPossession = false,
     formationId,
@@ -1025,7 +1026,13 @@ export class OffballAgent {
     this._moverAccum += safeDt;
 
     // 1. Planner tick (lower frequency f_plan(I); ZOH holds targetNorm between ticks)
-    if (!this._initialized || this._plannerAccum >= plannerPeriod) {
+    if (fixedTargetWorld) {
+      this.planner.state = OFFBALL_PLANNER_STATES.TARGET.id;
+      this.targetUrgent = false;
+      this.targetWorld.x = fixedTargetWorld.x;
+      this.targetWorld.z = fixedTargetWorld.z;
+      this.targetNorm = worldToTeamNormalized(fixedTargetWorld, teamSide, fieldLength, fieldWidth);
+    } else if (!this._initialized || this._plannerAccum >= plannerPeriod) {
       this._plannerAccum = this._initialized ? (this._plannerAccum % plannerPeriod) : 0;
       const ballNorm = worldToTeamNormalized(ballWorldPos, teamSide, fieldLength, fieldWidth);
       const ballVelNorm = {

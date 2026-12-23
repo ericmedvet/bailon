@@ -212,6 +212,7 @@ export class SceneRenderer {
 
     this.fieldLength = Config.field.length;
     this.fieldWidth = Config.field.width;
+    this.fieldGoalSides = [];
     this.fieldGroup = null;
     this.measurementGrid = null;
     this.measurementGridVisible = true;
@@ -265,20 +266,29 @@ export class SceneRenderer {
     this.setFieldDimensions(length || Config.field.length, Config.field.width);
   }
 
-  setFieldDimensions(length = Config.field.length, width = Config.field.width) {
+  setFieldDimensions(length = Config.field.length, width = Config.field.width, { goalSides = null } = {}) {
     const targetLength = length || Config.field.length;
     const targetWidth = width || Config.field.width;
+    const resolvedGoals = Array.isArray(goalSides)
+      ? [...goalSides]
+      : (targetLength >= 60 && targetWidth >= 40 ? [-1, 1] : []);
+    const sameGoals =
+      resolvedGoals.length === this.fieldGoalSides.length &&
+      resolvedGoals.every((s, idx) => s === this.fieldGoalSides[idx]);
+
     if (
       Math.abs(targetLength - this.fieldLength) < 0.001 &&
-      Math.abs(targetWidth - this.fieldWidth) < 0.001
+      Math.abs(targetWidth - this.fieldWidth) < 0.001 &&
+      sameGoals
     ) {
       return;
     }
 
     this.fieldLength = targetLength;
     this.fieldWidth = targetWidth;
+    this.fieldGoalSides = resolvedGoals;
     this.#disposeFieldGroup();
-    this.#setupField(this.fieldLength, this.fieldWidth);
+    this.#setupField(this.fieldLength, this.fieldWidth, this.fieldGoalSides);
 
     const maxSpan = Math.max(this.fieldLength, this.fieldWidth);
     this.camera.far = Math.max(120, maxSpan * 3.4);
@@ -310,10 +320,12 @@ export class SceneRenderer {
     }
   }
 
-  #setupField(length = Config.field.length, width = Config.field.width) {
+  #setupField(length = Config.field.length, width = Config.field.width, goalSides = []) {
     const { thickness } = Config.field;
     const isFullPitch = length >= 60 && width >= 40;
-    const apron = isFullPitch ? (Config.fullField?.apron ?? 3.5) : 0;
+    const hasGoals = goalSides.length > 0;
+    const isLargePitch = isFullPitch || length >= 40;
+    const apron = hasGoals ? (Config.fullField?.apron ?? 3.5) : 0;
     const slabLength = length + apron * 2;
     const slabWidth = width + apron * 2;
     this.fieldGroup = new THREE.Group();
@@ -337,7 +349,7 @@ export class SceneRenderer {
     this.fieldGroup.add(borderLines);
 
     const lineMaterial = new THREE.MeshBasicMaterial({ color: Config.colors.fieldLine });
-    const lineWidth = isFullPitch ? 0.14 : 0.05;
+    const lineWidth = isLargePitch ? 0.14 : 0.05;
     const yLine = 0.004;
 
     const addRectLine = (cx, cz, w, h) => {
@@ -347,39 +359,50 @@ export class SceneRenderer {
       this.fieldGroup.add(mesh);
     };
 
-    // Halfway line & center circle
-    addRectLine(0, 0, lineWidth, width);
-    const centerRadius = isFullPitch ? 9.15 : 1.0;
-    const circleMesh = new THREE.Mesh(
-      new THREE.RingGeometry(centerRadius - lineWidth, centerRadius, 64),
-      lineMaterial
-    );
-    circleMesh.rotation.x = -Math.PI * 0.5;
-    circleMesh.position.y = yLine;
-    this.fieldGroup.add(circleMesh);
+    const halfL = length * 0.5;
+    const halfW = width * 0.5;
 
     if (isFullPitch) {
-      const halfL = length * 0.5;
-      const halfW = width * 0.5;
-      // Touchlines & goal lines
+      // Halfway line & center circle (regulation full pitch)
+      addRectLine(0, 0, lineWidth, width);
+      const circleMesh = new THREE.Mesh(
+        new THREE.RingGeometry(9.15 - lineWidth, 9.15, 64),
+        lineMaterial
+      );
+      circleMesh.rotation.x = -Math.PI * 0.5;
+      circleMesh.position.y = yLine;
+      this.fieldGroup.add(circleMesh);
+
+      const spotMesh = new THREE.Mesh(new THREE.CircleGeometry(0.32, 20), lineMaterial);
+      spotMesh.rotation.x = -Math.PI * 0.5;
+      spotMesh.position.y = yLine;
+      this.fieldGroup.add(spotMesh);
+    } else if (!hasGoals) {
+      // Compact test pitch center line & small 1 m reference circle
+      addRectLine(0, 0, lineWidth, width);
+      const circleMesh = new THREE.Mesh(
+        new THREE.RingGeometry(1.0 - lineWidth, 1.0, 64),
+        lineMaterial
+      );
+      circleMesh.rotation.x = -Math.PI * 0.5;
+      circleMesh.position.y = yLine;
+      this.fieldGroup.add(circleMesh);
+    }
+
+    if (hasGoals) {
+      // Touchlines & endlines
       addRectLine(0, -halfW + lineWidth * 0.5, length, lineWidth);
       addRectLine(0,  halfW - lineWidth * 0.5, length, lineWidth);
       addRectLine(-halfL + lineWidth * 0.5, 0, lineWidth, width);
       addRectLine( halfL - lineWidth * 0.5, 0, lineWidth, width);
 
-      // Center spot
-      const spotMesh = new THREE.Mesh(new THREE.CircleGeometry(0.32, 20), lineMaterial);
-      spotMesh.rotation.x = -Math.PI * 0.5;
-      spotMesh.position.y = yLine;
-      this.fieldGroup.add(spotMesh);
-
-      // Penalty areas (16.5m x 40.32m), 6-yard goal areas (5.5m x 18.32m), and penalty spots (11m)
+      // Penalty areas (clamped cleanly on narrower training half-pitches), 6-yard boxes & spots
       const penDepth = 16.5;
-      const penHalfW = 20.16;
+      const penHalfW = Math.min(20.16, Math.max(10.5, halfW - 2.0));
       const boxDepth = 5.5;
-      const boxHalfW = 9.16;
+      const boxHalfW = Math.min(9.16, penHalfW - 2.5);
 
-      for (const side of [-1, 1]) {
+      for (const side of goalSides) {
         const goalX = side * halfL;
         const penInnerX = goalX - side * penDepth;
         const penMidX = goalX - side * (penDepth * 0.5);
@@ -399,14 +422,14 @@ export class SceneRenderer {
         this.fieldGroup.add(penSpot);
       }
 
-      this.#setupRegulationGoals(length);
+      this.#setupRegulationGoals(length, goalSides);
     }
 
-    this.#setupMeasurementGrid(length, width, isFullPitch);
+    this.#setupMeasurementGrid(length, width, isLargePitch);
     this.scene.add(this.fieldGroup);
   }
 
-  #setupRegulationGoals(length) {
+  #setupRegulationGoals(length, goalSides = [-1, 1]) {
     const g = Config.goals || {};
     const innerW = g.innerWidth ?? 7.32;
     const halfW = innerW * 0.5;
@@ -449,7 +472,7 @@ export class SceneRenderer {
       return new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
     };
 
-    for (const side of [-1, 1]) {
+    for (const side of goalSides) {
       const goalX = side * halfL;
       const backX = goalX + side * depth;
       const midX = goalX + side * (depth * 0.5);

@@ -88,6 +88,7 @@ export class Ball {
     this.freeVelocity = new THREE.Vector3(0, 0, 0);
     this.bounceAtFieldBounds = false;
     this.hasGoals = false;
+    this.goalSides = [-1, 1];
     this.releaseToFreePhysics = false;
     this.lastKickerId = null;
     this.kickIgnoreTimer = 0;
@@ -138,6 +139,7 @@ export class Ball {
     {
       bounceAtBounds = true,
       hasGoals = this.hasGoals,
+      goalSides = this.goalSides,
       fieldLength = Config.field.length,
       fieldWidth = Config.field.width
     } = {}
@@ -156,6 +158,7 @@ export class Ball {
     this._lastTrapDropBounceTr = null;
     this.bounceAtFieldBounds = Boolean(bounceAtBounds);
     this.hasGoals = Boolean(hasGoals);
+    this.goalSides = Array.isArray(goalSides) ? [...goalSides] : [-1, 1];
     this.fieldLength = fieldLength;
     this.fieldWidth = fieldWidth;
 
@@ -836,13 +839,19 @@ export class Ball {
     let postSoundEmitted = false;
 
     for (let s = 0; s < subSteps; s++) {
-      const airborne = this.freePosition.y > r + 0.002 || Math.abs(this.freeVelocity.y) > 0.001;
-      if (airborne) {
+      // Mutually exclusive airborne vs. grounded-rolling branch (eliminates the (r, r + 0.002] dead zone
+      // where neither gravity/drag nor rolling friction previously ran).
+      const groundedRolling =
+        this.freePosition.y <= r + 0.002 && Math.abs(this.freeVelocity.y) <= 0.001;
+      if (!groundedRolling) {
         this.freeVelocity.y += gravity * subDt;
         const drag = Math.exp(-airDrag * subDt);
         this.freeVelocity.x *= drag;
         this.freeVelocity.y *= drag;
         this.freeVelocity.z *= drag;
+      } else {
+        this.freePosition.y = r;
+        this.freeVelocity.y = 0;
       }
 
       this.freePosition.x += this.freeVelocity.x * subDt;
@@ -887,33 +896,35 @@ export class Ball {
           this.freeVelocity,
           r,
           this.fieldLength,
-          goalCfg
+          goalCfg,
+          this.goalSides
         );
-        if (goalHit && this.onSoundEvent && !postSoundEmitted && goalHit.impactSpeed > 0.6) {
+        if (goalHit && this.onSoundEvent && !postSoundEmitted && goalHit.impactSpeed > 0.5) {
           postSoundEmitted = true;
+          const isPost = goalHit.hit === 'post';
           this.onSoundEvent({
-            type: goalHit.hit === 'post' ? SOUND_EVENTS.BALL_KICK : SOUND_EVENTS.BALL_REBOUND,
-            action: 'shoot',
-            energy: Math.max(0.12, Math.min(1, goalHit.impactSpeed / 16.0)),
+            type: isPost ? SOUND_EVENTS.BALL_POST : SOUND_EVENTS.BALL_NET,
+            speed: goalHit.impactSpeed,
+            energy: Math.max(0.05, Math.min(1, goalHit.impactSpeed / (isPost ? 28.0 : 24.0))),
             position: { x: this.freePosition.x, y: this.freePosition.y, z: this.freePosition.z }
           });
         }
       }
 
-      // Soft invisible perimeter wall rebounds in test mode (goal mouth stays open when hasGoals is true)
+      // Soft invisible perimeter wall rebounds in test mode (goal mouth stays open on sides with a goal)
       if (this.bounceAtFieldBounds) {
-        const inGoalMouth = this.hasGoals &&
+        const inMouthYZ =
           Math.abs(this.freePosition.z) < goalHalfW - 0.01 &&
           this.freePosition.y < goalH - 0.01;
+        const openRight = this.hasGoals && inMouthYZ && this.goalSides.includes(1);
+        const openLeft = this.hasGoals && inMouthYZ && this.goalSides.includes(-1);
 
-        if (!inGoalMouth) {
-          if (this.freePosition.x > limX && this.freePosition.x < halfL + 0.5) {
-            this.freePosition.x = limX;
-            this.freeVelocity.x = -Math.abs(this.freeVelocity.x) * wallRestitution;
-          } else if (this.freePosition.x < -limX && this.freePosition.x > -halfL - 0.5) {
-            this.freePosition.x = -limX;
-            this.freeVelocity.x = Math.abs(this.freeVelocity.x) * wallRestitution;
-          }
+        if (!openRight && this.freePosition.x > limX && this.freePosition.x < halfL + 0.5) {
+          this.freePosition.x = limX;
+          this.freeVelocity.x = -Math.abs(this.freeVelocity.x) * wallRestitution;
+        } else if (!openLeft && this.freePosition.x < -limX && this.freePosition.x > -halfL - 0.5) {
+          this.freePosition.x = -limX;
+          this.freeVelocity.x = Math.abs(this.freeVelocity.x) * wallRestitution;
         }
         if (this.freePosition.z > limZ) {
           this.freePosition.z = limZ;
@@ -999,7 +1010,12 @@ export class Ball {
         ? poseController.transition.toPose
         : poseController.currentPose;
       const targetPhase = poseController.isTransitioning()
-        ? (poseController.transition.customCurve === 'trapInMotion' ? poseController.transition.livePhase : poseController.transition.toPhase)
+        ? (
+            poseController.transition.customCurve === 'trapInMotion' ||
+            poseController.transition.customCurve === 'shiftGait'
+              ? poseController.transition.livePhase
+              : poseController.transition.toPhase
+          )
         : poseController.phase;
       const targetLocal = this.#evaluatePoseBallLocalPos(targetPose, targetPhase);
 

@@ -1,28 +1,30 @@
 export const KEYMAP_PRESETS = {
   wasd: {
     id: 'wasd',
-    label: 'WASD + J/K/L',
+    label: 'WASD + J/K/L/O',
     keys: {
-      up:    { codes: ['KeyW'],                 cap: 'W' },
-      left:  { codes: ['KeyA'],                 cap: 'A' },
-      down:  { codes: ['KeyS'],                 cap: 'S' },
-      right: { codes: ['KeyD'],                 cap: 'D' },
-      pass:  { codes: ['KeyJ'],                 cap: 'J', role: 'A · Pass' },
-      shoot: { codes: ['KeyK'],                 cap: 'K', role: 'B · Shoot' },
-      sprint:{ codes: ['KeyL', 'ShiftLeft', 'ShiftRight'], cap: 'L / ⇧', role: 'C · Sprint' }
+      up:           { codes: ['KeyW'],                 cap: 'W' },
+      left:         { codes: ['KeyA'],                 cap: 'A' },
+      down:         { codes: ['KeyS'],                 cap: 'S' },
+      right:        { codes: ['KeyD'],                 cap: 'D' },
+      pass:         { codes: ['KeyJ'],                 cap: 'J', role: 'A · Pass' },
+      shoot:        { codes: ['KeyK'],                 cap: 'K', role: 'B · Shoot' },
+      sprint:       { codes: ['KeyL', 'ShiftLeft', 'ShiftRight'], cap: 'L / ⇧', role: 'C · Sprint' },
+      switchPlayer: { codes: ['KeyO'],                 cap: 'O', role: 'D · Switch' }
     }
   },
   arrows: {
     id: 'arrows',
-    label: 'Arrows + Z/X/C',
+    label: 'Arrows + Z/X/C/D',
     keys: {
-      up:    { codes: ['ArrowUp'],              cap: '↑' },
-      left:  { codes: ['ArrowLeft'],            cap: '←' },
-      down:  { codes: ['ArrowDown'],            cap: '↓' },
-      right: { codes: ['ArrowRight'],           cap: '→' },
-      pass:  { codes: ['KeyZ'],                 cap: 'Z', role: 'A · Pass' },
-      shoot: { codes: ['KeyX'],                 cap: 'X', role: 'B · Shoot' },
-      sprint:{ codes: ['KeyC', 'ShiftLeft', 'ShiftRight'], cap: 'C / ⇧', role: 'C · Sprint' }
+      up:           { codes: ['ArrowUp'],              cap: '↑' },
+      left:         { codes: ['ArrowLeft'],            cap: '←' },
+      down:         { codes: ['ArrowDown'],            cap: '↓' },
+      right:        { codes: ['ArrowRight'],           cap: '→' },
+      pass:         { codes: ['KeyZ'],                 cap: 'Z', role: 'A · Pass' },
+      shoot:        { codes: ['KeyX'],                 cap: 'X', role: 'B · Shoot' },
+      sprint:       { codes: ['KeyC', 'ShiftLeft', 'ShiftRight'], cap: 'C / ⇧', role: 'C · Sprint' },
+      switchPlayer: { codes: ['KeyD'],                 cap: 'D', role: 'D · Switch' }
     }
   }
 };
@@ -30,7 +32,7 @@ export const KEYMAP_PRESETS = {
 /**
  * Keyboard implementation of the InputProvider interface.
  * Produces normalized 8-way directional input plus A (Pass/Tackle), B (Shoot/Slide),
- * and C (Sprint) action states, ready to be swapped with a Gamepad or CPU provider.
+ * C (Sprint), and D (Switch) action states, shared across human-gamer and cpu-gamer parity.
  */
 export class KeyboardInputProvider {
   constructor(presetId = 'wasd') {
@@ -113,6 +115,7 @@ export class KeyboardInputProvider {
     const pass = this.#isActionActive('pass');
     const shoot = this.#isActionActive('shoot');
     const sprint = this.#isActionActive('sprint');
+    const switchPlayer = this.#isActionActive('switchPlayer');
 
     let moveX = (right ? 1 : 0) - (left ? 1 : 0);
     let moveZ = (down ? 1 : 0) - (up ? 1 : 0);
@@ -129,7 +132,8 @@ export class KeyboardInputProvider {
       pass,
       shoot,
       sprint,
-      activeActions: { up, down, left, right, pass, shoot, sprint }
+      switchPlayer,
+      activeActions: { up, down, left, right, pass, shoot, sprint, switchPlayer }
     };
   }
 }
@@ -141,6 +145,7 @@ export const GAMEPAD_MAPPING = {
   passButton: 0,    // B0 -> A · Pass
   shootButton: 2,   // B2 -> B · Shoot
   sprintButton: 7,  // B7 -> C · Sprint (digital or analog trigger)
+  switchButton: 4,  // B4 -> D · Switch
   triggerThreshold: 0.35
 };
 
@@ -177,12 +182,13 @@ export class GamepadInputProvider {
       pass: false,
       shoot: false,
       sprint: false,
+      switchPlayer: false,
       stickX: 0,
       stickY: 0,
       sprintValue: 0,
       connected: this.connected,
       gamepadId: this.gamepadId,
-      activeActions: { up: false, down: false, left: false, right: false, pass: false, shoot: false, sprint: false }
+      activeActions: { up: false, down: false, left: false, right: false, pass: false, shoot: false, sprint: false, switchPlayer: false }
     };
   }
 
@@ -298,6 +304,7 @@ export class GamepadInputProvider {
     const passBtn = this.#readButton(pad, GAMEPAD_MAPPING.passButton, 0.5);
     const shootBtn = this.#readButton(pad, GAMEPAD_MAPPING.shootButton, 0.5);
     const sprintBtn = this.#readButton(pad, GAMEPAD_MAPPING.sprintButton, GAMEPAD_MAPPING.triggerThreshold);
+    const switchBtn = this.#readButton(pad, GAMEPAD_MAPPING.switchButton, 0.5);
 
     this.latestState = {
       moveX,
@@ -306,6 +313,7 @@ export class GamepadInputProvider {
       pass: passBtn.pressed,
       shoot: shootBtn.pressed,
       sprint: sprintBtn.pressed,
+      switchPlayer: switchBtn.pressed,
       stickX,
       stickY,
       sprintValue: sprintBtn.value,
@@ -318,7 +326,8 @@ export class GamepadInputProvider {
         right: hasMove && moveX > 0.35,
         pass: passBtn.pressed,
         shoot: shootBtn.pressed,
-        sprint: sprintBtn.pressed
+        sprint: sprintBtn.pressed,
+        switchPlayer: switchBtn.pressed
       }
     };
     return this.latestState;

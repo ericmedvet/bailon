@@ -66,7 +66,7 @@ export const CONFIGURABLE_PARAMS = [
     label: 'Air Drag',
     description: 'Exponential aerodynamic drag rate slowing airborne free balls.',
     type: 'number',
-    default: 0.60,
+    default: 0.40,
     min: 0.00,
     max: 1.50,
     step: 0.05,
@@ -362,19 +362,33 @@ export const CONFIGURABLE_PARAMS = [
     unit: 'm/s',
     apply(v) { Config.player.passMinSpeed = v; }
   },
-  // Launch speed of a 100%-charged pass.
+  // Launch speed of a 100%-charged low ground pass (A).
   {
     id: 'player.passMaxSpeed',
     category: 'kicks',
-    label: 'Pass Max Speed',
-    description: 'Initial ball speed for a fully charged pass (A).',
+    label: 'Pass Max Speed (Low)',
+    description: 'Initial ball speed for a fully charged low ground pass (A).',
     type: 'number',
-    default: 15.5,
-    min: 10.0,
-    max: 24.0,
+    default: 22.0,
+    min: 12.0,
+    max: 32.0,
     step: 0.5,
     unit: 'm/s',
     apply(v) { Config.player.passMaxSpeed = v; }
+  },
+  // Launch speed of a 100%-charged high lofted pass (A), blended smoothly by loftFactor.
+  {
+    id: 'player.passMaxSpeedHigh',
+    category: 'kicks',
+    label: 'Pass Max Speed (High)',
+    description: 'Initial ball speed for a fully charged high lofted pass (A), blended smoothly by loft angle.',
+    type: 'number',
+    default: 44.0,
+    min: 20.0,
+    max: 55.0,
+    step: 1.0,
+    unit: 'm/s',
+    apply(v) { Config.player.passMaxSpeedHigh = v; }
   },
   // Launch speed of a minimum-charge tap shot.
   {
@@ -397,9 +411,9 @@ export const CONFIGURABLE_PARAMS = [
     label: 'Shot Max Speed (3★ Strength)',
     description: 'Full-charge shot speed for 3★ Strength (shifts the 1★–5★ Strength curve uniformly).',
     type: 'number',
-    default: 23.0,
-    min: 15.0,
-    max: 35.0,
+    default: 30.0,
+    min: 18.0,
+    max: 44.0,
     step: 0.5,
     unit: 'm/s',
     apply(v) {
@@ -412,6 +426,62 @@ export const CONFIGURABLE_PARAMS = [
         v + 2 * spread
       ];
     }
+  },
+  // Maximum angular half-cone around stick direction within which Pass (A) snaps toward a teammate.
+  {
+    id: 'player.passAssistConeDeg',
+    category: 'kicks',
+    label: 'Pass Assist Cone',
+    description: 'Max angular offset from stick direction to snap Pass (A) toward a teammate (0° = manual).',
+    type: 'number',
+    default: 25,
+    min: 0,
+    max: 45,
+    step: 5,
+    unit: '°',
+    apply(v) { Config.player.passAssistConeDeg = v; }
+  },
+  // Maximum angular offset outside the opponent goal mouth within which Shoot (B) pulls toward the frame.
+  {
+    id: 'player.shotAssistConeDeg',
+    category: 'kicks',
+    label: 'Shot Assist Cone',
+    description: 'Max angular offset outside the goal posts to pull Shoot (B) back on target (0° = manual).',
+    type: 'number',
+    default: 25,
+    min: 0,
+    max: 45,
+    step: 5,
+    unit: '°',
+    apply(v) { Config.player.shotAssistConeDeg = v; }
+  },
+  // Deterministic aim-assist interpolation weight toward the optimal target for a 5★ Technique player.
+  {
+    id: 'player.aimAssistMaxFix5s',
+    category: 'kicks',
+    label: 'Aim Assist Max Fix (5★)',
+    description: 'Interpolation weight toward the ideal pass/shot direction at 5★ Technique (1.0 = exact snap).',
+    type: 'number',
+    default: 0.95,
+    min: 0.50,
+    max: 1.00,
+    step: 0.05,
+    unit: null,
+    apply(v) { Config.player.aimAssistMaxFix5s = v; }
+  },
+  // Aim-assist multiplier for a 1★ Technique player relative to 5★ (linear scaling 1★..5★ -> min..1.0×).
+  {
+    id: 'player.aimAssistMinFactor1s',
+    category: 'kicks',
+    label: 'Aim Assist Min Factor (1★)',
+    description: 'Aim-assist multiplier at 1★ Technique relative to 5★ (scales linearly up to 1.0× at 5★).',
+    type: 'number',
+    default: 0.40,
+    min: 0.00,
+    max: 1.00,
+    step: 0.05,
+    unit: '×',
+    apply(v) { Config.player.aimAssistMinFactor1s = v; }
   },
   // Maximum horizontal distance from a free ball at which holding A/B starts arming a first-touch kick.
   {
@@ -540,9 +610,9 @@ export const CONFIGURABLE_PARAMS = [
     label: 'Ball Control Extra Reach',
     description: 'Extra horizontal foot reach added around the mannequin when trapping a free ball.',
     type: 'number',
-    default: 0.28,
+    default: 0.42,
     min: 0.00,
-    max: 0.60,
+    max: 0.80,
     step: 0.02,
     unit: 'm',
     apply(v) { Config.collisions.ballControlReachExtra = v; }
@@ -554,9 +624,9 @@ export const CONFIGURABLE_PARAMS = [
     label: 'Frontal Auto-Control Cone',
     description: 'Frontal arrival half-angle within which an upright player always controls the ball.',
     type: 'number',
-    default: 45,
+    default: 65,
     min: 15,
-    max: 90,
+    max: 110,
     step: 5,
     unit: '°',
     apply(v) { Config.collisions.ballFrontalConeDeg = v; }

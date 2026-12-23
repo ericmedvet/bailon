@@ -4,7 +4,8 @@ import { Ball } from '../ball.js';
 import { createActivePlayerRing, createHeightScaledBallRing } from '../renderer.js';
 import { CollisionEngine } from '../collisions.js';
 import { KEYMAP_PRESETS, KeyboardInputProvider, GamepadInputProvider } from '../input.js';
-import { PlayerController } from '../player.js';
+import { PlayerController, selectProbableReceiver, selectManualSwitchPlayer } from '../player.js';
+import { OffballAgent } from '../offball-agent.js';
 import { SOUND_EVENTS } from '../sound.js';
 import {
   createControlSection,
@@ -26,17 +27,35 @@ const BAR_PLACEMENT_OPTIONS = [
   { key: 'below',  label: 'Below' }
 ];
 
+const PLAY_IDLE_INPUT = Object.freeze({
+  moveX: 0,
+  moveZ: 0,
+  hasMove: false,
+  pass: false,
+  shoot: false,
+  sprint: false,
+  switchPlayer: false
+});
+
+const PLAY_SQUAD_SPAWNS = [
+  { id: 'PLAY_P1', label: 'P1', x: -14.0, z:   0.0, heading: Math.PI * 0.50 },
+  { id: 'PLAY_P2', label: 'P2', x:   0.0, z: -15.0, heading: Math.PI * 0.45 },
+  { id: 'PLAY_P3', label: 'P3', x:   9.0, z:  13.0, heading: Math.PI * 0.58 }
+];
+
 /**
- * Play tab: human keyboard control of a single player with live free-ball physics,
- * automatic ball control (free -> in-control), charge-and-aim passing/shooting
- * (in-control -> free), Stamina/Speed mechanics, and configurable HUD/Floating bars.
+ * Play tab: human control on a 52.5m x 68m half-pitch (50% length, full regulation width) with a
+ * regulation goal and 2+1 Blue teammates (mini Offball Agent in state T returning non-active
+ * teammates to their spawn positions), supporting live free-ball & goal physics, deterministic
+ * Technique-gated pass/shot aim assist, automatic active-player switching on pass release,
+ * first-touch kicks, SJb juggling trick, Stamina/Speed/Agility mechanics, and HUD bars.
  */
 export class PlayTab {
   constructor({ mannequin, ball, sceneRenderer, physicsWorld, soundEngine = null, paramRegistry = null }) {
     this.id = 'play';
     this.label = 'Play';
     this.managesSimulation = true;
-    this.capabilities = { sequences: true, physics: true, offballAgent: false, matchRules: false };
+    this.capabilities = { sequences: true, physics: true, offballAgent: true, matchRules: false };
 
     this.primaryMannequin = mannequin;
     this.primaryBall = ball;
@@ -45,18 +64,29 @@ export class PlayTab {
     this.soundEngine = soundEngine;
     this.paramRegistry = paramRegistry;
 
+    this.fieldLength = Config.playField?.length ?? 52.5;
+    this.fieldWidth = Config.playField?.width ?? 68.0;
+    this.goalSides = Config.playField?.goalSides || [1];
+
     this.keyboardProvider = new KeyboardInputProvider('wasd');
     this.gamepadProvider = new GamepadInputProvider(0, {
       onConnectionChange: () => this.#updateGamepadStatusBadge()
     });
     this.collisionEngine = new CollisionEngine();
-    this.playMannequin = null;
+    this.players = [];
+    this.activePlayerIndex = 0;
     this.playBall = null;
-    this.playerController = null;
-    this.lastVocalizedFallTr = null;
+    this._prevBallMode = 'free';
+    this._prevBallOwnerId = null;
+    this._autoSwitchPending = false;
+    this._autoSwitchTimer = 0;
+    this._autoSwitchKickerId = null;
+    this._switchStickLatch = null;
+    this._prevSwitchPressed = false;
+    this._goalResetTimer = 0;
 
     this.settings = {
-      inputMode: 'wasd' // 'wasd' | 'arrows' | 'gamepad1'
+      inputMode: 'gamepad1' // 'wasd' | 'arrows' | 'gamepad1'
     };
 
     this.rootEl = null;
@@ -85,6 +115,18 @@ export class PlayTab {
     this.powerBar = null;
   }
 
+  get playMannequin() {
+    return this.players[this.activePlayerIndex]?.mannequin || null;
+  }
+
+  get playerController() {
+    return this.players[this.activePlayerIndex]?.controller || null;
+  }
+
+  get activePlayer() {
+    return this.players[this.activePlayerIndex] || null;
+  }
+
   #getStaminaPlacement() {
     return Config.hud?.staminaBarPosition || 'bottom';
   }
@@ -94,7 +136,7 @@ export class PlayTab {
   }
 
   mount(container) {
-    if (!this.playMannequin) {
+    if (this.players.length === 0) {
       this.#createEntities();
     }
     if (!this.rootEl) {
@@ -127,18 +169,20 @@ export class PlayTab {
   onActivate() {
     this.primaryMannequin.setVisible(false);
     this.primaryBall.setEnabled(false);
-    this.sceneRenderer.setFieldLength(Config.field.length);
+    this.sceneRenderer.setFieldDimensions(this.fieldLength, this.fieldWidth, { goalSides: this.goalSides });
 
-    if (!this.playMannequin) {
+    if (this.players.length === 0) {
       this.#createEntities();
     }
 
-    this.playMannequin.syncAestheticsFrom(this.primaryMannequin, {
-      physical: !this.isRandomized,
-      sport: true,
-      kit: !this.isRandomized
-    });
-    this.playMannequin.setVisible(true);
+    for (const p of this.players) {
+      p.mannequin.syncAestheticsFrom(this.primaryMannequin, {
+        physical: !this.isRandomized,
+        sport: true,
+        kit: !this.isRandomized
+      });
+      p.mannequin.setVisible(true);
+    }
     this.playBall.setEnabled(true);
     this.isActive = true;
     this.#syncActiveInputProvider();
@@ -156,20 +200,23 @@ export class PlayTab {
 
   onDeactivate() {
     // Sync edited sport characteristics back to primary mannequin
-    if (this.playMannequin && this.primaryMannequin) {
-      this.primaryMannequin.setPreferredFoot(this.playMannequin.preferredFoot);
-      this.primaryMannequin.setStrength(this.playMannequin.strength);
-      this.primaryMannequin.setTechnique(this.playMannequin.technique);
-      this.primaryMannequin.setSpeed(this.playMannequin.speed);
-      this.primaryMannequin.setStamina(this.playMannequin.stamina);
-      this.primaryMannequin.setAgility(this.playMannequin.agility);
-      this.primaryMannequin.setIntelligence(this.playMannequin.intelligence);
+    const lead = this.playMannequin;
+    if (lead && this.primaryMannequin) {
+      this.primaryMannequin.setPreferredFoot(lead.preferredFoot);
+      this.primaryMannequin.setStrength(lead.strength);
+      this.primaryMannequin.setTechnique(lead.technique);
+      this.primaryMannequin.setSpeed(lead.speed);
+      this.primaryMannequin.setStamina(lead.stamina);
+      this.primaryMannequin.setAgility(lead.agility);
+      this.primaryMannequin.setIntelligence(lead.intelligence);
     }
 
     this.isActive = false;
     this.keyboardProvider.setEnabled(false);
     this.gamepadProvider.setEnabled(false);
-    this.playMannequin?.setVisible(false);
+    for (const p of this.players) {
+      p.mannequin.setVisible(false);
+    }
     this.playBall?.setEnabled(false);
     this.playerRing?.setVisible(false);
     this.ballMarkerRing?.setVisible(false);
@@ -183,22 +230,82 @@ export class PlayTab {
   }
 
   onReset() {
-    if (!this.playMannequin || !this.playBall || !this.playerController) return;
-    if (!this.isRandomized) {
-      this.playMannequin.syncAestheticsFrom(this.primaryMannequin, { physical: true, sport: false, kit: true });
-    }
-    this.playMannequin.clearCollisionMotion();
-    this.playMannequin.rootPosition.set(-2.2, 0, 0);
-    this.playMannequin.heading = Math.PI * 0.5;
-    this.playMannequin.poseController.reset('standing');
-    this.playMannequin.update(0);
+    if (this.players.length === 0 || !this.playBall) return;
+    this.activePlayerIndex = 0;
+    this._autoSwitchPending = false;
+    this._autoSwitchTimer = 0;
+    this._autoSwitchKickerId = null;
+    this._switchStickLatch = null;
+    this._prevSwitchPressed = false;
+    this._goalResetTimer = 0;
 
-    this.playerController.reset();
+    for (const p of this.players) {
+      if (!this.isRandomized) {
+        p.mannequin.syncAestheticsFrom(this.primaryMannequin, { physical: true, sport: false, kit: true });
+      }
+      p.mannequin.clearCollisionMotion();
+      p.mannequin.rootPosition.set(p.spawnX, 0, p.spawnZ);
+      p.mannequin.heading = p.spawnHeading;
+      p.mannequin.poseController.reset('standing');
+      p.mannequin.update(0);
+      p.controller.reset();
+      p.offballAgent.reset(
+        { x: p.spawnX, z: p.spawnZ },
+        {
+          teamSide: 1,
+          intelligence: p.mannequin.intelligence,
+          fieldLength: this.fieldLength,
+          fieldWidth: this.fieldWidth
+        }
+      );
+      p.lastVocalizedFallTr = null;
+    }
+
     this.collisionEngine.reset();
     this.#dropFreeBallInFront();
+    this._prevBallMode = this.playBall.mode;
+    this._prevBallOwnerId = null;
     this.#updateGroundMarkers();
     this.syncAll();
     this.#updateBarsAndStatus({ activeActions: {} });
+  }
+
+  #setActivePlayer(index) {
+    if (index < 0 || index >= this.players.length || index === this.activePlayerIndex) return;
+    const prev = this.players[this.activePlayerIndex];
+    if (prev) {
+      // Cancel any residual charge state on the previously active player
+      prev.controller.chargeAction = null;
+      prev.controller.chargeMode = null;
+      prev.controller.chargeLevel = 0;
+      prev.controller.pendingPossessionKick = null;
+      prev.controller.pendingFirstTouch = null;
+      prev.offballAgent.reset(
+        { x: prev.spawnX, z: prev.spawnZ },
+        {
+          teamSide: 1,
+          intelligence: prev.mannequin.intelligence,
+          fieldLength: this.fieldLength,
+          fieldWidth: this.fieldWidth
+        }
+      );
+    }
+    this.activePlayerIndex = index;
+    this.#syncSportCharacteristicsFrom(this.players[index].mannequin);
+  }
+
+  #syncSportCharacteristicsFrom(sourceMannequin) {
+    if (!sourceMannequin) return;
+    for (const p of this.players) {
+      if (p.mannequin === sourceMannequin) continue;
+      p.mannequin.setPreferredFoot(sourceMannequin.preferredFoot);
+      p.mannequin.setStrength(sourceMannequin.strength);
+      p.mannequin.setTechnique(sourceMannequin.technique);
+      p.mannequin.setSpeed(sourceMannequin.speed);
+      p.mannequin.setStamina(sourceMannequin.stamina);
+      p.mannequin.setAgility(sourceMannequin.agility);
+      p.mannequin.setIntelligence(sourceMannequin.intelligence);
+    }
   }
 
   syncAll() {
@@ -271,48 +378,264 @@ export class PlayTab {
   }
 
   onUpdate(dt) {
-    if (!this.playMannequin || !this.playBall || !this.playerController) return;
+    if (this.players.length === 0 || !this.playBall) return;
 
     const input = this.#getActiveInputProvider().getState();
-    if (input.pass || input.shoot || input.sprint) {
+    if (input.pass || input.shoot || input.sprint || input.switchPlayer) {
       this.soundEngine?.unlock();
     }
-    const hasBall = this.playBall.mode === 'in-control' && this.playBall.owner === this.playMannequin;
 
-    this.playerController.update(dt, input, hasBall, this.playBall);
-    this.playMannequin.update(dt);
-    this.playBall.update(dt);
-
-    // Vocalize any fall (GB/GF) on the Play mannequin (default medium intensity 0.5 when non-collision)
-    const activeTr = this.playMannequin.poseController.transition;
-    if (
-      activeTr &&
-      activeTr !== this.lastVocalizedFallTr &&
-      (activeTr.customCurve === 'fallToGroundBack' || activeTr.customCurve === 'fallToGroundFront')
-    ) {
-      this.lastVocalizedFallTr = activeTr;
-      this.soundEngine?.emit({
-        type: SOUND_EVENTS.VOICE_COLLISION,
-        kind: 'fall',
-        shoulderWidth: this.playMannequin.physique?.shoulderWidth || 'M',
-        fallPose: activeTr.toPose,
-        intensity: 0.5,
-        position: { x: this.playMannequin.rootPosition.x, y: 1.0, z: this.playMannequin.rootPosition.z }
-      });
+    // Manual player switch (button D — shared gamer logic): allowed when ball is free or held by opponent
+    const switchEdge = Boolean(input.switchPlayer) && !this._prevSwitchPressed;
+    this._prevSwitchPressed = Boolean(input.switchPlayer);
+    if (switchEdge) {
+      const teamHasBallControl =
+        this.playBall.mode === 'in-control' &&
+        this.players.some((p) => p.mannequin === this.playBall.owner);
+      if (!teamHasBallControl) {
+        const ballPos = this.playBall.mode === 'free'
+          ? this.playBall.freePosition
+          : (this.playBall.owner?.rootPosition || this.playBall.freePosition);
+        const allSnaps = this.players.map((p, idx) => ({
+          id: p.id,
+          idx,
+          x: p.mannequin.rootPosition.x,
+          z: p.mannequin.rootPosition.z
+        }));
+        const nextPlayer = selectManualSwitchPlayer(ballPos, allSnaps, {
+          activePlayerId: this.players[this.activePlayerIndex]?.id,
+          teamHasBallControl
+        });
+        if (nextPlayer && nextPlayer.idx !== this.activePlayerIndex) {
+          this._autoSwitchPending = false;
+          this._switchStickLatch = null;
+          this.#setActivePlayer(nextPlayer.idx);
+        }
+      }
     }
 
-    if (this.playBall.mode === 'free' && !this.playerController.suppressBallAutoControl) {
-      const events = this.collisionEngine.resolveBallMannequinCollisions(this.playBall, [this.playMannequin], dt);
-      if (this.soundEngine && events.length > 0) {
+    // Keep all 3 players aligned with any sidebar Sport Characteristics edit
+    this.#syncSportCharacteristicsFrom(this.players[0].mannequin);
+
+    // Filter residual pass stick direction briefly after an automatic player switch so the
+    // receiving player does not turn their back to the incoming pass; releases immediately as
+    // soon as the user releases the stick or steers >= 35 deg away from the residual direction.
+    let humanInput = input;
+    if (this._switchStickLatch) {
+      this._switchStickLatch.remaining -= dt;
+      const activeHasBall =
+        this.playBall.mode === 'in-control' && this.playBall.owner === this.playMannequin;
+      if (this._switchStickLatch.remaining <= 0 || activeHasBall || !input.hasMove) {
+        this._switchStickLatch = null;
+      } else {
+        const len = Math.hypot(input.moveX, input.moveZ);
+        const dot = len > 1e-4
+          ? (input.moveX / len) * this._switchStickLatch.dirX +
+            (input.moveZ / len) * this._switchStickLatch.dirZ
+          : 0;
+        if (dot < Math.cos((35 * Math.PI) / 180)) {
+          this._switchStickLatch = null;
+        } else {
+          humanInput = { ...input, moveX: 0, moveZ: 0, hasMove: false };
+        }
+      }
+    }
+
+    const active = this.players[this.activePlayerIndex];
+    const targetGoal = {
+      x: this.fieldLength * 0.5,
+      innerWidth: Config.goals?.innerWidth ?? 7.32
+    };
+    const teammatesForActive = this.players
+      .filter((p) => p !== active)
+      .map((p) => ({ id: p.id, x: p.mannequin.rootPosition.x, z: p.mannequin.rootPosition.z }));
+    const kickContext = { teammates: teammatesForActive, targetGoal };
+
+    const halfL = this.fieldLength * 0.5 - 0.5;
+    const halfW = this.fieldWidth * 0.5 - 0.5;
+
+    for (let i = 0; i < this.players.length; i++) {
+      const p = this.players[i];
+      const isHumanActive = i === this.activePlayerIndex;
+      const hasBall = this.playBall.mode === 'in-control' && this.playBall.owner === p.mannequin;
+
+      let ctrlInput = PLAY_IDLE_INPUT;
+      if (isHumanActive) {
+        ctrlInput = humanInput;
+      } else if (!hasBall) {
+        ctrlInput = p.offballAgent.stepWorld(dt, {
+          worldPos: p.mannequin.rootPosition,
+          worldHeading: p.mannequin.heading,
+          fixedTargetWorld: { x: p.spawnX, z: p.spawnZ },
+          teamSide: 1,
+          intelligence: p.mannequin.intelligence,
+          fieldLength: this.fieldLength,
+          fieldWidth: this.fieldWidth
+        });
+      }
+
+      p.controller.update(
+        dt,
+        ctrlInput,
+        hasBall,
+        this.playBall,
+        isHumanActive ? kickContext : null
+      );
+      p.mannequin.update(dt);
+      p.mannequin.rootPosition.x = Math.max(-halfL, Math.min(halfL, p.mannequin.rootPosition.x));
+      p.mannequin.rootPosition.z = Math.max(-halfW, Math.min(halfW, p.mannequin.rootPosition.z));
+
+      // Vocalize any fall (GB/GF)
+      const activeTr = p.mannequin.poseController.transition;
+      if (
+        activeTr &&
+        activeTr !== p.lastVocalizedFallTr &&
+        (activeTr.customCurve === 'fallToGroundBack' || activeTr.customCurve === 'fallToGroundFront')
+      ) {
+        p.lastVocalizedFallTr = activeTr;
+        this.soundEngine?.emit({
+          type: SOUND_EVENTS.VOICE_COLLISION,
+          kind: 'fall',
+          shoulderWidth: p.mannequin.physique?.shoulderWidth || 'M',
+          fallPose: activeTr.toPose,
+          intensity: 0.5,
+          position: { x: p.mannequin.rootPosition.x, y: 1.0, z: p.mannequin.rootPosition.z }
+        });
+      }
+    }
+
+    this.playBall.update(dt);
+
+    // Auto-return ball to pitch center 1.0 s after entering the goal (or escaping pitch bounds)
+    if (this.playBall.mode === 'free') {
+      const bp = this.playBall.freePosition;
+      const inGoalOrOut =
+        bp.x > this.fieldLength * 0.5 ||
+        Math.abs(bp.x) > this.fieldLength * 0.5 + 0.05 ||
+        Math.abs(bp.z) > this.fieldWidth * 0.5 + 0.05;
+      if (inGoalOrOut) {
+        this._goalResetTimer += dt;
+        if (this._goalResetTimer >= 1.0) {
+          this._goalResetTimer = 0;
+          this._autoSwitchPending = false;
+          this.playBall.launchFree(
+            { x: 0, y: 0.75, z: 0 },
+            { x: 0, y: 0, z: 0 },
+            {
+              bounceAtBounds: true,
+              hasGoals: true,
+              goalSides: this.goalSides,
+              fieldLength: this.fieldLength,
+              fieldWidth: this.fieldWidth
+            }
+          );
+        }
+      } else {
+        this._goalResetTimer = 0;
+      }
+    } else {
+      this._goalResetTimer = 0;
+    }
+
+    // Detect in-control -> free release (e.g. pass/shot) to schedule automatic switch to probable receiver
+    const curMode = this.playBall.mode;
+    const curOwnerId = curMode === 'in-control' ? (this.playBall.owner?.spawnConfig?.id || null) : null;
+    if (this._prevBallMode === 'in-control' && curMode === 'free') {
+      this._autoSwitchPending = true;
+      this._autoSwitchTimer = 0.22;
+      this._autoSwitchKickerId = this._prevBallOwnerId || this.playBall.lastKickerId;
+    } else if (curMode === 'in-control') {
+      this._autoSwitchPending = false;
+      this._switchStickLatch = null;
+      const ownerIdx = this.players.findIndex((p) => p.mannequin === this.playBall.owner);
+      if (ownerIdx >= 0 && ownerIdx !== this.activePlayerIndex) {
+        this.#setActivePlayer(ownerIdx);
+      }
+    }
+    this._prevBallMode = curMode;
+    this._prevBallOwnerId = curOwnerId;
+
+    // Automatic switch in team possession toward the teammate most likely to receive the released ball
+    if (this._autoSwitchPending && this.playBall.mode === 'free') {
+      this._autoSwitchTimer -= dt;
+      if (this._autoSwitchTimer <= 0) {
+        this._autoSwitchPending = false;
+        const allSnaps = this.players.map((p, idx) => ({
+          id: p.id,
+          idx,
+          x: p.mannequin.rootPosition.x,
+          z: p.mannequin.rootPosition.z
+        }));
+        const receiver = selectProbableReceiver(
+          this.playBall.freePosition,
+          this.playBall.freeVelocity,
+          allSnaps,
+          { kickerId: this._autoSwitchKickerId }
+        );
+        if (receiver && receiver.idx !== this.activePlayerIndex) {
+          this.#setActivePlayer(receiver.idx);
+          if (input.hasMove) {
+            const len = Math.hypot(input.moveX, input.moveZ);
+            if (len > 1e-4) {
+              this._switchStickLatch = {
+                dirX: input.moveX / len,
+                dirZ: input.moveZ / len,
+                remaining: 0.55
+              };
+            }
+          }
+        }
+      }
+    }
+
+    // Resolve mannequin-mannequin collisions across all 3 teammates
+    const allMannequins = this.players.map((p) => p.mannequin);
+    const colEvents = this.collisionEngine.resolveMannequinCollisions(allMannequins, dt);
+    if (this.soundEngine && colEvents.length > 0) {
+      let voiceIdx = 0;
+      for (const ev of colEvents) {
+        for (const v of (ev.vocalizations || ev.falls || [])) {
+          const rp = v.mannequin.rootPosition;
+          this.soundEngine.emit({
+            type: SOUND_EVENTS.VOICE_COLLISION,
+            shoulderWidth: v.mannequin.physique?.shoulderWidth || 'M',
+            kind: v.kind || 'fall',
+            fallPose: v.fallPose || 'groundBack',
+            intensity: v.intensity ?? 0.5,
+            position: { x: rp.x, y: 1.0, z: rp.z },
+            delaySec: voiceIdx === 0 ? 0 : 0.03 * voiceIdx
+          });
+          voiceIdx++;
+        }
+      }
+    }
+
+    // Resolve free-ball -> in-control & rebounds across all teammates
+    // (suppress auto-pickup only on the active player while armed for a first-touch kick)
+    if (this.playBall.mode === 'free') {
+      const eligibleMannequins = this.players
+        .filter((p, idx) => !(idx === this.activePlayerIndex && p.controller.suppressBallAutoControl))
+        .map((p) => p.mannequin);
+      const events = this.collisionEngine.resolveBallMannequinCollisions(this.playBall, eligibleMannequins, dt);
+      if (events.length > 0) {
         for (const ev of events) {
           const energy = Math.max(0.08, Math.min(1, (ev.relSpeed || 0) / 18.0));
-          const pos = this.playMannequin.rootPosition;
-          this.soundEngine.emit({
-            type: ev.controlled ? SOUND_EVENTS.BALL_CONTROL : SOUND_EVENTS.BALL_REBOUND,
-            energy,
-            isHigh: ev.variantCode === 'SH',
-            position: { x: pos.x, y: ev.ballHeight ?? 0.5, z: pos.z }
-          });
+          const mPos = ev.mannequin?.rootPosition || this.playBall.freePosition;
+          if (this.soundEngine) {
+            this.soundEngine.emit({
+              type: ev.controlled ? SOUND_EVENTS.BALL_CONTROL : SOUND_EVENTS.BALL_REBOUND,
+              energy,
+              isHigh: ev.variantCode === 'SH',
+              position: { x: mPos.x, y: ev.ballHeight ?? 0.5, z: mPos.z }
+            });
+          }
+          if (ev.controlled) {
+            const catcherIdx = this.players.findIndex((p) => p.mannequin === (ev.mannequin || this.playBall.owner));
+            if (catcherIdx >= 0) {
+              this._autoSwitchPending = false;
+              this.#setActivePlayer(catcherIdx);
+            }
+          }
         }
       }
     }
@@ -341,21 +664,42 @@ export class PlayTab {
 
   #createEntities() {
     const baseSpawn = Config.mannequins[0];
-    this.playMannequin = new Mannequin(this.sceneRenderer.scene, this.physicsWorld, {
-      ...baseSpawn,
-      id: 'PLAY_P1',
-      name: 'Human Player',
-      autoTurnAtBounds: false
+    this.players = PLAY_SQUAD_SPAWNS.map((sp) => {
+      const mannequin = new Mannequin(this.sceneRenderer.scene, this.physicsWorld, {
+        ...baseSpawn,
+        id: sp.id,
+        name: `Blue ${sp.label}`,
+        x: sp.x,
+        z: sp.z,
+        heading: sp.heading,
+        autoTurnAtBounds: false,
+        fieldLength: this.fieldLength,
+        fieldWidth: this.fieldWidth
+      });
+      mannequin.setVisible(false);
+      return {
+        id: sp.id,
+        label: sp.label,
+        spawnX: sp.x,
+        spawnZ: sp.z,
+        spawnHeading: sp.heading,
+        mannequin,
+        controller: new PlayerController(mannequin),
+        offballAgent: new OffballAgent(),
+        lastVocalizedFallTr: null
+      };
     });
-    this.playMannequin.setVisible(false);
+    this.activePlayerIndex = 0;
 
     this.playBall = new Ball(this.sceneRenderer.scene, this.physicsWorld);
     this.playBall.releaseToFreePhysics = true;
     this.playBall.bounceAtFieldBounds = true;
+    this.playBall.hasGoals = true;
+    this.playBall.goalSides = [...this.goalSides];
+    this.playBall.fieldLength = this.fieldLength;
+    this.playBall.fieldWidth = this.fieldWidth;
     this.playBall.onSoundEvent = (evt) => this.soundEngine?.emit(evt);
     this.playBall.setEnabled(false);
-
-    this.playerController = new PlayerController(this.playMannequin);
 
     this.playerRing = createActivePlayerRing({
       radius: 1.0,
@@ -377,17 +721,25 @@ export class PlayTab {
 
   #dropFreeBallInFront() {
     const m = this.playMannequin;
+    if (!m) return;
     const fx = Math.sin(m.heading);
     const fz = Math.cos(m.heading);
-    const maxX = Config.field.length * 0.5 - 0.8;
-    const maxZ = Config.field.width * 0.5 - 0.8;
+    const maxX = this.fieldLength * 0.5 - 1.2;
+    const maxZ = this.fieldWidth * 0.5 - 1.2;
     const bx = Math.max(-maxX, Math.min(maxX, m.rootPosition.x + fx * 2.2));
     const bz = Math.max(-maxZ, Math.min(maxZ, m.rootPosition.z + fz * 2.2));
 
+    this._autoSwitchPending = false;
     this.playBall.launchFree(
       { x: bx, y: 0.75, z: bz },
       { x: 0, y: 0, z: 0 },
-      { bounceAtBounds: true, fieldLength: Config.field.length, fieldWidth: Config.field.width }
+      {
+        bounceAtBounds: true,
+        hasGoals: true,
+        goalSides: this.goalSides,
+        fieldLength: this.fieldLength,
+        fieldWidth: this.fieldWidth
+      }
     );
   }
 
@@ -432,9 +784,10 @@ export class PlayTab {
     const actionsCol = document.createElement('div');
     actionsCol.className = 'flex-1 space-y-1';
     [
-      { key: 'pass',   badge: 'A', label: 'Pass' },
-      { key: 'shoot',  badge: 'B', label: 'Shoot' },
-      { key: 'sprint', badge: 'C', label: 'Sprint' }
+      { key: 'pass',         badge: 'A', label: 'Pass' },
+      { key: 'shoot',        badge: 'B', label: 'Shoot' },
+      { key: 'sprint',       badge: 'C', label: 'Sprint' },
+      { key: 'switchPlayer', badge: 'D', label: 'Switch' }
     ].forEach((act) => {
       const row = document.createElement('div');
       row.className = 'flex items-center justify-between gap-1.5';
@@ -495,13 +848,14 @@ export class PlayTab {
     stickCol.appendChild(stickWell);
     stickCol.appendChild(stickLbl);
 
-    // Gamepad action buttons (B0, B2, B7)
+    // Gamepad action buttons (B0, B2, B7, B4)
     const padBtnsCol = document.createElement('div');
     padBtnsCol.className = 'flex-1 space-y-1';
     [
-      { key: 'pass',   badge: 'A · Pass',   cap: 'B0', shape: 'rounded-full w-7' },
-      { key: 'shoot',  badge: 'B · Shoot',  cap: 'B2', shape: 'rounded-full w-7' },
-      { key: 'sprint', badge: 'C · Sprint', cap: 'B7', shape: 'rounded-md px-2' }
+      { key: 'pass',         badge: 'A · Pass',   cap: 'B0', shape: 'rounded-full w-7' },
+      { key: 'shoot',        badge: 'B · Shoot',  cap: 'B2', shape: 'rounded-full w-7' },
+      { key: 'sprint',       badge: 'C · Sprint', cap: 'B7', shape: 'rounded-md px-2' },
+      { key: 'switchPlayer', badge: 'D · Switch', cap: 'B4', shape: 'rounded-md px-2' }
     ].forEach((act) => {
       const row = document.createElement('div');
       row.className = 'flex items-center justify-between gap-1.5';
@@ -528,7 +882,7 @@ export class PlayTab {
 
     const hint = document.createElement('p');
     hint.className = 'text-[10px] leading-snug text-slate-500';
-    hint.textContent = 'Hold A/B to charge (or near free ball for 1st-touch) · Steer L/R · Pull back to loft · 2×C in Sb: Juggle.';
+    hint.textContent = 'Hold A/B to charge (or near free ball for 1st-touch) · Steer L/R · Pull back to loft · D: Switch · 2×C in Sb: Juggle.';
     ctrlSec.appendChild(hint);
 
     container.appendChild(ctrlSec);
@@ -553,21 +907,29 @@ export class PlayTab {
     }));
     container.appendChild(barsSec);
 
-    // 3. Sport Characteristics (Preferred Foot, Strength, Technique, Speed, Stamina, Agility)
-    this.sportControl = buildSportCharacteristicsSection(this.playMannequin);
+    // 3. Sport Characteristics (applies across all 2+1 Play squad teammates)
+    this.sportControl = buildSportCharacteristicsSection(this.players[0].mannequin);
     container.appendChild(this.sportControl.section);
 
     // 4. Physical + Kit Randomize / Uniform (preserves Sport Characteristics)
     const { section: physKitSec } = buildRandomizeUniformSection('Physical + Kit', {
       onRandomize: () => {
         this.isRandomized = true;
-        const profile = buildRandomMannequinProfile({ physical: true, sport: false, kit: true });
-        this.playMannequin?.syncAestheticsFrom(profile, { physical: true, sport: false, kit: true });
+        const kitProfile = buildRandomMannequinProfile({ physical: false, sport: false, kit: true });
+        for (const p of this.players) {
+          const physProfile = buildRandomMannequinProfile({ physical: true, sport: false, kit: false });
+          p.mannequin.syncAestheticsFrom(
+            { ...physProfile, ...kitProfile },
+            { physical: true, sport: false, kit: true }
+          );
+        }
         this.playBall?.update(0);
       },
       onUniform: () => {
         this.isRandomized = false;
-        this.playMannequin?.syncAestheticsFrom(this.primaryMannequin, { physical: true, sport: false, kit: true });
+        for (const p of this.players) {
+          p.mannequin.syncAestheticsFrom(this.primaryMannequin, { physical: true, sport: false, kit: true });
+        }
         this.playBall?.update(0);
       }
     });
@@ -841,12 +1203,13 @@ export class PlayTab {
     if (this.statusReadoutEl) {
       const poseLabel = Config.poses[m.poseController.currentPose]?.label || m.poseController.currentPose;
       const ballState = this.playBall.mode === 'in-control' ? 'IN CONTROL' : 'FREE';
+      const activeLbl = this.activePlayer?.label || 'P1';
       const lk = pc.lastKickSummary;
       const kickLine = lk
-        ? `Last: ${lk.action} ${lk.variant} ${lk.powerPct}% (${lk.speed} m/s, ${lk.angleDeg}°, ${lk.loft})`
+        ? `Last: ${lk.action} ${lk.variant} ${lk.powerPct}% (${lk.speed} m/s, ${lk.angleDeg}°, ${lk.loft}${lk.assisted ? ', fix' : ''})`
         : 'Last: —';
       this.statusReadoutEl.textContent =
-        `Pose: ${poseLabel}  |  Ball: ${ballState}\n` +
+        `Active: ${activeLbl} (${poseLabel})  |  Ball: ${ballState}\n` +
         `Stamina: ${stamPct}%${pc.isExhausted ? ' (recovering)' : ''}\n` +
         kickLine;
     }
