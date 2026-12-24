@@ -787,6 +787,27 @@ export class SceneRenderer {
     this.renderer.render(this.scene, this.camera);
   }
 
+  resize() {
+    this.#onResize();
+  }
+
+  /**
+   * Renders the scene from a locked fixed camera pose (disabling interactive orbit controls),
+   * used by non-interactive portrait preview tabs such as Players.
+   */
+  renderFixedCamera(camPos, lookAt, fovDeg = null) {
+    if (fovDeg !== null && this.camera && Math.abs(this.camera.fov - fovDeg) > 0.01) {
+      this.camera.fov = fovDeg;
+      this.camera.updateProjectionMatrix();
+    }
+    if (this.controls) {
+      this.controls.enabled = false;
+    }
+    this.camera.position.set(camPos.x, camPos.y, camPos.z);
+    this.camera.lookAt(lookAt.x, lookAt.y, lookAt.z);
+    this.renderer.render(this.scene, this.camera);
+  }
+
   #getViewportSize() {
     const width = this.container?.clientWidth || window.innerWidth;
     const height = this.container?.clientHeight || window.innerHeight;

@@ -1,0 +1,3 @@
+# Offline raw datasets fetched by tools/player-gen (not versioned; only compiled models & output JSON are tracked)
+tools/player-gen/raw/
+.DS_Store

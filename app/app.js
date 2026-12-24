@@ -11,6 +11,7 @@ import { PosesShowTab } from './tabs/poses-show-tab.js';
 import { CollisionsTab } from './tabs/collisions-tab.js';
 import { PlayTab } from './tabs/play-tab.js';
 import { TacticsTab } from './tabs/tactics-tab.js';
+import { PlayersTab } from './tabs/players-tab.js';
 import { ParamsTab } from './tabs/params-tab.js';
 
 /**
@@ -80,6 +81,7 @@ export class SimulationApp {
       new CollisionsTab(context),
       new PlayTab(context),
       new TacticsTab(context),
+      new PlayersTab(context),
       new ParamsTab(context)
     ];
   }
@@ -124,28 +126,54 @@ export class SimulationApp {
 
   #syncWorkspaceLayout() {
     const sidebar = document.getElementById('ui-sidebar');
+    const panelContainer = document.getElementById('tab-panel-container');
     const viewport = document.getElementById('viewport-container');
     const sidebarToggleBtn = document.getElementById('btn-sidebar-toggle');
     const isFull = Boolean(this.activeTab?.fullWidth);
+    const isWideLeft = this.activeTab?.layoutMode === 'wide-left';
 
     if (viewport) {
       viewport.classList.toggle('hidden', isFull);
+      viewport.classList.toggle('flex-1', !isWideLeft);
+      viewport.classList.toggle('min-w-0', !isWideLeft);
+      viewport.classList.toggle('w-[340px]', isWideLeft);
+      viewport.classList.toggle('lg:w-[400px]', isWideLeft);
+      viewport.classList.toggle('shrink-0', isWideLeft);
     }
     if (sidebar) {
       if (isFull) {
-        sidebar.classList.remove('hidden', 'w-80', 'shrink-0', 'border-r');
-        sidebar.classList.add('flex', 'w-full', 'flex-1');
+        sidebar.classList.remove('hidden', 'w-80', 'shrink-0', 'border-r', 'overflow-hidden', 'p-0');
+        sidebar.classList.add('flex', 'w-full', 'flex-1', 'overflow-y-auto', 'p-4');
+      } else if (isWideLeft) {
+        sidebar.classList.remove('hidden', 'w-80', 'w-full', 'shrink-0', 'overflow-y-auto', 'p-4');
+        sidebar.classList.add('flex', 'flex-1', 'min-w-0', 'border-r', 'overflow-hidden', 'p-0');
       } else {
-        sidebar.classList.remove('w-full', 'flex-1');
-        sidebar.classList.add('w-80', 'shrink-0', 'border-r');
+        sidebar.classList.remove('w-full', 'flex-1', 'min-w-0', 'overflow-hidden', 'p-0');
+        sidebar.classList.add('w-80', 'shrink-0', 'border-r', 'overflow-y-auto', 'p-4');
         sidebar.classList.toggle('hidden', Boolean(this.isSidebarCollapsed));
         sidebar.classList.toggle('flex', !this.isSidebarCollapsed);
       }
     }
+    if (panelContainer) {
+      panelContainer.classList.toggle('h-full', isWideLeft);
+      panelContainer.classList.toggle('space-y-2.5', !isWideLeft);
+    }
     if (sidebarToggleBtn) {
-      sidebarToggleBtn.disabled = isFull;
-      sidebarToggleBtn.classList.toggle('opacity-35', isFull);
-      sidebarToggleBtn.classList.toggle('pointer-events-none', isFull);
+      const disableToggle = isFull || isWideLeft;
+      sidebarToggleBtn.disabled = disableToggle;
+      sidebarToggleBtn.classList.toggle('opacity-35', disableToggle);
+      sidebarToggleBtn.classList.toggle('pointer-events-none', disableToggle);
+    }
+
+    if (!isFull) {
+      if (!isWideLeft) {
+        if (this.sceneRenderer.controls) {
+          this.sceneRenderer.controls.enabled = this.sceneRenderer.cameraMode === 'field';
+        }
+        this.sceneRenderer.syncActiveCameraFov();
+      }
+      this.sceneRenderer.resize();
+      requestAnimationFrame(() => this.sceneRenderer.resize());
     }
   }
 
@@ -339,6 +367,14 @@ export class SimulationApp {
           this.activeTab?.onUpdate?.(dt);
         }
         this.physicsWorld.step(dt);
+      }
+
+      if (typeof this.activeTab?.getFixedCameraPose === 'function') {
+        const fixedCam = this.activeTab.getFixedCameraPose(this.sceneRenderer);
+        if (fixedCam) {
+          this.sceneRenderer.renderFixedCamera(fixedCam.camPos, fixedCam.lookAt, fixedCam.fov ?? null);
+          return;
+        }
       }
 
       const cameraTarget = this.activeTab?.getCameraTarget?.() ?? this.mannequins[0]?.rootPosition;

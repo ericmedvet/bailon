@@ -1,0 +1,104 @@
+{
+  "physique": {
+    "totalHeightProbs": {
+      "XS": 0.10,
+      "S": 0.25,
+      "M": 0.30,
+      "L": 0.25,
+      "XL": 0.10
+    },
+    "hipRatioProbs": {
+      "S": 0.3333,
+      "M": 0.3334,
+      "L": 0.3333
+    },
+    "shoulderWidthProbs": {
+      "S": 0.3333,
+      "M": 0.3334,
+      "L": 0.3333
+    },
+    "pelvisWidthProbs": {
+      "S": 0.3333,
+      "M": 0.3334,
+      "L": 0.3333
+    },
+    "heightCm": {
+      "baseByPreset": {
+        "XS": 148,
+        "S": 164,
+        "M": 180,
+        "L": 198,
+        "XL": 215
+      },
+      "min": 148,
+      "max": 215,
+      "noiseRange": 4
+    },
+    "weightKg": {
+      "min": 55,
+      "max": 120,
+      "heightNormByPreset": {
+        "XS": 0.0,
+        "S": 0.25,
+        "M": 0.50,
+        "L": 0.75,
+        "XL": 1.0
+      },
+      "widthNormByPreset": {
+        "S": 0.0,
+        "M": 0.5,
+        "L": 1.0
+      },
+      "linearWeights": {
+        "totalHeight": 0.50,
+        "shoulderWidth": 0.25,
+        "pelvisWidth": 0.25
+      },
+      "noiseRange": 3
+    }
+  },
+  "aesthetics": {
+    "hairProbs": {
+      "none": 0.10,
+      "short": 0.35,
+      "quiff": 0.30,
+      "mohawk": 0.05,
+      "ponytail": 0.19,
+      "long": 0.01
+    },
+    "beardProbs": {
+      "none": 0.50,
+      "mustache": 0.06,
+      "short": 0.32,
+      "long": 0.12
+    },
+    "noseProbs": {
+      "small": 0.3333,
+      "medium": 0.3334,
+      "large": 0.3333
+    }
+  },
+  "sport": {
+    "roleProbs": {
+      "GK": 0.03,
+      "B": 0.37,
+      "M": 0.35,
+      "F": 0.25
+    },
+    "preferredFootProbs": {
+      "right": 0.75,
+      "left": 0.25
+    },
+    "totalStars": {
+      "mean": 18,
+      "stdDev": 3.0,
+      "min": 6,
+      "max": 30
+    },
+    "weightCorrelatedSkills": {
+      "peakProb": 0.50,
+      "minProb": 0.10
+    },
+    "remainingSkills": ["technique", "speed", "stamina", "intelligence"]
+  }
+}
