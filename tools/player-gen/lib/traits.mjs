@@ -59,16 +59,59 @@ export function buildWeightCorrelatedStarProbs(targetStar, peakProb = 0.50, minP
 }
 
 /**
- * Generates all non-name traits (physique, fake heightCm/weightKg, aesthetics, sport skills)
- * for a single player given a country row from `countries.csv` and `traits-probs.json`.
+ * Resolves `totalHeightProbs` for a given normalized country average height `u in [0, 1]`
+ * (0 = shortest country in countries.csv, 1 = tallest country):
+ *   - Each non-M preset (`XS`, `S`, `L`, `XL`) supports either a `[pLow, pHigh]` linear range
+ *     or a fixed scalar probability.
+ *   - `M` is computed automatically to complete the sum to 1.0 (unless explicitly supplied as scalar).
  */
-export function generatePlayerTraits(countryRow, traitsCfg, rng) {
+export function resolveTotalHeightProbs(totalHeightProbs, countryHeightU = 0.5) {
+  const u = Math.max(0, Math.min(1, Number(countryHeightU) || 0));
+  const resolved = {};
+  let nonMSum = 0;
+
+  for (const preset of ['XS', 'S', 'L', 'XL']) {
+    const spec = totalHeightProbs?.[preset];
+    let p = 0;
+    if (Array.isArray(spec) && spec.length >= 2) {
+      const pLow = Number(spec[0]) || 0;
+      const pHigh = Number(spec[1]) || 0;
+      p = Math.max(0, pLow + (pHigh - pLow) * u);
+    } else if (typeof spec === 'number') {
+      p = Math.max(0, spec);
+    }
+    resolved[preset] = p;
+    nonMSum += p;
+  }
+
+  resolved.M = Math.max(0, 1.0 - nonMSum);
+  return resolved;
+}
+
+/**
+ * Generates all non-name traits (physique, fake heightCm/weightKg, aesthetics, sport skills)
+ * for a single player given a country row from `countries.csv`, `traits-probs.json`, and
+ * optional `{ minAvgHeightCm, maxAvgHeightCm }` computed across `countries.csv`.
+ */
+export function generatePlayerTraits(countryRow, traitsCfg, rng, countryHeightBounds = null) {
   const phys = traitsCfg.physique;
   const aes = traitsCfg.aesthetics;
   const sport = traitsCfg.sport;
 
-  // 1. Physical mannequin presets (uniform)
-  const totalHeight = sampleWeightedMap(phys.totalHeightProbs, rng);
+  // 1. Physical mannequin presets (totalHeight conditioned on country avg_height_cm; others uniform)
+  let countryHeightU = 0.5;
+  const avgH = Number(countryRow?.avg_height_cm);
+  if (
+    Number.isFinite(avgH) &&
+    countryHeightBounds &&
+    Number.isFinite(countryHeightBounds.min) &&
+    Number.isFinite(countryHeightBounds.max) &&
+    countryHeightBounds.max > countryHeightBounds.min
+  ) {
+    countryHeightU = (avgH - countryHeightBounds.min) / (countryHeightBounds.max - countryHeightBounds.min);
+  }
+  const heightProbs = resolveTotalHeightProbs(phys.totalHeightProbs, countryHeightU);
+  const totalHeight = sampleWeightedMap(heightProbs, rng);
   const hipRatio = sampleWeightedMap(phys.hipRatioProbs, rng);
   const shoulderWidth = sampleWeightedMap(phys.shoulderWidthProbs, rng);
   const pelvisWidth = sampleWeightedMap(phys.pelvisWidthProbs, rng);
@@ -95,9 +138,10 @@ export function generatePlayerTraits(countryRow, traitsCfg, rng) {
   const wNoise = sampleInt(-(wCfg.noiseRange ?? 3), wCfg.noiseRange ?? 3, rng);
   const weightKg = Math.max(wMin, Math.min(wMax, Math.round(baseWeightKg + wNoise)));
 
-  // 4. Aesthetics: country-specific skinColor & hairColor (shared for hair & beard), uniform features
+  // 4. Aesthetics: country-specific skinColor (4 tones) & hairColor (shared for hair & beard), uniform features
   const skinColor = sampleWeightedMap(
     {
+      veryLight: Number(countryRow.skin_veryLight) || 0,
       light: Number(countryRow.skin_light) || 0,
       medium: Number(countryRow.skin_medium) || 0,
       dark: Number(countryRow.skin_dark) || 0

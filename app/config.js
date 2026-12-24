@@ -464,9 +464,10 @@ export const Config = {
     nose: 'medium'
   },
   skinPalette: [
-    { id: 'light',  label: 'Light',  hex: 0xd9a78b },
-    { id: 'medium', label: 'Medium', hex: 0xb07552 },
-    { id: 'dark',   label: 'Dark',   hex: 0x5c3824 }
+    { id: 'veryLight', label: 'Very Light', hex: 0xf1cfb8 },
+    { id: 'light',     label: 'Light',      hex: 0xd9a78b },
+    { id: 'medium',    label: 'Medium',     hex: 0xb07552 },
+    { id: 'dark',      label: 'Dark',       hex: 0x5c3824 }
   ],
   hairPalette: [
     { id: 'gray',       label: 'Gray',        hex: 0x94a3b8 },

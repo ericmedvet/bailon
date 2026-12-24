@@ -378,6 +378,13 @@ function runGenerate(flags) {
   const availableOnly = Boolean(flags['available-only']);
 
   const traitsCfg = JSON.parse(fs.readFileSync(TRAITS_JSON, 'utf8'));
+  // Compute min/max male average height across the full master countries.csv so normalization is invariant to --country
+  const masterCountries = loadCountries(null);
+  const avgHeights = masterCountries.map((c) => Number(c.avg_height_cm)).filter(Number.isFinite);
+  const countryHeightBounds = avgHeights.length > 0
+    ? { min: Math.min(...avgHeights), max: Math.max(...avgHeights) }
+    : null;
+
   const allCountries = loadCountries(flags.country);
   const countries = [];
   const modelsByCountry = new Map();
@@ -410,7 +417,7 @@ function runGenerate(flags) {
     const { firstNames, ngrams } = modelsByCountry.get(country.country_code);
     const firstName = generateFirstName(firstNames, rng);
     const lastName = generateLastName(ngrams, rng);
-    const traits = generatePlayerTraits(country, traitsCfg, rng);
+    const traits = generatePlayerTraits(country, traitsCfg, rng, countryHeightBounds);
 
     players.push({
       id: `PLR_${String(i + 1).padStart(5, '0')}`,

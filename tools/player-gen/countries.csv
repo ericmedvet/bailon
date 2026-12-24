@@ -1,26 +1,26 @@
-country_name,country_code,lang_code,wikidata_qid,skin_light,skin_medium,skin_dark,hair_gray,hair_blonde,hair_lightBrown,hair_darkBrown
-Argentina,AR,es,Q414,55,40,5,3,12,25,60
-France,FR,fr,Q142,58,20,22,3,14,28,55
-Spain,ES,es,Q29,65,31,4,3,10,27,60
-United Kingdom,GB,en,Q145,74,11,15,4,22,34,40
-Brazil,BR,pt,Q155,35,43,22,3,7,20,70
-Portugal,PT,pt,Q45,62,30,8,3,8,24,65
-Netherlands,NL,nl,Q29999,75,11,14,4,30,36,30
-Belgium,BE,nl,Q31,74,13,13,3,22,35,40
-Italy,IT,it,Q38,68,28,4,4,9,25,62
-Germany,DE,de,Q183,82,12,6,4,28,36,32
-Croatia,HR,hr,Q224,84,15,1,3,16,32,49
-Morocco,MA,ar,Q1028,20,68,12,3,2,10,85
-Colombia,CO,es,Q739,25,57,18,3,5,17,75
-Uruguay,UY,es,Q77,64,30,6,3,12,25,60
-Mexico,MX,es,Q96,22,74,4,3,3,12,82
-United States,US,en,Q30,58,24,18,4,18,30,48
-Japan,JP,ja,Q17,55,44,1,3,1,6,90
-Senegal,SN,fr,Q1041,1,9,90,2,1,4,93
-Switzerland,CH,de,Q39,80,15,5,4,22,34,40
-Iran,IR,fa,Q794,35,62,3,3,3,12,82
-Denmark,DK,da,Q756617,88,8,4,4,38,36,22
-South Korea,KR,ko,Q884,58,41,1,3,1,6,90
-Austria,AT,de,Q40,86,11,3,4,25,36,35
-Ecuador,EC,es,Q736,18,64,18,3,3,12,82
-Sweden,SE,sv,Q34,86,9,5,4,40,34,22
+country_name,country_code,lang_code,wikidata_qid,avg_height_cm,skin_veryLight,skin_light,skin_medium,skin_dark,hair_gray,hair_blonde,hair_lightBrown,hair_darkBrown
+Argentina,AR,es,Q414,175,18,42,35,5,3,12,25,60
+France,FR,fr,Q142,178,24,36,18,22,3,14,28,55
+Spain,ES,es,Q29,176,18,49,29,4,3,10,27,60
+United Kingdom,GB,en,Q145,178,44,30,11,15,4,22,34,40
+Brazil,BR,pt,Q155,175,10,28,40,22,3,7,20,70
+Portugal,PT,pt,Q45,174,14,48,30,8,3,8,24,65
+Netherlands,NL,nl,Q29999,184,48,27,11,14,4,30,36,30
+Belgium,BE,nl,Q31,179,40,34,13,13,3,22,35,40
+Italy,IT,it,Q38,177,18,50,28,4,4,9,25,62
+Germany,DE,de,Q183,180,46,36,12,6,4,28,36,32
+Croatia,HR,hr,Q224,181,34,50,15,1,3,16,32,49
+Morocco,MA,ar,Q1028,176,3,20,65,12,3,2,10,85
+Colombia,CO,es,Q739,172,5,22,55,18,3,5,17,75
+Uruguay,UY,es,Q77,174,22,42,30,6,3,12,25,60
+Mexico,MX,es,Q96,170,4,20,72,4,3,3,12,82
+United States,US,en,Q30,177,28,30,24,18,4,18,30,48
+Japan,JP,ja,Q17,172,34,42,23,1,3,1,6,90
+Senegal,SN,fr,Q1041,176,0,1,9,90,2,1,4,93
+Switzerland,CH,de,Q39,179,40,40,15,5,4,22,34,40
+Iran,IR,fa,Q794,175,5,32,60,3,3,3,12,82
+Denmark,DK,da,Q756617,182,58,30,8,4,4,38,36,22
+South Korea,KR,ko,Q884,175,38,40,21,1,3,1,6,90
+Austria,AT,de,Q40,179,44,42,11,3,4,25,36,35
+Ecuador,EC,es,Q736,167,2,18,62,18,3,3,12,82
+Sweden,SE,sv,Q34,181,60,26,9,5,4,40,34,22

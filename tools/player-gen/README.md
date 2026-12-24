@@ -6,7 +6,7 @@ Standalone zero-dependency Node.js CLI (`tools/player-gen/cli.mjs`) for building
 
 ## Directory Layout & Versioning
 
-- `countries.csv` *(versioned)* — Master table of the top-25 FIFA countries (`country_name`, `country_code`, `lang_code`, `wikidata_qid`) plus realistic per-country percentages for `skinColor` (`skin_light`, `skin_medium`, `skin_dark`) and `hairColor` (`hair_gray`, `hair_blonde`, `hair_lightBrown`, `hair_darkBrown`).
+- `countries.csv` *(versioned)* — Master table of the top-25 FIFA countries (`country_name`, `country_code`, `lang_code`, `wikidata_qid`, `avg_height_cm`) plus realistic per-country percentages for `skinColor` (`skin_veryLight`, `skin_light`, `skin_medium`, `skin_dark`) and `hairColor` (`hair_gray`, `hair_blonde`, `hair_lightBrown`, `hair_darkBrown`).
 - `traits-probs.json` *(versioned)* — Declarative probabilities and mapping rules for mannequin dimensions, fake `heightCm` / `weightKg`, head features, `preferredFoot`, weight-correlated `strength` / `agility`, and the Gaussian total-star budget.
 - `raw/` *(gitignored)* — Intermediate raw CSV files fetched online (`{CC}-names.csv` and `{lang}-nouns.csv`). Not committed to the repository.
 - `models/` *(versioned)* — Lightweight compiled name models (`{CC}-first-names.json` and `{CC}-ngrams-probs.json`) trained offline from `raw/`.
@@ -66,7 +66,7 @@ Each entry in `players[]` has the following columns:
 | Group | Columns | Generation Rule |
 | :--- | :--- | :--- |
 | **Identity** | `id`, `firstName`, `lastName`, `country` | Uniform country from `countries.csv`; empirical first name + trigram Markov surname |
-| **Physique** | `totalHeight` (`XS..XL`), `hipRatio`, `shoulderWidth`, `pelvisWidth` (`S/M/L`) | Uniform categorical presets matching `app/config.js` |
+| **Physique** | `totalHeight` (`XS..XL`), `hipRatio`, `shoulderWidth`, `pelvisWidth` (`S/M/L`) | `totalHeight`: `[pLow, pHigh]` linear ranges in `traits-probs.json` (`XS=[0.10,0.10]`, `S=[0.35,0.15]`, `L=[0.15,0.35]`, `XL=[0.10,0.10]`, with `M` completing `100%`) interpolated by normalized `avg_height_cm` from `countries.csv`; `hipRatio`, `shoulderWidth`, `pelvisWidth` uniform |
 | **Fake Metrics** | `heightCm`, `weightKg` | `heightCm`: mannequin preset (`148..215 cm`) ± `4 cm` noise (clamped `[148, 215]`). `weightKg`: linear combination of `totalHeight` (50%), `shoulderWidth` (25%), `pelvisWidth` (25%) from `55 kg` (`XS/*/S/S`) to `120 kg` (`XL/*/L/L`) ± `3 kg` noise (clamped `[55, 120]`), independent of `hipRatio` |
 | **Aesthetics** | `skinColor`, `hairColor`, `hair`, `beard`, `nose` | `skinColor` & `hairColor` (shared for hair & beard) from per-country percentages in `countries.csv`; `hair`, `beard`, `nose` uniform |
 | **Sport** | `role`, `preferredFoot`, `strength`, `technique`, `speed`, `stamina`, `agility`, `intelligence` | `role`: `GK` (3%), `B` (37%), `M` (35%), `F` (25%). `preferredFoot`: 75% `right` / 25% `left`. Total 6-skill stars drawn from `N(18, 3.0)` clamped `[6, 30]`. `strength` (direct) and `agility` (inverse) follow weight-correlated star distributions (`50%` at weight-proportional star, `10%` at farthest star, linear decay in between). Remaining 4 skills sampled uniformly among all `{1..5}^4` tuples matching the remaining star budget |
