@@ -1,4 +1,4 @@
-export const REFERENCE_LEG_LENGTH = 1.80 * 0.517;
+export const REFERENCE_LEG_LENGTH = 1.80 * 0.46;
 
 const TRAP_BALL_SHARED = {
   arcDip: 0.0,
@@ -443,7 +443,7 @@ export const Config = {
   // Categorical physique presets (XS/S/M/L/XL for totalHeight; S/M/L for the other 3 parameters)
   physiquePresets: {
     totalHeight:   { XS: 1.48, S: 1.64, M: 1.80, L: 1.98, XL: 2.15 }, // Overall height (m)
-    hipRatio:      { S: 0.42, M: 0.517, L: 0.61 }, // Hip-to-total-height ratio
+    hipRatio:      { S: 0.40, M: 0.46, L: 0.52 }, // Hip-to-total-height ratio
     shoulderWidth: { S: 0.32, M: 0.46, L: 0.64 }, // Shoulder width (m)
     pelvisWidth:   { S: 0.22, M: 0.31, L: 0.44 }  // Pelvis width (m)
   },
@@ -490,9 +490,13 @@ export const Config = {
     { id: 'green',  label: 'Green',    hex: 0x166534 }
   ],
   shirtModels: {
-    solid:           { label: 'Solid',     colorCount: 1, sleeveColorIndex: 0, patternId: 0 },
-    verticalStripes: { label: 'V-Stripes', colorCount: 2, sleeveColorIndex: 0, patternId: 1 },
-    horizontalBands: { label: 'H-Bands',   colorCount: 2, sleeveColorIndex: 1, patternId: 2 }
+    solid:           { label: 'Solid',     colorCount: 1, sleeveColorIndex: 0, leftSleeveColorIndex: 0, rightSleeveColorIndex: 0, patternId: 0 },
+    verticalStripes: { label: 'V-Stripes', colorCount: 2, sleeveColorIndex: 0, leftSleeveColorIndex: 0, rightSleeveColorIndex: 0, patternId: 1 },
+    horizontalBands: { label: 'H-Bands',   colorCount: 2, sleeveColorIndex: 1, leftSleeveColorIndex: 1, rightSleeveColorIndex: 1, patternId: 2 },
+    diagonalSplit:   { label: 'Diagonal',  colorCount: 2, sleeveColorIndex: 0, leftSleeveColorIndex: 1, rightSleeveColorIndex: 0, patternId: 3 },
+    horizontalSplit: { label: 'H-Split',   colorCount: 2, sleeveColorIndex: 0, leftSleeveColorIndex: 0, rightSleeveColorIndex: 0, waistColorIndex: 1, patternId: 4 },
+    verticalSplit:   { label: 'V-Split',   colorCount: 2, sleeveColorIndex: 0, leftSleeveColorIndex: 1, rightSleeveColorIndex: 0, patternId: 5 },
+    checkered:       { label: 'Checkers',  colorCount: 2, sleeveColorIndex: 0, leftSleeveColorIndex: 0, rightSleeveColorIndex: 0, patternId: 6 }
   },
   shortsModels: {
     short: { label: 'Short', coverage: 1 / 3 },
@@ -811,7 +815,7 @@ export const Config = {
   },
   // Single mannequin spawn configuration
   mannequins: [
-    { id: 'P1', name: 'Player 1', x: 0.0, z: 0.0, heading: 0.0, preferredFoot: 'right', strength: 3, technique: 3, speed: 3, stamina: 3, agility: 3, intelligence: 3, shirtColor: 0x2563eb, shortColor: 0x1e293b, pose: 'standing' }
+    { id: 'P1', name: 'Player 1', shirtNumber: 1, x: 0.0, z: 0.0, heading: 0.0, preferredFoot: 'right', strength: 3, technique: 3, speed: 3, stamina: 3, agility: 3, intelligence: 3, shirtColor: 0x2563eb, shortColor: 0x1e293b, pose: 'standing' }
   ],
   mannequinProportions: {
     headRadiusRatio: 0.155,

@@ -170,7 +170,7 @@ export class AestheticsTab {
     kitSection.appendChild(shirtModelRow.row);
 
     const shirtColorSlots = [];
-    for (let slotIndex = 0; slotIndex < 3; slotIndex++) {
+    for (let slotIndex = 0; slotIndex < 2; slotIndex++) {
       const slot = buildSwatchRow(`Color ${slotIndex + 1}`, `Shirt Color ${slotIndex + 1}`, Config.kitPalette, (hex) => {
         mannequin.setShirtColor(slotIndex, hex);
         this.#updateKitStyles();

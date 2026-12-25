@@ -198,11 +198,12 @@ export class PosesShowTab {
 
   #createShowcaseActors() {
     const baseSpawn = Config.mannequins[0];
-    this.actors = LANE_SPECS.map((spec) => {
+    this.actors = LANE_SPECS.map((spec, idx) => {
       const spawnCfg = {
         ...baseSpawn,
         id: spec.id,
         name: spec.id,
+        shirtNumber: idx + 1,
         x: spec.x,
         z: Z_MIN,
         heading: 0,

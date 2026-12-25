@@ -243,6 +243,7 @@ export class PlayersTab {
       ...baseSpawn,
       id: 'PLAYERS_PREVIEW',
       name: 'Player Preview',
+      shirtNumber: 1,
       x: 0,
       z: 0,
       heading: 0,

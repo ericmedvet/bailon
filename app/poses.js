@@ -2649,22 +2649,97 @@ export class DynamicPoseController {
         rightAnklePitch: 0,
         rightAnkleRoll: 0,
         flatFootBlend: 1.0,
-        // Crossed arms at chest height (left forearm slightly over right, clear of chest front face);
-        // lift elbows proportionally on short torsos so crossed forearms stay above the pelvis.
+        // Crossed arms at chest height: analytically place elbows & wrists from body dimensions so
+        // each wrist lands near the midpoint of the opposite forearm (x_W = -x_E / 3 -> x_E = 0.75 * dx_f)
+        // whenever arm length permits, and wrists simply approach the chest center on wide-shoulder / short-arm physiques.
         ...(() => {
-          const shortTorsoRatio = Math.max(
-            0,
-            Math.min(1, (d.upperArmLength + d.forearmRadius * 1.6 - d.chestHeight * 0.88) / Math.max(0.10, d.upperArmLength))
-          );
+          const solveCrossedArm = (sign, isUpper) => {
+            const Lu = Math.max(0.08, d.upperArmLength);
+            const Lf = Math.max(0.08, d.forearmLength);
+            const sOff = d.shoulderOffset;
+            const yShoulder = d.chestHeight * 0.42;
+            const zChestFront = d.torsoDepth * 0.5;
+
+            // Keep elbow comfortably at mid/lower chest height and always clear of the pelvis
+            const yElbowMin = -d.chestHeight * 0.34;
+            const yElbowDesired = Math.max(yElbowMin, yShoulder - Math.min(Lu * 0.80, d.chestHeight * 0.66));
+
+            const chestT = Math.max(0, Math.min(1, yElbowDesired / Math.max(0.05, d.chestHeight) + 0.5));
+            const chestHalfWAtE = 0.5 * lerp(d.chestBottomWidth, d.chestTopWidth, chestT);
+
+            // Ideal elbow lateral position xE = 0.75 * Lf * 0.97 places wrist at -xE/3 (midpoint of opposite forearm)
+            const xEIdeal = 0.75 * Lf * 0.97;
+            const xEMin = Math.max(chestHalfWAtE * 0.82, sOff - Lu * 0.45);
+            const xEMax = sOff + Lu * 0.46;
+            const xEAbs = Math.max(xEMin, Math.min(xEMax, xEIdeal));
+
+            // Ensure shoulder-to-elbow vector fits within Lu with enough forward Z clearance in front of chest
+            const dxU = xEAbs - sOff;
+            const minZElbow = zChestFront + d.upperArmRadius * 0.55;
+            const maxReachXY = Math.sqrt(Math.max(0.0004, Lu * Lu - Math.min(minZElbow * minZElbow, Lu * Lu * 0.75)));
+            let dyU = yElbowDesired - yShoulder;
+            const maxAbsDy = Math.sqrt(Math.max(0.0004, maxReachXY * maxReachXY - dxU * dxU));
+            if (Math.abs(dyU) > maxAbsDy) {
+              dyU = -maxAbsDy;
+            }
+            const yE = yShoulder + dyU;
+            const zE = Math.sqrt(Math.max(0.0004, Lu * Lu - dxU * dxU - dyU * dyU));
+
+            // Wrist target slightly in front of chest (left forearm stacked lightly above/in front of right)
+            const zWTarget = zChestFront + d.forearmRadius * (isUpper ? 2.55 : 1.45);
+            const yWTarget = yE + d.forearmRadius * (isUpper ? 1.15 : -0.25);
+
+            // Clamp dz/dy so forearm can reach horizontally toward the opposite side
+            const dyF = Math.max(-Lf * 0.45, Math.min(Lf * 0.45, yWTarget - yE));
+            const dzF = Math.max(-Lf * 0.55, Math.min(Lf * 0.55, zWTarget - zE));
+            const dxFAbs = Math.sqrt(Math.max(0.0004, Lf * Lf - dyF * dyF - dzF * dzF));
+
+            // Exact unit vectors u (shoulder->elbow) and f (elbow->wrist) in chest local frame
+            const ux = (sign * dxU) / Lu;
+            const uy = dyU / Lu;
+            const uz = zE / Lu;
+
+            const fx = (-sign * dxFAbs) / Lf;
+            const fy = dyF / Lf;
+            const fz = dzF / Lf;
+
+            // Exact 2-bone IK -> YXZ Euler (pitch, yaw, roll) + elbowPitch matching Mannequin.#updateArm
+            const cosElbow = Math.max(-0.999, Math.min(0.999, ux * fx + uy * fy + uz * fz));
+            const elbowPitch = Math.acos(cosElbow);
+
+            // Upper-arm local basis: Y_a = -u, Z_a = normalize(f - (u.f)*u), X_a = Y_a x Z_a
+            const yax = -ux;
+            const yay = -uy;
+            const yaz = -uz;
+
+            let zax = fx - cosElbow * ux;
+            let zay = fy - cosElbow * uy;
+            let zaz = fz - cosElbow * uz;
+            const zaLen = Math.hypot(zax, zay, zaz) || 1;
+            zax /= zaLen;
+            zay /= zaLen;
+            zaz /= zaLen;
+
+            const xay = yaz * zax - yax * zaz;
+
+            const shoulderPitch = Math.asin(Math.max(-0.999, Math.min(0.999, -zay)));
+            const shoulderYaw = Math.atan2(zax, zaz);
+            const shoulderRoll = Math.atan2(xay, yay);
+
+            return { shoulderPitch, shoulderYaw, shoulderRoll, elbowPitch };
+          };
+
+          const L = solveCrossedArm(1, true);
+          const R = solveCrossedArm(-1, false);
           return {
-            leftShoulderPitch: -0.44 - shortTorsoRatio * 0.84,
-            leftShoulderYaw: -1.18,
-            leftShoulderRoll: 0.34 + shortTorsoRatio * 0.44,
-            leftElbowPitch: 1.50,
-            rightShoulderPitch: -0.32 - shortTorsoRatio * 0.94,
-            rightShoulderYaw: 1.18,
-            rightShoulderRoll: -(0.34 + shortTorsoRatio * 0.44),
-            rightElbowPitch: 1.38
+            leftShoulderPitch: L.shoulderPitch,
+            leftShoulderYaw: L.shoulderYaw,
+            leftShoulderRoll: L.shoulderRoll,
+            leftElbowPitch: L.elbowPitch,
+            rightShoulderPitch: R.shoulderPitch,
+            rightShoulderYaw: R.shoulderYaw,
+            rightShoulderRoll: R.shoulderRoll,
+            rightElbowPitch: R.elbowPitch
           };
         })(),
         translationalSpeed: 0.0

@@ -227,6 +227,7 @@ export class PlayTab {
     this.primaryMannequin.setVisible(true);
     this.primaryBall.setEnabled(true);
     this.primaryBall.update(0);
+    this.sceneRenderer.setFieldDimensions(Config.field.length, Config.field.width);
   }
 
   onReset() {
@@ -664,11 +665,12 @@ export class PlayTab {
 
   #createEntities() {
     const baseSpawn = Config.mannequins[0];
-    this.players = PLAY_SQUAD_SPAWNS.map((sp) => {
+    this.players = PLAY_SQUAD_SPAWNS.map((sp, idx) => {
       const mannequin = new Mannequin(this.sceneRenderer.scene, this.physicsWorld, {
         ...baseSpawn,
         id: sp.id,
         name: `Blue ${sp.label}`,
+        shirtNumber: idx + 1,
         x: sp.x,
         z: sp.z,
         heading: sp.heading,

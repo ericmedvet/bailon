@@ -9,6 +9,7 @@ import {
   createShortsThighMaterial,
   createSocksShinMaterial,
   getShirtSleeveColor,
+  getShirtWaistColor,
   syncKitMaterials
 } from './kit.js';
 
@@ -211,6 +212,7 @@ export class Mannequin {
     this.headFeatures = { ...Config.defaultHeadFeatures, ...(spawnConfig.headFeatures || {}) };
     this.appearance = this.#createInitialAppearance();
     this.kit = this.#createInitialKit();
+    this.shirtNumber = spawnConfig.shirtNumber !== undefined ? spawnConfig.shirtNumber : 1;
     this.dimensions = computeBodyDimensions(this.physique);
 
     this.rootPosition = new THREE.Vector3(spawnConfig.x, 0, spawnConfig.z);
@@ -228,8 +230,9 @@ export class Mannequin {
     this.#syncRunSpeedMultiplier();
 
     this.materials = {
-      shirt: createShirtChestMaterial(this.kit.shirt, this.dimensions),
-      sleeve: createShirtSleeveMaterial(this.kit.shirt),
+      shirt: createShirtChestMaterial(this.kit.shirt, this.dimensions, this.shirtNumber),
+      sleeveLeft: createShirtSleeveMaterial(this.kit.shirt, 'left'),
+      sleeveRight: createShirtSleeveMaterial(this.kit.shirt, 'right'),
       short: new THREE.MeshStandardMaterial({ color: this.kit.shorts.color, roughness: 0.65 }),
       shortsThigh: createShortsThighMaterial(this.kit.shorts, this.dimensions),
       socksShin: createSocksShinMaterial(this.kit.socks, this.dimensions),
@@ -483,6 +486,11 @@ export class Mannequin {
     this.#syncKitVisuals();
   }
 
+  setShirtNumber(number) {
+    this.shirtNumber = number;
+    this.#syncKitVisuals();
+  }
+
   setShortsModel(modelKey) {
     if (!Config.shortsModels[modelKey]) return;
     this.kit.shorts.model = modelKey;
@@ -681,7 +689,7 @@ export class Mannequin {
   }
 
   #syncKitVisuals() {
-    syncKitMaterials(this.materials, this.kit, this.dimensions, this.appearance.skinColor);
+    syncKitMaterials(this.materials, this.kit, this.dimensions, this.appearance.skinColor, this.shirtNumber);
     this.#updateBridgeColors();
   }
 
@@ -755,7 +763,7 @@ export class Mannequin {
         height: d.upperArmLength,
         bottomD: d.upperArmRadius * 1.55,
         topD: d.upperArmRadius * 2.35
-      }, m.sleeve);
+      }, side === 'left' ? m.sleeveLeft : m.sleeveRight);
       this.#createPrismPart(`${side}Forearm`, {
         bottomW: d.forearmRadius * 1.25,
         topW: d.forearmRadius * 2.05,
@@ -873,7 +881,7 @@ export class Mannequin {
           ringA: shoulderRingA,
           partB: `${side}UpperArm`,
           ringB: shoulderRingB,
-          colorRole: 'sleeve'
+          colorRole: side === 'left' ? 'sleeveLeft' : 'sleeveRight'
         },
         {
           partA: `${side}Forearm`,
@@ -936,8 +944,9 @@ export class Mannequin {
   }
 
   #resolveBridgeColor(bridge) {
-    if (bridge.colorRole === 'waist') return this.kit.shirt.colors[0];
-    if (bridge.colorRole === 'sleeve') return getShirtSleeveColor(this.kit.shirt);
+    if (bridge.colorRole === 'waist') return getShirtWaistColor(this.kit.shirt);
+    if (bridge.colorRole === 'sleeveLeft') return getShirtSleeveColor(this.kit.shirt, 'left');
+    if (bridge.colorRole === 'sleeveRight' || bridge.colorRole === 'sleeve') return getShirtSleeveColor(this.kit.shirt, 'right');
     if (bridge.colorRole === 'shorts') return this.kit.shorts.color;
     if (bridge.colorRole === 'socks') return this.kit.socks.color;
     if (bridge.colorRole === 'skin') return this.appearance.skinColor;

@@ -13,21 +13,148 @@ export function getSocksModelConfig(modelKey) {
   return Config.socksModels[modelKey] || Config.socksModels.long;
 }
 
-export function getShirtSleeveColor(shirtKit) {
+export function getShirtSleeveColor(shirtKit, side = 'right') {
   const model = getShirtModelConfig(shirtKit.model);
-  return shirtKit.colors[model.sleeveColorIndex] ?? shirtKit.colors[0];
+  const idx = side === 'left'
+    ? (model.leftSleeveColorIndex ?? model.sleeveColorIndex ?? 0)
+    : (model.rightSleeveColorIndex ?? model.sleeveColorIndex ?? 0);
+  return shirtKit.colors[idx] ?? shirtKit.colors[0];
+}
+
+export function getShirtWaistColor(shirtKit) {
+  const model = getShirtModelConfig(shirtKit.model);
+  const idx = model.waistColorIndex ?? 0;
+  return shirtKit.colors[idx] ?? shirtKit.colors[0];
+}
+
+function relativeLuminance(hex) {
+  const r8 = ((hex >> 16) & 0xff) / 255;
+  const g8 = ((hex >> 8) & 0xff) / 255;
+  const b8 = (hex & 0xff) / 255;
+  const lin = (c) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  return 0.2126 * lin(r8) + 0.7152 * lin(g8) + 0.0722 * lin(b8);
+}
+
+/**
+ * Picks the color from Config.kitPalette with the highest WCAG contrast ratio against `bgHex`.
+ */
+export function getBestContrastKitColor(bgHex) {
+  const bgLum = relativeLuminance(bgHex);
+  let bestHex = 0xf8fafc;
+  let bestRatio = -1;
+  for (const entry of Config.kitPalette || []) {
+    const lum = relativeLuminance(entry.hex);
+    const ratio = (Math.max(bgLum, lum) + 0.05) / (Math.min(bgLum, lum) + 0.05);
+    if (ratio > bestRatio) {
+      bestRatio = ratio;
+      bestHex = entry.hex;
+    }
+  }
+  return bestHex;
+}
+
+const JERSEY_NUMBER_TEX_CACHE = new Map();
+let EMPTY_NUMBER_TEX = null;
+
+function getEmptyNumberTexture() {
+  if (!EMPTY_NUMBER_TEX) {
+    EMPTY_NUMBER_TEX = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
+    EMPTY_NUMBER_TEX.needsUpdate = true;
+  }
+  return EMPTY_NUMBER_TEX;
+}
+
+/**
+ * Procedurally renders a bold jersey number mask onto a cached 256x256 CanvasTexture
+ * (white glyph on black background) sized so a wide 2-digit number like "88" fills the
+ * back number box with a small inner margin, while single digits stay centered at matching scale.
+ */
+export function getJerseyNumberMaskTexture(shirtNumber) {
+  const label = shirtNumber !== null && shirtNumber !== undefined && String(shirtNumber).trim() !== ''
+    ? String(shirtNumber).trim()
+    : '';
+  if (!label) return getEmptyNumberTexture();
+
+  if (JERSEY_NUMBER_TEX_CACHE.has(label)) {
+    return JERSEY_NUMBER_TEX_CACHE.get(label);
+  }
+
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    return getEmptyNumberTexture();
+  }
+
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return getEmptyNumberTexture();
+
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, size, size);
+
+  const fontSize = 188;
+  ctx.font = `900 ${fontSize}px "Arial Black", "Impact", "Inter", system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+
+  const padX = size * 0.08;
+  const maxInnerW = size - padX * 2;
+  const refWidth88 = Math.max(1, ctx.measureText('88').width);
+  const labelWidth = Math.max(1, ctx.measureText(label).width);
+
+  // Calibrate horizontal scale against "88" so 2-digit wide numbers fill the box cleanly
+  // and single-digit numbers preserve the exact same crisp glyph proportion, centered.
+  const baseScaleX = Math.min(1.0, maxInnerW / refWidth88);
+  const scaleX = Math.min(baseScaleX, maxInnerW / labelWidth);
+
+  const metrics = ctx.measureText(label);
+  const ascent = metrics.actualBoundingBoxAscent || fontSize * 0.72;
+  const descent = metrics.actualBoundingBoxDescent || fontSize * 0.04;
+  const glyphH = Math.max(1, ascent + descent);
+  const maxInnerH = size * 0.84;
+  const scaleY = Math.min(1.0, maxInnerH / glyphH);
+  const baselineY = (ascent - descent) * 0.5;
+
+  ctx.save();
+  ctx.translate(size * 0.5, size * 0.5);
+  ctx.scale(scaleX, scaleY);
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 7;
+  ctx.strokeText(label, 0, baselineY);
+  ctx.fillText(label, 0, baselineY);
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.flipY = true;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = 4;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+
+  JERSEY_NUMBER_TEX_CACHE.set(label, tex);
+  return tex;
 }
 
 /**
  * Creates a PBR material for the chest prism using procedural vector patterns in GLSL.
- * Includes a solid primary-color central box on the back face for future jersey numbers.
+ * Includes a solid primary-color central box on the back face displaying a high-contrast jersey number.
  */
-export function createShirtChestMaterial(shirtKit, dimensions) {
+export function createShirtChestMaterial(shirtKit, dimensions, shirtNumber = null) {
   const model = getShirtModelConfig(shirtKit.model);
+  const hasNum = shirtNumber !== null && shirtNumber !== undefined && String(shirtNumber).trim() !== '';
   const uniforms = {
     uKitColor1: { value: new THREE.Color(shirtKit.colors[0]) },
     uKitColor2: { value: new THREE.Color(shirtKit.colors[1]) },
-    uKitColor3: { value: new THREE.Color(shirtKit.colors[2]) },
+    uKitColor3: { value: new THREE.Color(shirtKit.colors[2] ?? shirtKit.colors[0]) },
+    uNumberColor: { value: new THREE.Color(getBestContrastKitColor(shirtKit.colors[0])) },
+    uNumberTex: { value: getJerseyNumberMaskTexture(shirtNumber) },
+    uHasNumber: { value: hasNum ? 1.0 : 0.0 },
     uKitPattern: { value: model.patternId },
     uChestBottomW: { value: dimensions.chestBottomWidth },
     uChestTopW: { value: dimensions.chestTopWidth },
@@ -40,7 +167,7 @@ export function createShirtChestMaterial(shirtKit, dimensions) {
   });
 
   material.userData.kitUniforms = uniforms;
-  material.customProgramCacheKey = () => 'bailon-shirt-chest-v2';
+  material.customProgramCacheKey = () => 'bailon-shirt-chest-v4';
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
 
@@ -67,6 +194,9 @@ varying vec3 vKitLocalNormal;
 uniform vec3 uKitColor1;
 uniform vec3 uKitColor2;
 uniform vec3 uKitColor3;
+uniform vec3 uNumberColor;
+uniform sampler2D uNumberTex;
+uniform float uHasNumber;
 uniform int uKitPattern;
 uniform float uChestBottomW;
 uniform float uChestTopW;
@@ -92,16 +222,53 @@ uniform float uChestHeight;`
       float aa = max(fwidth(wave), 0.001);
       float blend = smoothstep(-aa, aa, -wave);
       kitColor = mix(uKitColor1, uKitColor2, blend);
+    } else if (uKitPattern == 6) {
+      // 2-color checkers with square size matching H-Bands height (uChestHeight / 5)
+      float cellSize = max(uChestHeight / 5.0, 0.01);
+      float sy = sin(3.14159265 * (vKitLocalPos.y + 0.5 * uChestHeight) / cellSize);
+      float sx = cos(3.14159265 * vKitLocalPos.x / cellSize);
+      float checker = sy * sx;
+      float aa = max(fwidth(checker), 0.002);
+      float blend = smoothstep(-aa, aa, -checker);
+      kitColor = mix(uKitColor1, uKitColor2, blend);
     }
   }
 
-  // Solid primary-color central box on the back face (reserved for squad number)
+  // Wrap-around two-color splits (Diagonal, Horizontal Split, Vertical Split)
+  if (uKitPattern == 3) {
+    // Diagonal split centered on chest: right (-X) shoulder in color1, left (+X) shoulder in color2
+    float diag = xNorm - 0.55 * (2.0 * yNorm - 1.0);
+    float aa = max(fwidth(diag), 0.002);
+    float blend = smoothstep(-aa, aa, diag);
+    kitColor = mix(uKitColor1, uKitColor2, blend);
+  } else if (uKitPattern == 4) {
+    // 2 horizontal bands: upper half color1 (matching sleeves), lower half color2
+    float aa = max(fwidth(yNorm), 0.002);
+    float blend = 1.0 - smoothstep(0.5 - aa, 0.5 + aa, yNorm);
+    kitColor = mix(uKitColor1, uKitColor2, blend);
+  } else if (uKitPattern == 5) {
+    // 2 vertical bands: right (-X) half color1, left (+X) half color2
+    float aa = max(fwidth(xNorm), 0.002);
+    float blend = smoothstep(-aa, aa, xNorm);
+    kitColor = mix(uKitColor1, uKitColor2, blend);
+  }
+
+  // Solid primary-color central box on the back face + high-contrast jersey number
   if (vKitLocalNormal.z < -0.5) {
     float aaX = max(fwidth(xNorm), 0.002);
     float aaY = max(fwidth(yNorm), 0.002);
     float inX = 1.0 - smoothstep(0.58 - aaX, 0.58 + aaX, abs(xNorm));
     float inY = smoothstep(0.22 - aaY, 0.22 + aaY, yNorm) * (1.0 - smoothstep(0.80 - aaY, 0.80 + aaY, yNorm));
-    kitColor = mix(kitColor, uKitColor1, inX * inY);
+    float inBox = inX * inY;
+    kitColor = mix(kitColor, uKitColor1, inBox);
+
+    if (uHasNumber > 0.5 && inBox > 0.01) {
+      // Looking at the back (-Z), mannequin +X (left arm) is on the viewer's left -> boxU goes from +0.58 to -0.58
+      vec2 numUv = vec2((0.58 - xNorm) / 1.16, (yNorm - 0.22) / 0.58);
+      float insideUv = step(0.0, numUv.x) * step(numUv.x, 1.0) * step(0.0, numUv.y) * step(numUv.y, 1.0);
+      float numMask = texture2D(uNumberTex, clamp(numUv, 0.0, 1.0)).r * insideUv;
+      kitColor = mix(kitColor, uNumberColor, numMask * inBox);
+    }
   }
 
   diffuseColor.rgb = kitColor;
@@ -113,11 +280,11 @@ uniform float uChestHeight;`
 }
 
 /**
- * Creates a PBR material for upper arms where the sleeve always ends at mid-length (local y = 0).
+ * Creates a PBR material for an upper arm where the sleeve always ends at mid-length (local y = 0).
  */
-export function createShirtSleeveMaterial(shirtKit) {
+export function createShirtSleeveMaterial(shirtKit, side = 'right') {
   const uniforms = {
-    uSleeveColor: { value: new THREE.Color(getShirtSleeveColor(shirtKit)) },
+    uSleeveColor: { value: new THREE.Color(getShirtSleeveColor(shirtKit, side)) },
     uSkinColor: { value: new THREE.Color(Config.colors.skin) }
   };
 
@@ -283,13 +450,19 @@ uniform float uSocksCoverage;`
   return material;
 }
 
-export function syncKitMaterials(materials, kit, dimensions, skinColor = Config.colors.skin) {
+export function syncKitMaterials(materials, kit, dimensions, skinColor = Config.colors.skin, shirtNumber = null) {
   const shirtModel = getShirtModelConfig(kit.shirt.model);
   const chestUniforms = materials.shirt?.userData?.kitUniforms;
   if (chestUniforms) {
     chestUniforms.uKitColor1.value.setHex(kit.shirt.colors[0]);
     chestUniforms.uKitColor2.value.setHex(kit.shirt.colors[1]);
-    chestUniforms.uKitColor3.value.setHex(kit.shirt.colors[2]);
+    chestUniforms.uKitColor3.value.setHex(kit.shirt.colors[2] ?? kit.shirt.colors[0]);
+    chestUniforms.uNumberColor.value.setHex(getBestContrastKitColor(kit.shirt.colors[0]));
+    if (shirtNumber !== undefined) {
+      const hasNum = shirtNumber !== null && String(shirtNumber).trim() !== '';
+      chestUniforms.uHasNumber.value = hasNum ? 1.0 : 0.0;
+      chestUniforms.uNumberTex.value = getJerseyNumberMaskTexture(shirtNumber);
+    }
     chestUniforms.uKitPattern.value = shirtModel.patternId;
     if (dimensions) {
       chestUniforms.uChestBottomW.value = dimensions.chestBottomWidth;
@@ -298,9 +471,19 @@ export function syncKitMaterials(materials, kit, dimensions, skinColor = Config.
     }
   }
 
+  const sleeveLeftUniforms = materials.sleeveLeft?.userData?.kitUniforms;
+  if (sleeveLeftUniforms) {
+    sleeveLeftUniforms.uSleeveColor.value.setHex(getShirtSleeveColor(kit.shirt, 'left'));
+    sleeveLeftUniforms.uSkinColor.value.setHex(skinColor);
+  }
+  const sleeveRightUniforms = materials.sleeveRight?.userData?.kitUniforms;
+  if (sleeveRightUniforms) {
+    sleeveRightUniforms.uSleeveColor.value.setHex(getShirtSleeveColor(kit.shirt, 'right'));
+    sleeveRightUniforms.uSkinColor.value.setHex(skinColor);
+  }
   const sleeveUniforms = materials.sleeve?.userData?.kitUniforms;
   if (sleeveUniforms) {
-    sleeveUniforms.uSleeveColor.value.setHex(getShirtSleeveColor(kit.shirt));
+    sleeveUniforms.uSleeveColor.value.setHex(getShirtSleeveColor(kit.shirt, 'right'));
     sleeveUniforms.uSkinColor.value.setHex(skinColor);
   }
 

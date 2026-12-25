@@ -324,12 +324,14 @@ export class CollisionsTab {
       ...baseSpawn,
       id: 'COL_A',
       name: 'Mannequin A',
+      shirtNumber: 1,
       autoTurnAtBounds: false
     });
     this.mannequinB = new Mannequin(this.sceneRenderer.scene, this.physicsWorld, {
       ...baseSpawn,
       id: 'COL_B',
       name: 'Mannequin B',
+      shirtNumber: 2,
       autoTurnAtBounds: false
     });
     this.testBall = new Ball(this.sceneRenderer.scene, this.physicsWorld);

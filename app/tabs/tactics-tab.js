@@ -561,6 +561,7 @@ export class TacticsTab {
         const mannequin = new Mannequin(this.sceneRenderer.scene, this.physicsWorld, {
           id: actorId,
           name: `${team.teamId}-${role.code}`,
+          shirtNumber: roleIdx + 1,
           x: 0,
           z: 0,
           heading: team.teamSide > 0 ? Math.PI * 0.5 : -Math.PI * 0.5,

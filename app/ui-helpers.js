@@ -59,15 +59,16 @@ export function styleColorSlot(slot, selectedHex, enabled) {
 }
 
 export function buildModelRow(labelText, modelsMap, onSelect) {
+  const count = Object.keys(modelsMap).length;
   const modelRow = document.createElement('div');
-  modelRow.className = 'flex items-center justify-between gap-2';
+  modelRow.className = count > 3 ? 'flex items-start justify-between gap-2' : 'flex items-center justify-between gap-2';
 
   const modelLabel = document.createElement('span');
-  modelLabel.className = 'text-xs text-slate-600';
+  modelLabel.className = count > 3 ? 'text-xs text-slate-600 pt-0.5 shrink-0' : 'text-xs text-slate-600 shrink-0';
   modelLabel.textContent = labelText;
 
   const modelGroup = document.createElement('div');
-  modelGroup.className = 'flex gap-1';
+  modelGroup.className = 'flex flex-wrap justify-end gap-1';
 
   const buttons = {};
   for (const [modelKey, modelCfg] of Object.entries(modelsMap)) {
