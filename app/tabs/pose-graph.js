@@ -6,6 +6,7 @@ const POSE_GRAPH_NODE_RADIUS = 13;
 
 const POSE_GRAPH_NODE_POSITIONS = {
   standingWide:         { x: 26,  y: 18 },
+  standingKneeling:     { x: 146, y: 18 },
   groundFront:          { x: 26,  y: 62 },
   groundBack:          { x: 26,  y: 172 },
   standing:            { x: 100, y: 62 },

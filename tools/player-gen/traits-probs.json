@@ -79,9 +79,9 @@
   },
   "sport": {
     "roleProbs": {
-      "GK": 0.03,
-      "B": 0.37,
-      "M": 0.35,
+      "GK": 0.13,
+      "B": 0.31,
+      "M": 0.31,
       "F": 0.25
     },
     "preferredFootProbs": {

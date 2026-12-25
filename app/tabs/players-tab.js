@@ -1,5 +1,13 @@
 import { Config } from '../config.js';
 import { Mannequin } from '../mannequin.js';
+import { resolveTeamKitToMannequinKit } from '../kit.js';
+import {
+  countryCodeToFlag,
+  ROLE_ORDER,
+  escapeHtml,
+  roleBadgeClass,
+  renderSkillStarsHtml
+} from '../crest.js';
 
 const COLUMNS = [
   { key: 'country',       label: 'Nat',        numeric: false, align: 'center', title: 'Nationality' },
@@ -18,41 +26,11 @@ const COLUMNS = [
   { key: 'sum',           label: 'SUM',        numeric: true,  align: 'center', title: 'Sum of 6 Skills (6-30)' }
 ];
 
-const ROLE_ORDER = { GK: 0, B: 1, M: 2, F: 3 };
-
-function roleBadgeClass(role) {
-  switch (role) {
-    case 'GK': return 'bg-amber-100 text-amber-800 border-amber-200';
-    case 'B':  return 'bg-sky-100 text-sky-800 border-sky-200';
-    case 'M':  return 'bg-emerald-100 text-emerald-800 border-emerald-200';
-    case 'F':  return 'bg-rose-100 text-rose-800 border-rose-200';
-    default:   return 'bg-slate-100 text-slate-600 border-slate-200';
-  }
-}
-
 const FIXED_PREVIEW_KIT = {
   shirt: { model: 'solid', colors: [0x2563eb, 0xf8fafc, 0x18181b] },
   shorts: { model: 'long', color: 0x1e293b },
   socks: { model: 'long', color: 0xf8fafc }
 };
-
-function countryCodeToFlag(code) {
-  const cc = String(code || '').trim().toUpperCase();
-  if (!/^[A-Z]{2}$/.test(cc)) return cc || '—';
-  const base = 0x1f1e6;
-  return String.fromCodePoint(
-    base + (cc.charCodeAt(0) - 65),
-    base + (cc.charCodeAt(1) - 65)
-  );
-}
-
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
 
 function resolveSkinHex(skinId) {
   const entry = Config.skinPalette.find((s) => s.id === skinId);
@@ -62,17 +40,6 @@ function resolveSkinHex(skinId) {
 function resolveHairHex(hairId) {
   const entry = Config.hairPalette.find((h) => h.id === hairId);
   return entry ? entry.hex : Config.defaultAppearance.hairColor;
-}
-
-function renderSkillStarsHtml(val) {
-  const n = Math.max(0, Math.min(5, Math.round(Number(val) || 0)));
-  const filledColor =
-    n <= 1 ? 'text-rose-600'
-      : n >= 5 ? 'text-emerald-600'
-        : 'text-amber-500';
-  const filled = n > 0 ? `<span class="${filledColor}">${'★'.repeat(n)}</span>` : '';
-  const empty = n < 5 ? `<span class="text-slate-300">${'★'.repeat(5 - n)}</span>` : '';
-  return `<span class="inline-flex items-center tracking-[-1.5px] text-[11px] leading-none whitespace-nowrap" title="${n}★">${filled}${empty}</span>`;
 }
 
 function sumCellClass(sum) {
@@ -102,6 +69,7 @@ export class PlayersTab {
 
     this.players = [];
     this.sortedPlayers = [];
+    this.nationalKit1ByCountry = new Map();
     this.loadState = 'idle'; // 'idle' | 'loading' | 'ready' | 'error'
     this.loadError = '';
 
@@ -208,8 +176,8 @@ export class PlayersTab {
   }
 
   /**
-   * Returns a fixed close-up semi-frontal (5 deg) portrait camera pose so that the largest
-   * possible player (XL height 2.15 m, L shoulders) fills almost the entire right-hand 3D panel.
+   * Returns a fixed close-up semi-frontal portrait camera pose (10 deg to the left, 5 deg elevation)
+   * so that the largest possible player (XL height 2.15 m, L shoulders) fills almost the entire right-hand 3D panel.
    */
   getFixedCameraPose(sceneRenderer) {
     const fovDeg = 38;
@@ -217,21 +185,23 @@ export class PlayersTab {
     const aspect = Math.max(0.32, sceneRenderer?.camera?.aspect || 0.52);
 
     // XL height (2.15 m + hair crest ~0.15 m) vertically + L shoulder SW span (~1.02 m) horizontally
-    const distV = 2.58 / (2 * tanHalf);
-    const distH = 1.12 / (2 * tanHalf * aspect);
+    const distV = 2.60 / (2 * tanHalf);
+    const distH = 1.15 / (2 * tanHalf * aspect);
     const dist = Math.max(distV, distH);
 
-    const azimRad = (5 * Math.PI) / 180; // 5 deg semi-frontal offset
+    const azimRad = -(10 * Math.PI) / 180; // 10 deg to the left
+    const elevRad = (5 * Math.PI) / 180;   // 5 deg from above
+    const lookY = 1.08;
     return {
       fov: fovDeg,
       camPos: {
-        x: dist * Math.sin(azimRad),
-        y: 1.16,
-        z: dist * Math.cos(azimRad)
+        x: dist * Math.cos(elevRad) * Math.sin(azimRad),
+        y: lookY + dist * Math.sin(elevRad),
+        z: dist * Math.cos(elevRad) * Math.cos(azimRad)
       },
       lookAt: {
         x: 0,
-        y: 1.08,
+        y: lookY,
         z: 0
       }
     };
@@ -280,9 +250,11 @@ export class PlayersTab {
             (Number(p.agility) || 0) +
             (Number(p.intelligence) || 0)
         }));
+        await this.#loadNationalTeamKits();
         this.loadState = 'ready';
         this.#renderStatusBanner(null);
         this.#applySortAndRender();
+        if (this.selectedId) this.#syncSelectedMannequin();
         return;
       } catch (err) {
         lastErr = err;
@@ -292,6 +264,27 @@ export class PlayersTab {
     this.loadState = 'error';
     this.loadError = lastErr?.message || 'Unable to load data/players.json';
     this.#renderStatusBanner(`Could not load data/players.json (${this.loadError}). Generate it via tools/player-gen/cli.mjs.`);
+  }
+
+  async #loadNationalTeamKits() {
+    const teamUrls = ['../data/teams.json', './data/teams.json', '/data/teams.json'];
+    for (const url of teamUrls) {
+      try {
+        const res = await fetch(url, { cache: 'no-store' });
+        if (!res.ok) continue;
+        const json = await res.json();
+        const list = Array.isArray(json) ? json : (Array.isArray(json?.teams) ? json.teams : []);
+        this.nationalKit1ByCountry.clear();
+        for (const t of list) {
+          if (t.type === 'national_team' && t.country && t.kit1) {
+            this.nationalKit1ByCountry.set(t.country, t.kit1);
+          }
+        }
+        return;
+      } catch {
+        // Optional fallback to FIXED_PREVIEW_KIT if data/teams.json is absent
+      }
+    }
   }
 
   #buildDOM() {
@@ -508,6 +501,11 @@ export class PlayersTab {
       return;
     }
 
+    const natKit1 = this.nationalKit1ByCountry.get(p.country);
+    const resolvedKit = natKit1
+      ? resolveTeamKitToMannequinKit(natKit1, { isGoalkeeper: p.role === 'GK' })
+      : (p.role === 'GK' ? resolveTeamKitToMannequinKit(FIXED_PREVIEW_KIT, { isGoalkeeper: true }) : FIXED_PREVIEW_KIT);
+
     this.previewMannequin.syncAestheticsFrom(
       {
         physique: {
@@ -525,7 +523,7 @@ export class PlayersTab {
           skinColor: resolveSkinHex(p.skinColor),
           hairColor: resolveHairHex(p.hairColor)
         },
-        kit: FIXED_PREVIEW_KIT,
+        kit: resolvedKit,
         preferredFoot: p.preferredFoot,
         strength: p.strength,
         technique: p.technique,

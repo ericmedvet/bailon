@@ -1,0 +1,152 @@
+[
+  {
+    "country": "AR",
+    "nativeName": "Argentina",
+    "kit1": { "shirt": { "model": "verticalStripes", "colors": ["sky", "white"] }, "shorts": { "model": "long", "color": "black" }, "socks": { "model": "long", "color": "white" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["blue"] }, "shorts": { "model": "long", "color": "blue" }, "socks": { "model": "long", "color": "blue" } }
+  },
+  {
+    "country": "FR",
+    "nativeName": "France",
+    "kit1": { "shirt": { "model": "solid", "colors": ["blue"] }, "shorts": { "model": "long", "color": "white" }, "socks": { "model": "long", "color": "red" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["white"] }, "shorts": { "model": "long", "color": "blue" }, "socks": { "model": "long", "color": "white" } }
+  },
+  {
+    "country": "ES",
+    "nativeName": "España",
+    "kit1": { "shirt": { "model": "solid", "colors": ["red"] }, "shorts": { "model": "long", "color": "blue" }, "socks": { "model": "long", "color": "red" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["yellow"] }, "shorts": { "model": "long", "color": "sky" }, "socks": { "model": "long", "color": "yellow" } }
+  },
+  {
+    "country": "GB",
+    "nativeName": "England",
+    "kit1": { "shirt": { "model": "solid", "colors": ["white"] }, "shorts": { "model": "long", "color": "blue" }, "socks": { "model": "long", "color": "white" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["red"] }, "shorts": { "model": "long", "color": "red" }, "socks": { "model": "long", "color": "red" } }
+  },
+  {
+    "country": "BR",
+    "nativeName": "Brasil",
+    "kit1": { "shirt": { "model": "solid", "colors": ["yellow"] }, "shorts": { "model": "long", "color": "blue" }, "socks": { "model": "long", "color": "white" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["blue"] }, "shorts": { "model": "long", "color": "white" }, "socks": { "model": "long", "color": "blue" } }
+  },
+  {
+    "country": "PT",
+    "nativeName": "Portugal",
+    "kit1": { "shirt": { "model": "solid", "colors": ["red"] }, "shorts": { "model": "long", "color": "green" }, "socks": { "model": "long", "color": "red" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["white"] }, "shorts": { "model": "long", "color": "blue" }, "socks": { "model": "long", "color": "white" } }
+  },
+  {
+    "country": "NL",
+    "nativeName": "Nederland",
+    "kit1": { "shirt": { "model": "solid", "colors": ["orange"] }, "shorts": { "model": "long", "color": "orange" }, "socks": { "model": "long", "color": "orange" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["blue"] }, "shorts": { "model": "long", "color": "blue" }, "socks": { "model": "long", "color": "blue" } }
+  },
+  {
+    "country": "BE",
+    "nativeName": "België",
+    "kit1": { "shirt": { "model": "solid", "colors": ["red"] }, "shorts": { "model": "long", "color": "black" }, "socks": { "model": "long", "color": "red" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["sky"] }, "shorts": { "model": "long", "color": "white" }, "socks": { "model": "long", "color": "sky" } }
+  },
+  {
+    "country": "IT",
+    "nativeName": "Italia",
+    "kit1": { "shirt": { "model": "solid", "colors": ["blue"] }, "shorts": { "model": "long", "color": "white" }, "socks": { "model": "long", "color": "blue" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["white"] }, "shorts": { "model": "long", "color": "blue" }, "socks": { "model": "long", "color": "white" } }
+  },
+  {
+    "country": "DE",
+    "nativeName": "Deutschland",
+    "kit1": { "shirt": { "model": "solid", "colors": ["white"] }, "shorts": { "model": "long", "color": "black" }, "socks": { "model": "long", "color": "white" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["black"] }, "shorts": { "model": "long", "color": "black" }, "socks": { "model": "long", "color": "black" } }
+  },
+  {
+    "country": "HR",
+    "nativeName": "Hrvatska",
+    "kit1": { "shirt": { "model": "checkered", "colors": ["red", "white"] }, "shorts": { "model": "long", "color": "white" }, "socks": { "model": "long", "color": "red" } },
+    "kit2": { "shirt": { "model": "checkered", "colors": ["blue", "black"] }, "shorts": { "model": "long", "color": "blue" }, "socks": { "model": "long", "color": "blue" } }
+  },
+  {
+    "country": "MA",
+    "nativeName": "Al-Maghrib",
+    "kit1": { "shirt": { "model": "solid", "colors": ["red"] }, "shorts": { "model": "long", "color": "green" }, "socks": { "model": "long", "color": "red" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["white"] }, "shorts": { "model": "long", "color": "white" }, "socks": { "model": "long", "color": "white" } }
+  },
+  {
+    "country": "CO",
+    "nativeName": "Colombia",
+    "kit1": { "shirt": { "model": "solid", "colors": ["yellow"] }, "shorts": { "model": "long", "color": "blue" }, "socks": { "model": "long", "color": "red" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["black"] }, "shorts": { "model": "long", "color": "black" }, "socks": { "model": "long", "color": "orange" } }
+  },
+  {
+    "country": "UY",
+    "nativeName": "Uruguay",
+    "kit1": { "shirt": { "model": "solid", "colors": ["sky"] }, "shorts": { "model": "long", "color": "black" }, "socks": { "model": "long", "color": "black" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["white"] }, "shorts": { "model": "long", "color": "white" }, "socks": { "model": "long", "color": "sky" } }
+  },
+  {
+    "country": "MX",
+    "nativeName": "México",
+    "kit1": { "shirt": { "model": "solid", "colors": ["green"] }, "shorts": { "model": "long", "color": "white" }, "socks": { "model": "long", "color": "red" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["white"] }, "shorts": { "model": "long", "color": "green" }, "socks": { "model": "long", "color": "white" } }
+  },
+  {
+    "country": "US",
+    "nativeName": "United States",
+    "kit1": { "shirt": { "model": "solid", "colors": ["white"] }, "shorts": { "model": "long", "color": "blue" }, "socks": { "model": "long", "color": "white" } },
+    "kit2": { "shirt": { "model": "horizontalBands", "colors": ["blue", "red"] }, "shorts": { "model": "long", "color": "blue" }, "socks": { "model": "long", "color": "blue" } }
+  },
+  {
+    "country": "JP",
+    "nativeName": "Nippon",
+    "kit1": { "shirt": { "model": "solid", "colors": ["blue"] }, "shorts": { "model": "long", "color": "white" }, "socks": { "model": "long", "color": "blue" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["white"] }, "shorts": { "model": "long", "color": "black" }, "socks": { "model": "long", "color": "white" } }
+  },
+  {
+    "country": "SN",
+    "nativeName": "Sénégal",
+    "kit1": { "shirt": { "model": "solid", "colors": ["white"] }, "shorts": { "model": "long", "color": "white" }, "socks": { "model": "long", "color": "green" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["green"] }, "shorts": { "model": "long", "color": "green" }, "socks": { "model": "long", "color": "yellow" } }
+  },
+  {
+    "country": "CH",
+    "nativeName": "Schweiz",
+    "kit1": { "shirt": { "model": "solid", "colors": ["red"] }, "shorts": { "model": "long", "color": "white" }, "socks": { "model": "long", "color": "red" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["white"] }, "shorts": { "model": "long", "color": "red" }, "socks": { "model": "long", "color": "white" } }
+  },
+  {
+    "country": "IR",
+    "nativeName": "Iran",
+    "kit1": { "shirt": { "model": "solid", "colors": ["white"] }, "shorts": { "model": "long", "color": "white" }, "socks": { "model": "long", "color": "red" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["red"] }, "shorts": { "model": "long", "color": "red" }, "socks": { "model": "long", "color": "white" } }
+  },
+  {
+    "country": "DK",
+    "nativeName": "Danmark",
+    "kit1": { "shirt": { "model": "solid", "colors": ["red"] }, "shorts": { "model": "long", "color": "white" }, "socks": { "model": "long", "color": "red" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["white"] }, "shorts": { "model": "long", "color": "red" }, "socks": { "model": "long", "color": "white" } }
+  },
+  {
+    "country": "KR",
+    "nativeName": "Daehan Minguk",
+    "kit1": { "shirt": { "model": "solid", "colors": ["red"] }, "shorts": { "model": "long", "color": "black" }, "socks": { "model": "long", "color": "red" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["black"] }, "shorts": { "model": "long", "color": "black" }, "socks": { "model": "long", "color": "black" } }
+  },
+  {
+    "country": "AT",
+    "nativeName": "Österreich",
+    "kit1": { "shirt": { "model": "solid", "colors": ["red"] }, "shorts": { "model": "long", "color": "white" }, "socks": { "model": "long", "color": "red" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["white"] }, "shorts": { "model": "long", "color": "black" }, "socks": { "model": "long", "color": "white" } }
+  },
+  {
+    "country": "EC",
+    "nativeName": "Ecuador",
+    "kit1": { "shirt": { "model": "solid", "colors": ["yellow"] }, "shorts": { "model": "long", "color": "blue" }, "socks": { "model": "long", "color": "red" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["blue"] }, "shorts": { "model": "long", "color": "blue" }, "socks": { "model": "long", "color": "yellow" } }
+  },
+  {
+    "country": "SE",
+    "nativeName": "Sverige",
+    "kit1": { "shirt": { "model": "solid", "colors": ["yellow"] }, "shorts": { "model": "long", "color": "blue" }, "socks": { "model": "long", "color": "yellow" } },
+    "kit2": { "shirt": { "model": "solid", "colors": ["blue"] }, "shorts": { "model": "long", "color": "blue" }, "socks": { "model": "long", "color": "yellow" } }
+  }
+]

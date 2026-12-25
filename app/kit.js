@@ -27,6 +27,117 @@ export function getShirtWaistColor(shirtKit) {
   return shirtKit.colors[idx] ?? shirtKit.colors[0];
 }
 
+export function resolveKitColorHex(colorIdOrHex) {
+  if (typeof colorIdOrHex === 'number') return colorIdOrHex;
+  const entry = (Config.kitPalette || []).find((c) => c.id === colorIdOrHex);
+  return entry ? entry.hex : 0x2563eb;
+}
+
+function perceptualColorDist(hexA, hexB) {
+  const r1 = (hexA >> 16) & 0xff;
+  const g1 = (hexA >> 8) & 0xff;
+  const b1 = hexA & 0xff;
+  const r2 = (hexB >> 16) & 0xff;
+  const g2 = (hexB >> 8) & 0xff;
+  const b2 = hexB & 0xff;
+  const rMean = 0.5 * (r1 + r2);
+  const dr = r1 - r2;
+  const dg = g1 - g2;
+  const db = b1 - b2;
+  return Math.sqrt(
+    (2 + rMean / 256) * dr * dr +
+    4 * dg * dg +
+    (2 + (255 - rMean) / 256) * db * db
+  );
+}
+
+/**
+ * Derives a solid-color goalkeeper kit (same color across shirt, shorts, and socks)
+ * choosing the color from Config.kitPalette (excluding white and black) that is overall
+ * most perceptually distinct from all colors used by the team's outfield kit.
+ */
+export function deriveGoalkeeperKit(outfieldKit) {
+  const rawColors = [
+    ...(outfieldKit?.shirt?.colors || []),
+    outfieldKit?.shorts?.color,
+    outfieldKit?.socks?.color
+  ].filter((c) => c !== undefined && c !== null);
+
+  const outfieldHexes = Array.from(new Set(rawColors.map(resolveKitColorHex)));
+  const candidates = (Config.kitPalette || []).filter((c) => c.id !== 'white' && c.id !== 'black');
+
+  let bestHex = 0x166534; // fallback green
+  let bestMinDist = -1;
+  let bestAvgDist = -1;
+
+  for (const cand of candidates) {
+    if (outfieldHexes.length === 0) {
+      bestHex = cand.hex;
+      break;
+    }
+    let minD = Infinity;
+    let sumD = 0;
+    for (const oh of outfieldHexes) {
+      const d = perceptualColorDist(cand.hex, oh);
+      if (d < minD) minD = d;
+      sumD += d;
+    }
+    const avgD = sumD / outfieldHexes.length;
+    if (minD > bestMinDist + 1e-6 || (Math.abs(minD - bestMinDist) <= 1e-6 && avgD > bestAvgDist)) {
+      bestMinDist = minD;
+      bestAvgDist = avgD;
+      bestHex = cand.hex;
+    }
+  }
+
+  return {
+    shirt: {
+      model: 'solid',
+      colors: [bestHex, bestHex, bestHex]
+    },
+    shorts: {
+      model: outfieldKit?.shorts?.model || 'long',
+      color: bestHex
+    },
+    socks: {
+      model: outfieldKit?.socks?.model || 'long',
+      color: bestHex
+    }
+  };
+}
+
+/**
+ * Converts a serialized dataset kit (with palette IDs or hex numbers) into a runtime
+ * Mannequin kit object, automatically applying the solid contrasting goalkeeper kit if `isGoalkeeper`.
+ */
+export function resolveTeamKitToMannequinKit(teamKit, { isGoalkeeper = false } = {}) {
+  if (isGoalkeeper) {
+    return deriveGoalkeeperKit(teamKit);
+  }
+  const shirtModel = teamKit?.shirt?.model || 'solid';
+  const rawShirtColors = Array.isArray(teamKit?.shirt?.colors) && teamKit.shirt.colors.length > 0
+    ? teamKit.shirt.colors
+    : ['blue', 'white'];
+  const c0 = resolveKitColorHex(rawShirtColors[0]);
+  const c1 = resolveKitColorHex(rawShirtColors[1] ?? rawShirtColors[0]);
+  const c2 = resolveKitColorHex(rawShirtColors[2] ?? rawShirtColors[0]);
+
+  return {
+    shirt: {
+      model: Config.shirtModels[shirtModel] ? shirtModel : 'solid',
+      colors: [c0, c1, c2]
+    },
+    shorts: {
+      model: teamKit?.shorts?.model || 'long',
+      color: resolveKitColorHex(teamKit?.shorts?.color ?? 'black')
+    },
+    socks: {
+      model: teamKit?.socks?.model || 'long',
+      color: resolveKitColorHex(teamKit?.socks?.color ?? 'white')
+    }
+  };
+}
+
 function relativeLuminance(hex) {
   const r8 = ((hex >> 16) & 0xff) / 255;
   const g8 = ((hex >> 8) & 0xff) / 255;

@@ -1,0 +1,72 @@
+{
+  "clubsPerCountry": 10,
+  "clubTierDistribution": [1, 1, 2, 2, 3, 3, 4, 4, 5, 5],
+  "rosterQuota": {
+    "GK": 2,
+    "B": 5,
+    "M": 5,
+    "F": 4
+  },
+  "shirtNumberRange": {
+    "min": 1,
+    "max": 99
+  },
+  "rosterSampling": {
+    "muMin": 11.0,
+    "muMax": 25.0,
+    "sigma": 3.0,
+    "starsMin": 6,
+    "starsMax": 30,
+    "localProbTier1": 0.75,
+    "localProbTier5": 0.50
+  },
+  "nameGeneration": {
+    "clubWeight": 0.25,
+    "placeWeight": 0.75,
+    "prefixProb": 0.55,
+    "suffixProb": 0.45,
+    "ensureAtLeastOneAffixProb": 0.85
+  },
+  "kits": {
+    "palette": ["blue", "red", "white", "black", "yellow", "sky", "orange", "green"],
+    "maxDistinctTextileColors": 3,
+    "shirtModelProbs": {
+      "solid": 0.28,
+      "verticalStripes": 0.16,
+      "horizontalBands": 0.12,
+      "diagonalSplit": 0.11,
+      "horizontalSplit": 0.11,
+      "verticalSplit": 0.11,
+      "checkered": 0.11
+    },
+    "shortsModelProbs": {
+      "long": 0.75,
+      "short": 0.25
+    },
+    "socksModelProbs": {
+      "long": 0.75,
+      "short": 0.25
+    }
+  },
+  "crest": {
+    "shapes": ["shield", "heater", "circle", "oval", "diamond", "hex"],
+    "patterns": [
+      "solid",
+      "vertical_stripes",
+      "horizontal_stripes",
+      "half_vertical",
+      "half_horizontal",
+      "quarters",
+      "diagonal_sash",
+      "chevron",
+      "cross"
+    ],
+    "borders": ["single", "double"],
+    "chargeKinds": {
+      "monogram": 0.45,
+      "icon": 0.30,
+      "combo": 0.25
+    },
+    "icons": ["star", "ball", "crown", "tower", "eagle", "lion", "anchor", "bolt"]
+  }
+}

@@ -557,6 +557,18 @@ export const Config = {
       headBasePitch: 0.02,
       headNodAmplitude: 0.085
     },
+    standingKneeling: {
+      type: 'periodic',
+      label: 'SK',
+      title: 'Standing Kneeling',
+      translationalSpeed: 0.0,
+      cycleFrequency: 0.85,
+      pelvisLean: 0.08,
+      chestLean: 0.14,
+      headBasePitch: -0.14,
+      headNodAmplitude: 0.06,
+      maxTurnRate: 0.0
+    },
     walking: {
       type: 'periodic',
       label: 'W',
@@ -757,6 +769,8 @@ export const Config = {
     'walking->standing': { duration: 0.42, arcDip: 0.030 },
     'standing->standingWide': { duration: 0.52, arcDip: 0.0, customCurve: 'stepWideStance' },
     'standingWide->standing': { duration: 0.52, arcDip: 0.0, customCurve: 'stepWideStance' },
+    'standing->standingKneeling': { duration: 0.78, arcDip: 0.0, customCurve: 'kneelFromStanding', maxTurnRate: 0.0 },
+    'standingKneeling->standing': { duration: 0.72, arcDip: 0.0, customCurve: 'standUpFromKneeling', maxTurnRate: 0.0 },
     'walking->running':  { duration: 0.36, arcDip: 0.0, customCurve: 'shiftGait' },
     'running->walking':  { duration: 0.38, arcDip: 0.030 },
     'standing->running': { duration: 0.42, arcDip: 0.0, customCurve: 'launchStandToMove' },

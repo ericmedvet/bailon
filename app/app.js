@@ -12,6 +12,7 @@ import { CollisionsTab } from './tabs/collisions-tab.js';
 import { PlayTab } from './tabs/play-tab.js';
 import { TacticsTab } from './tabs/tactics-tab.js';
 import { PlayersTab } from './tabs/players-tab.js';
+import { TeamsTab } from './tabs/teams-tab.js';
 import { ParamsTab } from './tabs/params-tab.js';
 
 /**
@@ -82,6 +83,7 @@ export class SimulationApp {
       new PlayTab(context),
       new TacticsTab(context),
       new PlayersTab(context),
+      new TeamsTab(context),
       new ParamsTab(context)
     ];
   }
@@ -130,6 +132,7 @@ export class SimulationApp {
     const viewport = document.getElementById('viewport-container');
     const sidebarToggleBtn = document.getElementById('btn-sidebar-toggle');
     const isFull = Boolean(this.activeTab?.fullWidth);
+    const isFullSplit = this.activeTab?.layoutMode === 'full-split';
     const isWideLeft = this.activeTab?.layoutMode === 'wide-left';
 
     if (viewport) {
@@ -141,7 +144,10 @@ export class SimulationApp {
       viewport.classList.toggle('shrink-0', isWideLeft);
     }
     if (sidebar) {
-      if (isFull) {
+      if (isFullSplit) {
+        sidebar.classList.remove('hidden', 'w-80', 'shrink-0', 'border-r', 'overflow-y-auto', 'p-4');
+        sidebar.classList.add('flex', 'w-full', 'flex-1', 'min-w-0', 'overflow-hidden', 'p-0');
+      } else if (isFull) {
         sidebar.classList.remove('hidden', 'w-80', 'shrink-0', 'border-r', 'overflow-hidden', 'p-0');
         sidebar.classList.add('flex', 'w-full', 'flex-1', 'overflow-y-auto', 'p-4');
       } else if (isWideLeft) {
@@ -155,8 +161,10 @@ export class SimulationApp {
       }
     }
     if (panelContainer) {
-      panelContainer.classList.toggle('h-full', isWideLeft);
-      panelContainer.classList.toggle('space-y-2.5', !isWideLeft);
+      const fillHeight = isWideLeft || isFullSplit;
+      panelContainer.classList.toggle('h-full', fillHeight);
+      panelContainer.classList.toggle('w-full', isFullSplit);
+      panelContainer.classList.toggle('space-y-2.5', !fillHeight);
     }
     if (sidebarToggleBtn) {
       const disableToggle = isFull || isWideLeft;
@@ -336,6 +344,10 @@ export class SimulationApp {
       this.lastFrameTime = now;
 
       if (this.activeTab?.fullWidth) {
+        if (this.activeTab?.managesSimulation) {
+          const dt = this.isPaused ? 0 : rawDt * this.timeScale;
+          this.activeTab.onUpdate?.(dt);
+        }
         return;
       }
 
