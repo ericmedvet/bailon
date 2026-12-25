@@ -355,6 +355,26 @@ export const Config = {
     freeTacticMaxDistance: 3.0,   // Max distance (m) from natural T target to enter/stay in F before returning to T
     freePeelDistance: 5.0         // Perpendicular peel-off distance d (m) of target N from A1 orthogonal to A2-A1
   },
+  cpuGamer: {
+    defaultSkill: 3,              // Default CPU gamer skill level (1..5 stars)
+    intentFreqHz: 2.0,            // cpu-gamer-intent strategic FSM frequency (Hz, clamped <= actuatorFreq)
+    actuatorFreqMaxHz: 6.0,       // cpu-gamer-actuator FSM frequency (Hz) at 5★ skill
+    actuatorFreqMinFactor: 0.25,  // 1★ skill frequency factor (linear 1★..5★ -> min..1.0)
+    holdPassPressureDist: 8.5,    // Nearest opponent distance (m) triggering proactive pass in HOLD
+    holdPassMaxDist: 26.0,        // Max teammate distance (m) considered for a possession pass in HOLD
+    holdPassLaneClearance: 1.8,   // Min perpendicular opponent clearance (m) from pass segment in HOLD
+    holdPassCooldown: 0.45,       // Min time (s) after receiving/passing before starting a new pass in HOLD
+    holdEvadeMinDist: 9.0,        // Opponent distance (m) below which carrier actively evades in HOLD
+    pressSwitchMargin: 2.5,       // Distance advantage (m) required to tap D and switch defender in PRESS
+    pressSwitchCooldown: 0.55,    // Min cooldown (s) between consecutive D taps in PRESS
+    passChargeLevels: {
+      veryShort: 0.08,            // Quantized level 1 (~7.5 m ground pass)
+      short:     0.20,            // Quantized level 2 (~11.5 m ground pass)
+      med:       0.36,            // Quantized level 3 (~18.2 m ground pass)
+      long:      0.56,            // Quantized level 4 (~28.8 m ground pass)
+      veryLong:  0.82             // Quantized level 5 (~46.1 m ground pass)
+    }
+  },
   formations: {
     flankBandThreshold: 1 / 3,      // Outer 33% width bands (|v| >= 1/3) activating flank possession shape
     defenseWidthScale: 0.72,        // Lateral compression factor of outfield block out of possession

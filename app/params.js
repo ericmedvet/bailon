@@ -9,6 +9,7 @@ export const PARAM_CATEGORIES = [
   { id: 'kicks',       label: 'Kicks & First Touch',     description: 'Charge timing, aim cone, pass/shot speed curves, and first-touch reach.' },
   { id: 'collisions',   label: 'Collisions & Control',    description: 'Body-body knockback, fall thresholds, and ball capture/rebound rules.' },
   { id: 'offballAgent', label: 'Offball Agent',           description: 'Offball-agent-mover arrival hysteresis, sprint distance, and turn thresholds.' },
+  { id: 'cpuGamer',     label: 'CPU Gamer',               description: 'CPU gamer intent/actuator frequencies, HOLD passing/evasion, and PRESS switching.' },
   { id: 'formations',   label: 'Formations',              description: 'Elastic tactical shape rules shared across all team formations.' },
   { id: 'audio',               label: 'Audio',                   description: '3D camera-distance attenuation curve and spatial loudness bounds.' },
   { id: 'hud',                 label: 'HUD',                     description: 'On-screen and player-anchored placement for gameplay meters.' },
@@ -915,6 +916,151 @@ export const CONFIGURABLE_PARAMS = [
     step: 0.5,
     unit: 'm',
     apply(v) { Config.offballAgent.freePeelDistance = v; }
+  },
+
+  // ===========================================================================
+  // 5b. CPU GAMER
+  // ===========================================================================
+
+  // High-level strategic FSM cadence for cpu-gamer-intent (clamped <= actuator frequency).
+  {
+    id: 'cpuGamer.intentFreqHz',
+    category: 'cpuGamer',
+    label: 'Intent Frequency',
+    description: 'High-level strategic FSM frequency for cpu-gamer-intent (clamped <= actuator frequency).',
+    type: 'number',
+    default: 2.0,
+    min: 0.5,
+    max: 6.0,
+    step: 0.5,
+    unit: 'Hz',
+    apply(v) { Config.cpuGamer.intentFreqHz = v; }
+  },
+  // Low-level tactical FSM cadence for cpu-gamer-actuator at 5-star CPU skill.
+  {
+    id: 'cpuGamer.actuatorFreqMaxHz',
+    category: 'cpuGamer',
+    label: 'Actuator Frequency (5★)',
+    description: 'Decision frequency of cpu-gamer-actuator at 5★ CPU skill (linearly scaled down to 1★).',
+    type: 'number',
+    default: 6.0,
+    min: 1.0,
+    max: 15.0,
+    step: 0.5,
+    unit: 'Hz',
+    apply(v) { Config.cpuGamer.actuatorFreqMaxHz = v; }
+  },
+  // Minimum actuator frequency ratio at 1-star CPU skill relative to 5-star frequency.
+  {
+    id: 'cpuGamer.actuatorFreqMinFactor',
+    category: 'cpuGamer',
+    label: 'Actuator 1★ Min Factor',
+    description: 'Actuator frequency multiplier at 1★ CPU skill relative to 5★.',
+    type: 'number',
+    default: 0.25,
+    min: 0.10,
+    max: 1.00,
+    step: 0.05,
+    unit: '×',
+    apply(v) { Config.cpuGamer.actuatorFreqMinFactor = v; }
+  },
+  // Nearest opponent distance below which HOLD prefers passing to a clean teammate over evading.
+  {
+    id: 'cpuGamer.holdPassPressureDist',
+    category: 'cpuGamer',
+    label: 'HOLD Pass Pressure Dist',
+    description: 'Nearest opponent distance below which HOLD actively passes to an open teammate.',
+    type: 'number',
+    default: 8.5,
+    min: 1.5,
+    max: 16.0,
+    step: 0.5,
+    unit: 'm',
+    apply(v) { Config.cpuGamer.holdPassPressureDist = v; }
+  },
+  // Maximum teammate distance evaluated for safe possession passes in HOLD.
+  {
+    id: 'cpuGamer.holdPassMaxDist',
+    category: 'cpuGamer',
+    label: 'HOLD Pass Max Distance',
+    description: 'Maximum distance to a teammate considered for a safe possession pass in HOLD.',
+    type: 'number',
+    default: 26.0,
+    min: 8.0,
+    max: 45.0,
+    step: 2.0,
+    unit: 'm',
+    apply(v) { Config.cpuGamer.holdPassMaxDist = v; }
+  },
+  // Minimum perpendicular opponent clearance from the passing line segment required in HOLD.
+  {
+    id: 'cpuGamer.holdPassLaneClearance',
+    category: 'cpuGamer',
+    label: 'HOLD Lane Clearance',
+    description: 'Minimum perpendicular distance from any opponent to the pass segment to consider the lane open.',
+    type: 'number',
+    default: 1.8,
+    min: 0.8,
+    max: 5.0,
+    step: 0.2,
+    unit: 'm',
+    apply(v) { Config.cpuGamer.holdPassLaneClearance = v; }
+  },
+  // Minimum cooldown after gaining ball control or completing a pass before initiating another pass.
+  {
+    id: 'cpuGamer.holdPassCooldown',
+    category: 'cpuGamer',
+    label: 'HOLD Pass Cooldown',
+    description: 'Minimum seconds after receiving or releasing the ball before HOLD initiates a new pass.',
+    type: 'number',
+    default: 0.45,
+    min: 0.15,
+    max: 2.50,
+    step: 0.05,
+    unit: 's',
+    apply(v) { Config.cpuGamer.holdPassCooldown = v; }
+  },
+  // Opponent proximity below which the carrier actively dribbles away in HOLD Evade.
+  {
+    id: 'cpuGamer.holdEvadeMinDist',
+    category: 'cpuGamer',
+    label: 'HOLD Evade Radius',
+    description: 'Opponent distance below which the ball carrier actively evades during HOLD.',
+    type: 'number',
+    default: 9.0,
+    min: 2.5,
+    max: 18.0,
+    step: 0.5,
+    unit: 'm',
+    apply(v) { Config.cpuGamer.holdEvadeMinDist = v; }
+  },
+  // Distance advantage required for a closer teammate before PRESS taps D to switch defenders.
+  {
+    id: 'cpuGamer.pressSwitchMargin',
+    category: 'cpuGamer',
+    label: 'PRESS Switch Margin',
+    description: 'Distance advantage required for a closer teammate before PRESS taps D to switch defenders.',
+    type: 'number',
+    default: 2.5,
+    min: 0.5,
+    max: 8.0,
+    step: 0.5,
+    unit: 'm',
+    apply(v) { Config.cpuGamer.pressSwitchMargin = v; }
+  },
+  // Minimum time between consecutive manual D switch taps in PRESS.
+  {
+    id: 'cpuGamer.pressSwitchCooldown',
+    category: 'cpuGamer',
+    label: 'PRESS Switch Cooldown',
+    description: 'Minimum cooldown between consecutive manual switch (D) taps in PRESS.',
+    type: 'number',
+    default: 0.55,
+    min: 0.20,
+    max: 2.00,
+    step: 0.05,
+    unit: 's',
+    apply(v) { Config.cpuGamer.pressSwitchCooldown = v; }
   },
 
   // ===========================================================================

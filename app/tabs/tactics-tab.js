@@ -4,7 +4,7 @@ import { Mannequin } from '../mannequin.js';
 import { Ball } from '../ball.js';
 import { createActivePlayerRing, createHeightScaledBallRing } from '../renderer.js';
 import { CollisionEngine } from '../collisions.js';
-import { PlayerController } from '../player.js';
+import { PlayerController, selectProbableReceiver, selectManualSwitchPlayer } from '../player.js';
 import { SOUND_EVENTS } from '../sound.js';
 import {
   DEFAULT_FORMATION_ID,
@@ -13,6 +13,7 @@ import {
   evaluateRoleWorldTarget
 } from '../formations.js';
 import { OffballAgent } from '../offball-agent.js';
+import { CpuGamer } from '../cpu-gamer.js';
 import {
   createControlSection,
   styleToggleButton,
@@ -110,6 +111,20 @@ export class TacticsTab {
       A: DEFAULT_FORMATION_ID,
       B: DEFAULT_FORMATION_ID
     };
+    this.teamGamerModes = {
+      A: 'off', // 'off' | 'cpu' | 'human' (human reserved for later)
+      B: 'off'
+    };
+    this.teamCpuSkills = {
+      A: Config.cpuGamer?.defaultSkill ?? 3,
+      B: Config.cpuGamer?.defaultSkill ?? 3
+    };
+    this.cpuGamers = {
+      A: new CpuGamer(this.teamCpuSkills.A),
+      B: new CpuGamer(this.teamCpuSkills.B)
+    };
+    this.teamActiveActors = { A: null, B: null };
+
     this.possessionTeam = 'A'; // 'A' | 'B'
     this.ballWorldPos = { x: 0, z: 0 };
     this.ballCarrierActor = null;
@@ -121,7 +136,7 @@ export class TacticsTab {
 
     this.actors = [];
     this.tacticsBall = null;
-    this.carrierRing = null;
+    this.teamActiveRings = { A: null, B: null };
     this.ballMarkerRing = null;
     this.passLineMesh = null;
     this.passLinePositions = null;
@@ -132,6 +147,9 @@ export class TacticsTab {
     this.rootEl = null;
     this.overlayRoot = null;
     this.formationButtons = { A: {}, B: {} };
+    this.gamerModeButtons = { A: {}, B: {} };
+    this.cpuSkillRows = { A: null, B: null };
+    this.cpuSkillButtons = { A: {}, B: {} };
     this.possessionButtons = {};
     this.overlayToggleButtons = {};
     this.miniSvg = null;
@@ -264,11 +282,104 @@ export class TacticsTab {
       this.#syncActorBadge(actor);
     });
 
+    this.teamActiveActors = { A: null, B: null };
+    for (const teamId of ['A', 'B']) {
+      this.cpuGamers[teamId].setSkill(this.teamCpuSkills[teamId]);
+      this.cpuGamers[teamId].reset(teamId === this.possessionTeam);
+      if (this.teamGamerModes[teamId] === 'cpu') {
+        this.teamActiveActors[teamId] = this.#pickInitialCpuActor(teamId);
+      }
+    }
+
     this.#syncBallFreeStationary();
     this.#updatePassTrajectoryVisual();
     this.#updateTargetVisuals();
     this.#updateOverheadBadges();
     this.syncUI();
+  }
+
+  #pickInitialCpuActor(teamId) {
+    if (this.ballCarrierActor && this.ballCarrierActor.teamId === teamId) {
+      return this.ballCarrierActor;
+    }
+    let best = null;
+    let bestDist = Infinity;
+    for (const actor of this.actors) {
+      if (actor.teamId !== teamId || actor.role.line === 'gk') continue;
+      const d = Math.hypot(
+        actor.mannequin.rootPosition.x - this.ballWorldPos.x,
+        actor.mannequin.rootPosition.z - this.ballWorldPos.z
+      );
+      if (d < bestDist) {
+        bestDist = d;
+        best = actor;
+      }
+    }
+    return best;
+  }
+
+  #setTeamActiveActor(teamId, nextActor) {
+    const prev = this.teamActiveActors[teamId];
+    if (prev === nextActor) return;
+    if (prev && prev !== this.ballCarrierActor) {
+      prev.controller.reset();
+      prev.agent.reset(prev.mannequin.rootPosition, {
+        teamSide: prev.teamSide,
+        intelligence: prev.mannequin.intelligence,
+        fieldLength: this.fieldLength,
+        fieldWidth: this.fieldWidth
+      });
+    }
+    this.teamActiveActors[teamId] = nextActor;
+    this.cpuGamers[teamId].presser.cancelPress();
+    if (prev) this.#syncActorBadge(prev);
+    if (nextActor) this.#syncActorBadge(nextActor);
+  }
+
+  #handleCarrierReleasedBall() {
+    if (!this.ballCarrierActor) return;
+    const dropped = this.ballCarrierActor;
+    this.ballCarrierActor = null;
+    dropped.agent.reset(dropped.mannequin.rootPosition, {
+      teamSide: dropped.teamSide,
+      intelligence: dropped.mannequin.intelligence,
+      fieldLength: this.fieldLength,
+      fieldWidth: this.fieldWidth
+    });
+
+    const teamId = dropped.teamId;
+    if (this.teamGamerModes[teamId] === 'cpu') {
+      const pose = dropped.mannequin.poseController.currentPose;
+      const nextPose = dropped.mannequin.poseController.transition?.toPose || pose;
+      const fell =
+        pose === 'groundBack' || pose === 'groundFront' ||
+        nextPose === 'groundBack' || nextPose === 'groundFront';
+
+      if (!fell && this.tacticsBall) {
+        const tmSnaps = this.actors
+          .filter((a) => a.teamId === teamId && a.role.line !== 'gk')
+          .map((a) => ({
+            id: a.id,
+            actor: a,
+            x: a.mannequin.rootPosition.x,
+            z: a.mannequin.rootPosition.z
+          }));
+        const receiver = selectProbableReceiver(
+          this.tacticsBall.freePosition,
+          this.tacticsBall.freeVelocity,
+          tmSnaps,
+          { kickerId: dropped.id }
+        );
+        if (receiver?.actor) {
+          this.#setTeamActiveActor(teamId, receiver.actor);
+        }
+      } else {
+        const nextDef = this.#pickInitialCpuActor(teamId);
+        if (nextDef) this.#setTeamActiveActor(teamId, nextDef);
+      }
+    }
+
+    this.#syncActorBadge(dropped);
   }
 
   #applyTeamFormationLive(teamId) {
@@ -310,10 +421,13 @@ export class TacticsTab {
     const halfL = this.fieldLength * 0.5 - 0.5;
     const halfW = this.fieldWidth * 0.5 - 0.5;
 
-    // 1. Step ball (free physics during virtual pass, or attached to ballCarrierActor)
+    // 1. Step ball (free physics during virtual/CPU pass, or attached to ballCarrierActor)
     if (this.tacticsBall) {
       this.tacticsBall.update(dt);
       if (this.tacticsBall.mode === 'free') {
+        if (this.ballCarrierActor) {
+          this.#handleCarrierReleasedBall();
+        }
         this.ballWorldPos.x = this.tacticsBall.freePosition.x;
         this.ballWorldPos.z = this.tacticsBall.freePosition.z;
         const speed = Math.hypot(this.tacticsBall.freeVelocity.x, this.tacticsBall.freeVelocity.z);
@@ -326,13 +440,34 @@ export class TacticsTab {
       }
     }
 
-    // 2. Build team snapshots once per frame for offball-agent-planner observations
+    // Ensure every CPU-controlled team always has a valid active actor (carrier if in control)
+    for (const teamId of ['A', 'B']) {
+      if (this.teamGamerModes[teamId] !== 'cpu') {
+        this.teamActiveActors[teamId] = null;
+        continue;
+      }
+      if (this.ballCarrierActor && this.ballCarrierActor.teamId === teamId) {
+        this.#setTeamActiveActor(teamId, this.ballCarrierActor);
+      } else if (!this.teamActiveActors[teamId]) {
+        this.#setTeamActiveActor(teamId, this.#pickInitialCpuActor(teamId));
+      }
+    }
+
+    // 2. Build team snapshots once per frame for offball-agent-planner & cpu-gamer observations
     const teamSnapshots = { A: [], B: [] };
     for (const actor of this.actors) {
+      const spd = Math.abs(actor.mannequin.lastTranslationalSpeed || 0);
+      const h = actor.mannequin.heading;
       teamSnapshots[actor.teamId].push({
         id: actor.id,
+        actor,
+        x: actor.mannequin.rootPosition.x,
+        z: actor.mannequin.rootPosition.z,
+        vx: Math.sin(h) * spd,
+        vz: Math.cos(h) * spd,
+        heading: h,
         worldPos: actor.mannequin.rootPosition,
-        speed: Math.abs(actor.mannequin.lastTranslationalSpeed || 0),
+        speed: spd,
         isGk: actor.role.line === 'gk',
         sprintSpeed: getMannequinSprintSpeed(actor.mannequin)
       });
@@ -345,7 +480,56 @@ export class TacticsTab {
       ? this.ballCarrierActor.mannequin.rootPosition
       : null;
 
-    // 3. Step all 22 players (carrier is NOT driven by offball-agent; smoothly settles into Sb)
+    // 2b. Step active cpu-gamer(s) and resolve any manual switch (D) requests
+    const cpuInputsByTeam = { A: null, B: null };
+    for (const teamId of ['A', 'B']) {
+      if (this.teamGamerModes[teamId] !== 'cpu') continue;
+      const activeActor = this.teamActiveActors[teamId];
+      if (!activeActor) continue;
+
+      const oppTeamId = teamId === 'A' ? 'B' : 'A';
+      const teamHasBallControl = Boolean(this.ballCarrierActor && this.ballCarrierActor.teamId === teamId);
+      const activeHasBall = activeActor === this.ballCarrierActor;
+      const obs = {
+        teamSide: activeActor.teamSide,
+        hasTeamPossession: teamId === this.possessionTeam,
+        teamHasBallControl,
+        activeHasBall,
+        ballPos: { x: this.ballWorldPos.x, z: this.ballWorldPos.z },
+        ballVel: ballVelWorld,
+        ballCarrierPos: ballCarrierWorldPos
+          ? { x: ballCarrierWorldPos.x, z: ballCarrierWorldPos.z }
+          : null,
+        activePlayer: {
+          id: activeActor.id,
+          x: activeActor.mannequin.rootPosition.x,
+          z: activeActor.mannequin.rootPosition.z,
+          heading: activeActor.mannequin.heading,
+          speed: Math.abs(activeActor.mannequin.lastTranslationalSpeed || 0),
+          isGk: activeActor.role.line === 'gk',
+          sprintSpeed: getMannequinSprintSpeed(activeActor.mannequin)
+        },
+        teammates: teamSnapshots[teamId],
+        opponents: teamSnapshots[oppTeamId],
+        fieldLength: this.fieldLength,
+        fieldWidth: this.fieldWidth
+      };
+
+      const cpuInput = this.cpuGamers[teamId].step(dt, obs);
+      if (cpuInput.switchPlayer && !teamHasBallControl) {
+        const controllable = teamSnapshots[teamId].filter((tm) => !tm.isGk);
+        const switched = selectManualSwitchPlayer(this.ballWorldPos, controllable, {
+          activePlayerId: activeActor.id,
+          teamHasBallControl
+        });
+        if (switched?.actor && switched.actor !== activeActor) {
+          this.#setTeamActiveActor(teamId, switched.actor);
+        }
+      }
+      cpuInputsByTeam[teamId] = cpuInput;
+    }
+
+    // 3. Step all 22 players (active cpu-gamer player via PlayerController, idle off-mode carrier, or offball-agent)
     let movingCount = 0;
     let sprintingCount = 0;
     let blockCount = 0;
@@ -356,7 +540,25 @@ export class TacticsTab {
     let freeCount = 0;
 
     for (const actor of this.actors) {
-      if (actor === this.ballCarrierActor) {
+      const isCpuActive =
+        this.teamGamerModes[actor.teamId] === 'cpu' &&
+        actor === this.teamActiveActors[actor.teamId];
+
+      if (isCpuActive) {
+        const cpuInput = cpuInputsByTeam[actor.teamId] || IDLE_CARRIER_INPUT;
+        const hasBall = actor === this.ballCarrierActor;
+        const kickContext = {
+          teammates: teamSnapshots[actor.teamId].filter((tm) => tm.id !== actor.id),
+          targetGoal: {
+            x: actor.teamSide * this.fieldLength * 0.5,
+            innerWidth: Config.goals?.innerWidth ?? 7.32
+          }
+        };
+        if (cpuInput.hasMove) movingCount++;
+        if (cpuInput.sprint) sprintingCount++;
+        actor.controller.update(dt, cpuInput, hasBall, this.tacticsBall, kickContext);
+        actor.mannequin.update(dt);
+      } else if (actor === this.ballCarrierActor) {
         actor.controller.update(dt, IDLE_CARRIER_INPUT, true, this.tacticsBall);
         actor.mannequin.update(dt);
       } else {
@@ -409,15 +611,7 @@ export class TacticsTab {
 
     // Detect if ball carrier lost possession on fall (Ball switched from in-control -> free)
     if (this.ballCarrierActor && this.tacticsBall && this.tacticsBall.mode === 'free') {
-      const dropped = this.ballCarrierActor;
-      this.ballCarrierActor = null;
-      dropped.agent.reset(dropped.mannequin.rootPosition, {
-        teamSide: dropped.teamSide,
-        intelligence: dropped.mannequin.intelligence,
-        fieldLength: this.fieldLength,
-        fieldWidth: this.fieldWidth
-      });
-      this.#syncActorBadge(dropped);
+      this.#handleCarrierReleasedBall();
     }
 
     // 5. Resolve free-ball -> in-control & damped rebounds identically to PlayTab
@@ -443,10 +637,18 @@ export class TacticsTab {
       const carrierLabel = this.ballCarrierActor
         ? `${this.ballCarrierActor.teamId === 'A' ? 'Blue' : 'Red'} ${this.ballCarrierActor.role.code}`
         : 'Free ball';
+      const cpuLines = [];
+      for (const tid of ['A', 'B']) {
+        if (this.teamGamerModes[tid] === 'cpu') {
+          const actRole = this.teamActiveActors[tid]?.role?.code || '-';
+          cpuLines.push(`CPU ${tid}(${this.teamCpuSkills[tid]}★): ${actRole} ${this.cpuGamers[tid].statusCode}`);
+        }
+      }
+      const cpuSuffix = cpuLines.length > 0 ? `\n${cpuLines.join('  |  ')}` : '';
       this.statusReadoutEl.textContent =
         `Ball: ${carrierLabel} (${this.ballWorldPos.x.toFixed(1)}m, ${this.ballWorldPos.z.toFixed(1)}m)\n` +
         `States: B=${blockCount} I=${interceptCount} M=${markCount} R=${receiveCount} L=${laneCount} F=${freeCount}\n` +
-        `Moving: ${movingCount}/22  |  Collisions: ${this.collisionCount}`;
+        `Moving: ${movingCount}/22  |  Collisions: ${this.collisionCount}${cpuSuffix}`;
     }
   }
 
@@ -473,6 +675,9 @@ export class TacticsTab {
           this.ballCarrierActor = catcher;
           this.possessionTeam = catcher.teamId;
           this.passTrajectory = null;
+          if (this.teamGamerModes[catcher.teamId] === 'cpu') {
+            this.#setTeamActiveActor(catcher.teamId, catcher);
+          }
           this.#syncBallRingColor();
           this.#syncActorBadge(catcher);
           this.syncUI();
@@ -533,9 +738,20 @@ export class TacticsTab {
 
   #syncActorBadge(actor) {
     const isCarrier = actor === this.ballCarrierActor;
-    const stateCode = isCarrier ? '★' : actor.agent.stateCode;
+    const isCpuActive =
+      this.teamGamerModes[actor.teamId] === 'cpu' &&
+      actor === this.teamActiveActors[actor.teamId];
+
+    let stateCode;
+    if (isCpuActive) {
+      const cpuTag = this.cpuGamers[actor.teamId].statusCode;
+      stateCode = isCarrier ? `★ ${cpuTag}` : cpuTag;
+    } else {
+      stateCode = isCarrier ? '★' : actor.agent.stateCode;
+    }
+
     const baseBg = actor.teamId === 'A' ? 'bg-blue-700/90' : 'bg-red-700/90';
-    const borderClass = isCarrier
+    const borderClass = (isCarrier || isCpuActive)
       ? 'border-yellow-300 ring-1 ring-yellow-300/80'
       : (actor.teamId === 'A' ? 'border-blue-200/70' : 'border-red-200/70');
 
@@ -604,13 +820,13 @@ export class TacticsTab {
     this.tacticsBall.onSoundEvent = (evt) => this.soundEngine?.emit(evt);
     this.tacticsBall.setEnabled(false);
 
-    // Active carrier continuous ground ring (2.0 m diameter -> 1.0 m radius, 0.20 m thick, Blue/Red)
-    this.carrierRing = createActivePlayerRing({
-      radius: 1.0,
-      thickness: 0.20,
-      color: 0x2563eb
-    });
-    this.sceneRenderer.scene.add(this.carrierRing.mesh);
+    // Active gamer/carrier continuous ground rings (one per team: Blue & Red, 2.0 m diameter, 0.20 m thick)
+    this.teamActiveRings = {
+      A: createActivePlayerRing({ radius: 1.0, thickness: 0.20, color: 0x2563eb }),
+      B: createActivePlayerRing({ radius: 1.0, thickness: 0.20, color: 0xdc2626 })
+    };
+    this.sceneRenderer.scene.add(this.teamActiveRings.A.mesh);
+    this.sceneRenderer.scene.add(this.teamActiveRings.B.mesh);
 
     // Height-scaled white dashed ground marker for the ball (1.0 m -> 2.0 m diameter at 0 -> 10 m height)
     this.ballMarkerRing = createHeightScaledBallRing({
@@ -733,14 +949,20 @@ export class TacticsTab {
   }
 
   #updateGroundMarkers() {
-    if (this.carrierRing) {
-      const showCarrier = Boolean(this.isActive && this.ballCarrierActor);
-      this.carrierRing.setVisible(showCarrier);
-      if (showCarrier) {
-        const m = this.ballCarrierActor.mannequin;
-        const rp = m.rootPosition;
-        this.carrierRing.setColor(this.ballCarrierActor.teamId === 'A' ? 0x2563eb : 0xdc2626);
-        this.carrierRing.setPosition(rp.x, rp.z, m.heading);
+    for (const teamId of ['A', 'B']) {
+      const ring = this.teamActiveRings?.[teamId];
+      if (!ring) continue;
+      let targetActor = null;
+      if (this.teamGamerModes[teamId] === 'cpu') {
+        targetActor = this.teamActiveActors[teamId];
+      } else if (this.ballCarrierActor?.teamId === teamId) {
+        targetActor = this.ballCarrierActor;
+      }
+      const show = Boolean(this.isActive && targetActor);
+      ring.setVisible(show);
+      if (show) {
+        const m = targetActor.mannequin;
+        ring.setPosition(m.rootPosition.x, m.rootPosition.z, m.heading);
       }
     }
     if (this.ballMarkerRing) {
@@ -856,12 +1078,14 @@ export class TacticsTab {
     const lineY = 0.05;
 
     this.actors.forEach((actor, idx) => {
-      const isCarrier = actor === this.ballCarrierActor;
+      const isGamerControlled =
+        actor === this.ballCarrierActor ||
+        (this.teamGamerModes[actor.teamId] === 'cpu' && actor === this.teamActiveActors[actor.teamId]);
       const buf = this.teamLineBuffers[actor.teamId];
       if (buf) {
         const o = offsets[actor.teamId];
         const rp = actor.mannequin.rootPosition;
-        const tp = isCarrier ? rp : actor.agent.targetWorld;
+        const tp = isGamerControlled ? rp : actor.agent.targetWorld;
         buf.positions[o]     = rp.x;
         buf.positions[o + 1] = lineY;
         buf.positions[o + 2] = rp.z;
@@ -873,8 +1097,8 @@ export class TacticsTab {
 
       const marker = this.targetMarkers[idx];
       if (marker) {
-        marker.visible = !isCarrier;
-        if (!isCarrier) {
+        marker.visible = !isGamerControlled;
+        if (!isGamerControlled) {
           marker.position.set(actor.agent.targetWorld.x, 0.025, actor.agent.targetWorld.z);
         }
       }
@@ -952,6 +1176,94 @@ export class TacticsTab {
       formSec.appendChild(row);
     });
     container.appendChild(formSec);
+
+    // 1b. Per-Team Gamer Mode Selector (Off / CPU / Human[soon]) + CPU Skill (1-5★)
+    const gamerSec = createControlSection('Team Gamers');
+    [
+      { teamId: 'A', label: 'Team A', dotClass: 'bg-blue-600' },
+      { teamId: 'B', label: 'Team B', dotClass: 'bg-red-600' }
+    ].forEach((team) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'space-y-1';
+
+      const row = document.createElement('div');
+      row.className = 'flex items-center justify-between gap-2';
+
+      const lblWrap = document.createElement('div');
+      lblWrap.className = 'flex items-center gap-1.5 text-xs text-slate-600';
+      const dot = document.createElement('span');
+      dot.className = `w-2 h-2 rounded-full ${team.dotClass} shrink-0`;
+      const lbl = document.createElement('span');
+      lbl.textContent = team.label;
+      lblWrap.appendChild(dot);
+      lblWrap.appendChild(lbl);
+
+      const group = document.createElement('div');
+      group.className = 'flex gap-1';
+      [
+        { key: 'off',   label: 'Off',   disabled: false, title: 'No active gamer (manual clicks only)' },
+        { key: 'cpu',   label: 'CPU',   disabled: false, title: 'Enable cpu-gamer (HOLD / PRESS)' },
+        { key: 'human', label: 'Human', disabled: true,  title: 'Human gamer in Tactics (coming later)' }
+      ].forEach((opt) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = opt.label;
+        btn.title = opt.title;
+        if (opt.disabled) {
+          btn.disabled = true;
+          btn.className = 'px-1.5 py-0.5 text-[11px] font-medium rounded border border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed';
+        } else {
+          btn.addEventListener('click', () => {
+            if (this.teamGamerModes[team.teamId] === opt.key) return;
+            this.teamGamerModes[team.teamId] = opt.key;
+            if (opt.key === 'cpu') {
+              this.cpuGamers[team.teamId].setSkill(this.teamCpuSkills[team.teamId]);
+              this.cpuGamers[team.teamId].reset(team.teamId === this.possessionTeam);
+              this.#setTeamActiveActor(team.teamId, this.#pickInitialCpuActor(team.teamId));
+            } else {
+              this.#setTeamActiveActor(team.teamId, null);
+            }
+            this.#updateGroundMarkers();
+            this.#updateTargetVisuals();
+            this.syncUI();
+          });
+        }
+        group.appendChild(btn);
+        this.gamerModeButtons[team.teamId][opt.key] = btn;
+      });
+
+      row.appendChild(lblWrap);
+      row.appendChild(group);
+      wrap.appendChild(row);
+
+      // Compact 1★..5★ CPU skill row (visible only when CPU is active for this team)
+      const skillRow = document.createElement('div');
+      skillRow.className = 'flex items-center justify-between gap-2 pl-3.5 hidden';
+      const skillLbl = document.createElement('span');
+      skillLbl.className = 'text-[10px] text-slate-500';
+      skillLbl.textContent = 'CPU Level';
+      const skillGroup = document.createElement('div');
+      skillGroup.className = 'flex gap-0.5';
+      for (let s = 1; s <= 5; s++) {
+        const sBtn = document.createElement('button');
+        sBtn.type = 'button';
+        sBtn.textContent = `${s}★`;
+        sBtn.addEventListener('click', () => {
+          this.teamCpuSkills[team.teamId] = s;
+          this.cpuGamers[team.teamId].setSkill(s);
+          this.syncUI();
+        });
+        skillGroup.appendChild(sBtn);
+        this.cpuSkillButtons[team.teamId][s] = sBtn;
+      }
+      skillRow.appendChild(skillLbl);
+      skillRow.appendChild(skillGroup);
+      wrap.appendChild(skillRow);
+      this.cpuSkillRows[team.teamId] = skillRow;
+
+      gamerSec.appendChild(wrap);
+    });
+    container.appendChild(gamerSec);
 
     // 2. Binary Ball Possession Toggle
     const possSec = createControlSection('Team Possession');
@@ -1511,6 +1823,19 @@ export class TacticsTab {
     for (const teamId of ['A', 'B']) {
       for (const [id, btn] of Object.entries(this.formationButtons[teamId])) {
         styleToggleButton(btn, id === this.teamFormations[teamId], 'px-2 py-0.5');
+      }
+      for (const [mode, btn] of Object.entries(this.gamerModeButtons[teamId])) {
+        if (mode === 'human') continue;
+        styleToggleButton(btn, mode === this.teamGamerModes[teamId], 'px-1.5 py-0.5');
+      }
+      if (this.cpuSkillRows[teamId]) {
+        this.cpuSkillRows[teamId].classList.toggle('hidden', this.teamGamerModes[teamId] !== 'cpu');
+      }
+      for (let s = 1; s <= 5; s++) {
+        const sBtn = this.cpuSkillButtons[teamId][s];
+        if (sBtn) {
+          styleToggleButton(sBtn, s === this.teamCpuSkills[teamId], 'px-1.5 py-0.5 text-[10px]');
+        }
       }
     }
     for (const [teamKey, btn] of Object.entries(this.possessionButtons)) {

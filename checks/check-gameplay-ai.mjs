@@ -3,6 +3,7 @@ import { Config } from '../app/config.js';
 import { ParamRegistry, CONFIGURABLE_PARAMS } from '../app/params.js';
 import { resolveBallGoalCollisions } from '../app/collisions.js';
 import { OffballAgent, OffballAgentPlanner, OffballAgentMover } from '../app/offball-agent.js';
+import { CpuGamer, computeCpuGamerActuatorFreqHz } from '../app/cpu-gamer.js';
 import {
   getActiveMaxTurnRate,
   PlayerController,
@@ -566,4 +567,167 @@ const halfW = 34.0;
   );
 }
 
-console.log('[PASS] Gameplay, ParamRegistry, goal physics & OffballAgent AI unit tests OK');
+// 9. CpuGamer 3-layer architecture (cpu-gamer-intent + cpu-gamer-actuator + cpu-gamer-presser)
+{
+  assert.ok(
+    computeCpuGamerActuatorFreqHz(1) < computeCpuGamerActuatorFreqHz(3) &&
+    computeCpuGamerActuatorFreqHz(3) < computeCpuGamerActuatorFreqHz(5),
+    'CPU actuator frequency must increase monotonically from 1★ to 5★'
+  );
+
+  // HOLD -> Receive when free ball in team possession
+  const cpu = new CpuGamer(5);
+  cpu.reset(true);
+  const rcInput = cpu.step(0.02, {
+    teamSide: 1,
+    hasTeamPossession: true,
+    teamHasBallControl: false,
+    activeHasBall: false,
+    ballPos: { x: 10, z: 0 },
+    ballVel: { x: 0, z: 0 },
+    ballCarrierPos: null,
+    activePlayer: { id: 'A1', x: 0, z: 0, heading: Math.PI * 0.5, isGk: false, sprintSpeed: 5.25 },
+    teammates: [{ id: 'A1', x: 0, z: 0, isGk: false }],
+    opponents: [],
+    fieldLength: 105,
+    fieldWidth: 68
+  });
+  assert.equal(cpu.intentCode, 'H');
+  assert.equal(cpu.actuatorCode, 'Rc');
+  assert.equal(rcInput.hasMove, true);
+  assert.ok(rcInput.moveX > 0.9, 'Receive must move toward the free ball');
+
+  // HOLD -> Evade when carrier is pressured with no open teammate
+  const evInput = cpu.step(0.25, {
+    teamSide: 1,
+    hasTeamPossession: true,
+    teamHasBallControl: true,
+    activeHasBall: true,
+    ballPos: { x: 0, z: 0 },
+    ballVel: { x: 0, z: 0 },
+    ballCarrierPos: { x: 0, z: 0 },
+    activePlayer: { id: 'A1', x: 0, z: 0, heading: -Math.PI * 0.5, isGk: false, sprintSpeed: 5.25 },
+    teammates: [{ id: 'A1', x: 0, z: 0, isGk: false }],
+    opponents: [{ id: 'B1', x: 3.0, z: 0, isGk: false }],
+    fieldLength: 105,
+    fieldWidth: 68
+  });
+  assert.equal(cpu.actuatorCode, 'Ev');
+  assert.ok(evInput.hasMove && evInput.moveX < -0.5, 'Evade must dribble away from opponent at +X');
+
+  // HOLD -> Pass (quantized A hold & release via CpuGamerPresser) when pressured and clean teammate is ahead
+  const cpuPass = new CpuGamer(5);
+  cpuPass.reset(true);
+  // Advance past initial post-receive cooldown (0.65 * 0.65 = 0.42s)
+  const passObs = {
+    teamSide: 1,
+    hasTeamPossession: true,
+    teamHasBallControl: true,
+    activeHasBall: true,
+    ballPos: { x: 0, z: 0 },
+    ballVel: { x: 0, z: 0 },
+    ballCarrierPos: { x: 0, z: 0 },
+    activePlayer: { id: 'A1', x: 0, z: 0, heading: Math.PI * 0.5, isGk: false, sprintSpeed: 5.25 },
+    teammates: [
+      { id: 'A1', x: 0, z: 0, isGk: false },
+      { id: 'A2', x: 10, z: 0, isGk: false }
+    ],
+    opponents: [{ id: 'B1', x: -3.0, z: 1.0, isGk: false }],
+    fieldLength: 105,
+    fieldWidth: 68
+  };
+  let passHeldFrames = 0;
+  let passReleasedAfterHold = false;
+  let prevHeld = false;
+  for (let i = 0; i < 60; i++) {
+    const inp = cpuPass.step(0.02, passObs);
+    if (inp.pass) passHeldFrames++;
+    if (prevHeld && !inp.pass) {
+      passReleasedAfterHold = true;
+      break;
+    }
+    prevHeld = inp.pass;
+  }
+  assert.equal(cpuPass.actuatorCode, 'Pa');
+  assert.ok(passHeldFrames >= 2, `Presser must physically hold A across multiple frames, got ${passHeldFrames}`);
+  assert.equal(passReleasedAfterHold, true, 'Presser must cleanly release A once quantized hold duration completes');
+  assert.equal(Object.keys(Config.cpuGamer.passChargeLevels).length, 5, 'Expected 5 quantized pass charge levels');
+
+  // Velocity-lead test: teammate moving along +Z must shift pass aim toward +Z
+  const cpuLead = new CpuGamer(5);
+  cpuLead.reset(true);
+  const leadObs = {
+    teamSide: 1,
+    hasTeamPossession: true,
+    teamHasBallControl: true,
+    activeHasBall: true,
+    ballPos: { x: 0, z: 0 },
+    ballVel: { x: 0, z: 0 },
+    ballCarrierPos: { x: 0, z: 0 },
+    activePlayer: { id: 'A1', x: 0, z: 0, heading: Math.PI * 0.5, speed: 0, isGk: false, sprintSpeed: 5.25 },
+    teammates: [
+      { id: 'A1', x: 0, z: 0, vx: 0, vz: 0, isGk: false },
+      { id: 'A2', x: 12, z: 0, vx: 0, vz: 5.0, isGk: false }
+    ],
+    opponents: [{ id: 'B1', x: -3.0, z: 0, vx: 0, vz: 0, isGk: false }],
+    fieldLength: 105,
+    fieldWidth: 68
+  };
+  let aimedMoveZ = 0;
+  for (let i = 0; i < 40; i++) {
+    const inp = cpuLead.step(0.02, leadObs);
+    if (inp.pass) {
+      aimedMoveZ = inp.moveZ;
+      break;
+    }
+  }
+  assert.ok(aimedMoveZ > 0.12, `Pass aim must lead teammate moving along +Z, got moveZ=${aimedMoveZ}`);
+
+  // PRESS -> Switch (D tap) when another outfield teammate is much closer to the ball, then Chase
+  const cpuDef = new CpuGamer(5);
+  cpuDef.reset(false);
+  const swInput = cpuDef.step(0.02, {
+    teamSide: 1,
+    hasTeamPossession: false,
+    teamHasBallControl: false,
+    activeHasBall: false,
+    ballPos: { x: 10, z: 0 },
+    ballVel: { x: 0, z: 0 },
+    ballCarrierPos: { x: 10, z: 0 },
+    activePlayer: { id: 'A1', x: 0, z: 0, heading: Math.PI * 0.5, isGk: false, sprintSpeed: 5.25 },
+    teammates: [
+      { id: 'A1', x: 0, z: 0, isGk: false },
+      { id: 'A2', x: 8, z: 0, isGk: false }
+    ],
+    opponents: [{ id: 'B1', x: 10, z: 0, isGk: false }],
+    fieldLength: 105,
+    fieldWidth: 68
+  });
+  assert.equal(cpuDef.intentCode, 'P');
+  assert.equal(cpuDef.actuatorCode, 'Sw');
+  assert.equal(swInput.switchPlayer, true, 'PRESS must tap D when a teammate is much closer to the ball');
+
+  // Next frame must clear single-frame D pulse and chase when active player is already closest
+  const chInput = cpuDef.step(0.25, {
+    teamSide: 1,
+    hasTeamPossession: false,
+    teamHasBallControl: false,
+    activeHasBall: false,
+    ballPos: { x: 10, z: 0 },
+    ballVel: { x: 0, z: 0 },
+    ballCarrierPos: { x: 10, z: 0 },
+    activePlayer: { id: 'A2', x: 6, z: 0, heading: Math.PI * 0.5, isGk: false, sprintSpeed: 5.25 },
+    teammates: [
+      { id: 'A1', x: 0, z: 0, isGk: false },
+      { id: 'A2', x: 6, z: 0, isGk: false }
+    ],
+    opponents: [{ id: 'B1', x: 10, z: 0, isGk: false }],
+    fieldLength: 105,
+    fieldWidth: 68
+  });
+  assert.equal(chInput.switchPlayer, false, 'D tap must be a single-frame impulse');
+  assert.equal(cpuDef.actuatorCode, 'Ch');
+  assert.equal(chInput.sprint, true, 'Chase must sprint toward opponent carrier when aligned');
+}
+
+console.log('[PASS] Gameplay, ParamRegistry, goal physics & OffballAgent/CpuGamer AI unit tests OK');
