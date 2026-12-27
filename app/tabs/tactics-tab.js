@@ -636,6 +636,8 @@ export class TacticsTab {
     for (const actor of this.actors) {
       const spd = Math.abs(actor.mannequin.lastTranslationalSpeed || 0);
       const h = actor.mannequin.heading;
+      const trTo = actor.mannequin.poseController.transition?.toPose || null;
+      const isBraking = trTo === 'standing' || trTo === 'standingBall';
       teamSnapshots[actor.teamId].push({
         id: actor.id,
         actor,
@@ -646,6 +648,7 @@ export class TacticsTab {
         heading: h,
         worldPos: actor.mannequin.rootPosition,
         speed: spd,
+        isBraking,
         isGk: actor.role.line === 'gk',
         sprintSpeed: getMannequinSprintSpeed(actor.mannequin)
       });

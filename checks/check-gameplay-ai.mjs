@@ -196,7 +196,8 @@ const halfW = 34.0;
   assert.ok(planLNarrow.targetNorm.u * halfL < 0,
     'When forward gap is narrower than laneMinAngleDeg (15 < 25), TM1 must choose the wide open bisector');
 
-  // Direct L -> R on pass release toward TM1
+  // Direct L -> R on pass release toward TM1:
+  // (a) with nearby opponents (offOpps ~5m from meet), dynamic time urgency sets urgent === true!
   const planR = pLane.observeAndPlan({
     ballNorm: { u: 0.5 / halfL, v: 0 }, ballVelNorm: { u: 12.0, v: 0 },
     hasTeamPossession: true, ballCarrierNorm: null,
@@ -204,7 +205,18 @@ const halfW = 34.0;
     teammates: offTeammates, opponents: offOpps
   }, fieldOpts);
   assert.equal(pLane.stateCode, 'R');
-  assert.equal(planR.urgent, false, 'State R (Receive) must have urgent === false');
+  assert.equal(planR.urgent, true, 'Contested state R (Receive) with close opponents must set urgent === true');
+
+  // (b) with distant opponents (uncontested pass), state R stays urgent === false to save stamina!
+  const planROpen = pLane.observeAndPlan({
+    ballNorm: { u: 0.5 / halfL, v: 0 }, ballVelNorm: { u: 12.0, v: 0 },
+    hasTeamPossession: true, ballCarrierNorm: null,
+    formationId: '4-4-2', roleCode: 'RCM', isGk: false, selfId: 'TM1',
+    teammates: offTeammates,
+    opponents: [{ id: 'OFAR', posNorm: { u: -0.6, v: 0.6 }, speed: 0, isGk: false }]
+  }, fieldOpts);
+  assert.equal(pLane.stateCode, 'R');
+  assert.equal(planROpen.urgent, false, 'Uncontested state R (Receive) must stay urgent === false');
 
   // State F (Free / Get Open): priority R ~ L > F > T
   const pFree = new OffballAgentPlanner();
@@ -916,7 +928,10 @@ const halfW = 34.0;
       break;
     }
   }
-  assert.ok(aimedMoveZ > 0.12, `Pass aim must lead teammate moving along +Z, got moveZ=${aimedMoveZ}`);
+  assert.ok(
+    aimedMoveZ > 0.07 && aimedMoveZ < 0.12,
+    `Pass aim must conservatively lead teammate moving along +Z (<= 1.1m cap), got moveZ=${aimedMoveZ}`
+  );
 
   // Time-based interception test in Pa:
   // (a) Opponent 2m off-line near passer (x=1.5, z=2.0) facing away (+Z) CANNOT intercept -> CPU passes!
@@ -1123,7 +1138,28 @@ const halfW = 34.0;
   assert.equal(cpuRcWalk.actuatorCode, 'Rc');
   assert.equal(rcWalkInput.hasMove, true);
   assert.equal(rcWalkInput.sprint, false);
-  assert.ok(rcWalkInput.moveMag < 0.80, `Close Rc via shared mover must walk (moveMag < 0.80), got ${rcWalkInput.moveMag}`);
+  assert.ok(rcWalkInput.moveMag < 0.80, `Close uncontested Rc via shared mover must walk (moveMag < 0.80), got ${rcWalkInput.moveMag}`);
+
+  // Dynamic arrival-time urgency on contested Rc: when an opponent can reach the loose ball in time,
+  // Rc flips urgent = true and sprints (R) on equal footing with Ch!
+  const cpuRcContested = new CpuGamer(5);
+  cpuRcContested.reset(true);
+  const rcContestedInput = cpuRcContested.step(0.02, {
+    teamSide: 1,
+    hasTeamPossession: true,
+    teamHasBallControl: false,
+    activeHasBall: false,
+    ballPos: { x: 6.0, z: 0 },
+    ballVel: { x: 0, z: 0 },
+    ballCarrierPos: null,
+    activePlayer: { id: 'A1', x: 0, z: 0, heading: Math.PI * 0.5, speed: 0, isGk: false, sprintSpeed: 6.8 },
+    teammates: [{ id: 'A1', x: 0, z: 0, isGk: false }],
+    opponents: [{ id: 'B1', x: 13.0, z: 0, heading: -Math.PI * 0.5, sprintSpeed: 6.8, isGk: false }], // 7m away -> tOpp ~ 0.9s <= tSelfJog(1.5s) + 0.6s
+    fieldLength: 105,
+    fieldWidth: 68
+  });
+  assert.equal(cpuRcContested.actuatorCode, 'Rc');
+  assert.equal(rcContestedInput.sprint, true, 'Contested loose ball in Rc must sprint (urgent = true) to match Ch');
 
   // Two-stage first-touch pass in CpuGamer (HOLD, !activeHasBall):
   // A1 at (0, -1.2) runs along +Z/-X to meet an incoming pass rolling from (-3.8, 0) along +X (meet ~ (-0.49, 0) in 0.36s):
@@ -1156,14 +1192,27 @@ const halfW = 34.0;
   assert.ok(ftStage1.moveZ > 0.70 && ftStage1.moveX < 0,
     `Stage 1 (>2.2m) must keep mover steering along (-X, +Z) onto ball line, got (${ftStage1.moveX}, ${ftStage1.moveZ})`);
 
-  // Ball arrives inside aimLockRange (dist ~ 1.4m <= 2.2m): presser switches stick to aim toward A2 (+X, +Z)!
+  // Ball arrives inside aimLockRange (dist ~ 1.4m <= 2.2m): presser switches to linearized aim stick toward A2 (+X, +Z)!
   const ftStage2 = cpuFt.step(0.02, {
     ...ftBaseObs,
     ballPos: { x: -1.5, y: 0.11, z: 0 },
     activePlayer: { ...ftBaseObs.activePlayer, x: -0.3, z: -0.7 }
   });
-  assert.ok(ftStage2.moveX > 0.30 && ftStage2.moveZ > 0.75,
-    `Stage 2 (<=2.2m) must aim stick directly toward teammate (+X, +Z), got (${ftStage2.moveX}, ${ftStage2.moveZ})`);
+  assert.ok(ftStage2.moveX > 0.45 && ftStage2.moveZ > 0.35,
+    `Stage 2 (<=2.2m) must emit linearized aim stick toward teammate (+X, +Z), got (${ftStage2.moveX}, ${ftStage2.moveZ})`);
+
+  // Opponent running into the first-touch lane during tBallToMeet must reject the dirty one-touch pass!
+  const cpuFtClosingOpp = new CpuGamer(5);
+  cpuFtClosingOpp.reset(true);
+  const ftBlockedInput = cpuFtClosingOpp.step(0.02, {
+    ...ftBaseObs,
+    opponents: [
+      ...ftBaseObs.opponents,
+      { id: 'B_CUT', x: 0.2, z: 4.5, vx: 3.5, vz: 0, heading: Math.PI * 0.5, sprintSpeed: 6.5, isGk: false }
+    ]
+  });
+  assert.equal(cpuFtClosingOpp.actuatorCode, 'Rc', 'First-touch pass must be rejected when an opponent moves into the lane before strike');
+  assert.equal(ftBlockedInput.pass, false);
 
   // Open-space first-touch guards:
   // teammate 180 deg behind approach heading (-Z) OR high ball (>1.35m) must stay in Rc!

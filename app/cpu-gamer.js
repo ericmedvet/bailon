@@ -3,7 +3,8 @@ import { Config } from './config.js';
 import {
   estimatePassDistance,
   computeAssistedKickHeading,
-  computeBallReceiveTarget
+  computeBallReceiveTarget,
+  isReceiveTargetContested
 } from './player.js';
 import { worldToTeamNormalized } from './formations.js';
 import { OffballAgentMover } from './offball-agent.js';
@@ -560,6 +561,8 @@ export class CpuGamerActuator {
     const originPos = { x: originX, z: originZ };
     const allowHigh = opts.allowHigh !== false;
     const maxAimCone = opts.maxAimCone || null;
+    const minLaneScore = Number.isFinite(opts.minLaneScore) ? opts.minLaneScore : 0.22;
+    const evalOpponents = opts.opponentsOverride || obs.opponents;
 
     const computeProgressTerm = (leadX) => {
       if (fwdBonus === 0 && backPenalty === 0) return 0;
@@ -582,10 +585,20 @@ export class CpuGamerActuator {
 
       // ---- Candidate A: LOW ground pass ([holdPassMinDist, holdPassMaxDist]) ----
       if (rawDist >= lowMinDist && rawDist <= lowMaxDist) {
-        const estBallAvgSpeed = Math.max(7.5, Math.min(16.0, 6.8 + rawDist * 0.42));
-        const leadTime = Math.min(0.45, 0.10 + (rawDist / estBallAvgSpeed) * 0.50);
-        const leadX = Math.max(-halfL + 1.5, Math.min(halfL - 1.5, tm.x + (tm.vx || 0) * leadTime));
-        const leadZ = Math.max(-halfW + 1.5, Math.min(halfW - 1.5, tm.z + (tm.vz || 0) * leadTime));
+        const tvx = tm.vx || 0;
+        const tvz = tm.vz || 0;
+        const tSpeed = Math.hypot(tvx, tvz);
+        let leadX = tm.x;
+        let leadZ = tm.z;
+        if (!tm.isBraking && tSpeed > 0.25) {
+          const estBallAvgSpeed = Math.max(7.5, Math.min(16.0, 6.8 + rawDist * 0.42));
+          const leadT = Math.min(0.24, 0.08 + (rawDist / estBallAvgSpeed) * 0.28);
+          const awayDot = ((tvx * rawDx) + (tvz * rawDz)) / (tSpeed * rawDist);
+          const leadScale = awayDot > 0.65 ? 0.20 : (awayDot > 0.35 ? 0.55 : 1.0);
+          const leadDist = Math.min(1.10, tSpeed * leadT * leadScale);
+          leadX = Math.max(-halfL + 1.5, Math.min(halfL - 1.5, tm.x + (tvx / tSpeed) * leadDist));
+          leadZ = Math.max(-halfW + 1.5, Math.min(halfW - 1.5, tm.z + (tvz / tSpeed) * leadDist));
+        }
 
         const dx = leadX - originX;
         const dz = leadZ - originZ;
@@ -633,13 +646,13 @@ export class CpuGamerActuator {
               launchHeading,
               launchSpeed,
               evalDist,
-              obs.opponents
+              evalOpponents
             );
-            if (minMargin > 0) {
-              const sLane = Math.min(1.0, minMargin / safeMarginSec);
+            const sLane = minMargin > 0 ? Math.min(1.0, minMargin / safeMarginSec) : 0;
+            if (sLane >= minLaneScore) {
 
               // 3. s_open (0..1): clear space around receiver independent of the pass line
-              const sOpen = computeReceiverOpennessScore(leadX, leadZ, obs.opponents);
+              const sOpen = computeReceiverOpennessScore(leadX, leadZ, evalOpponents);
 
               // 4. s_recv (0..1): receiver frontal orientation toward incoming ball
               let sRecv = 0.85;
@@ -722,13 +735,13 @@ export class CpuGamerActuator {
             launchSpeed,
             elevRad,
             evalDist,
-            obs.opponents
+            evalOpponents
           );
-          if (minMargin > 0) {
-            const sLane = Math.min(1.0, minMargin / safeMarginSec);
+          const sLane = minMargin > 0 ? Math.min(1.0, minMargin / safeMarginSec) : 0;
+          if (sLane >= minLaneScore) {
 
             // 3. s_open (0..1): clear space around receiver independent of the pass line
-            const sOpen = computeReceiverOpennessScore(leadX, leadZ, obs.opponents);
+            const sOpen = computeReceiverOpennessScore(leadX, leadZ, evalOpponents);
 
             // 4. s_recv (0..1): receiver frontal orientation toward incoming ball
             let sRecv = 0.85;
@@ -1054,8 +1067,15 @@ export class CpuGamerActuator {
           halfL,
           halfW
         );
+        const contested = isReceiveTargetContested({
+          selfPos: active,
+          meetPos: meet,
+          ballPos: obs.ballPos,
+          ballVel: obs.ballVel,
+          opponents: obs.opponents
+        });
         return {
-          moveTarget: { x: meet.x, z: meet.z, urgent: false },
+          moveTarget: { x: meet.x, z: meet.z, urgent: contested },
           moveX: 0,
           moveZ: 0,
           moveMag: 0,
@@ -1133,6 +1153,13 @@ export class CpuGamerActuator {
           halfL,
           halfW
         );
+        const contested = isReceiveTargetContested({
+          selfPos: active,
+          meetPos: meet,
+          ballPos: obs.ballPos,
+          ballVel: obs.ballVel,
+          opponents: obs.opponents
+        });
 
         const pCfg = Config.player || {};
         const chargeRange = pCfg.firstTouchChargeRange ?? 6.0;
@@ -1156,8 +1183,25 @@ export class CpuGamerActuator {
           ballDist <= chargeRange - 0.15 &&
           closingSpeed > 0.5
         ) {
+          // Compute ball arrival time BEFORE scoring first-touch lanes, and project opponent motion
+          // forward to the actual strike instant (tBallToMeet + strike lead) so closing defenders
+          // stepping into the pass lane are never missed!
+          const dBallToMeet = Math.hypot(meet.x - bx, meet.z - bz);
+          const aRoll = Math.max(0.5, Config.ball?.freePhysics?.rollingFriction ?? 8.0);
+          const disc = Math.max(0, ballSpeed * ballSpeed - 2 * aRoll * dBallToMeet);
+          const tBallToMeet = by > 0.35
+            ? (dBallToMeet / Math.max(1.5, ballSpeed))
+            : ((ballSpeed - Math.sqrt(disc)) / aRoll);
+
+          const projT = Math.min(0.55, Math.max(0.08, tBallToMeet + 0.12));
+          const futureOpponents = (obs.opponents || []).map((opp) => ({
+            ...opp,
+            x: Math.max(-halfL, Math.min(halfL, opp.x + (opp.vx || 0) * projT)),
+            z: Math.max(-halfW, Math.min(halfW, opp.z + (opp.vz || 0) * projT))
+          }));
+
           let nearestOppAtMeet = Infinity;
-          for (const opp of obs.opponents) {
+          for (const opp of futureOpponents) {
             const d = Math.hypot(opp.x - meet.x, opp.z - meet.z);
             if (d < nearestOppAtMeet) nearestOppAtMeet = d;
           }
@@ -1188,28 +1232,33 @@ export class CpuGamerActuator {
               allowHigh: false, // low first-touch passes only for now
               maxAimCone: { heading: approachHeading, maxAngleRad: (55 * Math.PI) / 180 },
               minScoreOverride: ftMinScore,
+              minLaneScore: 0.30, // require a clear lane (>= 0.30s margin after strike-time projection) for one-touch passes
+              opponentsOverride: futureOpponents,
               progress: progressConfig
             }
           );
 
           if (bestFt) {
-            const dBallToMeet = Math.hypot(meet.x - bx, meet.z - bz);
-            const aRoll = Math.max(0.5, Config.ball?.freePhysics?.rollingFriction ?? 8.0);
-            const disc = Math.max(0, ballSpeed * ballSpeed - 2 * aRoll * dBallToMeet);
-            const tBallToMeet = by > 0.35
-              ? (dBallToMeet / Math.max(1.5, ballSpeed))
-              : ((ballSpeed - Math.sqrt(disc)) / aRoll);
-
             const quant = bestFt.quant || selectQuantizedPassLevel(bestFt.dist);
             if (tBallToMeet <= quant.durationSec + 0.45) {
-              const rawLen = Math.max(1e-4, Math.hypot(bestFt.dx, bestFt.dz));
-              const dirX = bestFt.dx / rawLen;
-              const dirZ = bestFt.dz / rawLen;
+              // Linearize stick aim in approachHeading frame (uLeft = aimDiff / maxKickAimRad,
+              // uFwd = +sqrt(1 - uLeft^2)) so PlayerController produces zero sin-compression error!
+              const maxKickAimRad = ((Config.player?.maxKickAimAngleDeg ?? 45) * Math.PI) / 180;
+              const aimDiff = wrapCpuAngle(bestFt.aimAngle - approachHeading);
+              const uLeft = Math.max(-0.98, Math.min(0.98, aimDiff / maxKickAimRad));
+              const uFwd = Math.sqrt(Math.max(0.05, 1.0 - uLeft * uLeft));
+              const fwdX = Math.sin(approachHeading);
+              const fwdZ = Math.cos(approachHeading);
+              const leftX = Math.cos(approachHeading);
+              const leftZ = -Math.sin(approachHeading);
+              const aimStickX = uFwd * fwdX + uLeft * leftX;
+              const aimStickZ = uFwd * fwdZ + uLeft * leftZ;
+
               this.state = CPU_GAMER_ACTUATOR_STATES.PASS.id;
               this.passTargetId = bestFt.tm.id;
               this.passCooldownRemaining = Math.max(0.25, cCfg.holdPassCooldown ?? 0.45);
               return {
-                moveTarget: { x: meet.x, z: meet.z, urgent: false },
+                moveTarget: { x: meet.x, z: meet.z, urgent: contested },
                 moveX: 0,
                 moveZ: 0,
                 moveMag: 0,
@@ -1221,8 +1270,8 @@ export class CpuGamerActuator {
                   firstTouch: true,
                   level: quant.level,
                   durationSec: quant.durationSec,
-                  aimX: dirX,
-                  aimZ: dirZ
+                  aimX: aimStickX,
+                  aimZ: aimStickZ
                 }
               };
             }
@@ -1232,7 +1281,7 @@ export class CpuGamerActuator {
         this.state = CPU_GAMER_ACTUATOR_STATES.RECEIVE.id;
         this.passTargetId = null;
         return {
-          moveTarget: { x: meet.x, z: meet.z, urgent: false },
+          moveTarget: { x: meet.x, z: meet.z, urgent: contested },
           moveX: 0,
           moveZ: 0,
           moveMag: 0,

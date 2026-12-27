@@ -1,6 +1,6 @@
 import { TWO_PI } from './math.js';
 import { Config } from './config.js';
-import { computeBallReceiveTarget } from './player.js';
+import { computeBallReceiveTarget, isReceiveTargetContested } from './player.js';
 import {
   getFormation,
   worldToTeamNormalized,
@@ -307,32 +307,47 @@ export class OffballAgentPlanner {
     };
   }
 
-  #evaluateReceive(selfId, outfieldTeammates, ballNorm, ballVelNorm, halfL, halfW, oCfg) {
+  #evaluateReceive(selfId, outfieldTeammates, opponents, ballNorm, ballVelNorm, halfL, halfW, oCfg) {
     const b0u = ballNorm.u * halfL;
     const b0v = ballNorm.v * halfW;
     const vU = ballVelNorm?.u || 0;
     const vV = ballVelNorm?.v || 0;
     const vMag = Math.hypot(vU, vV);
 
+    const oppMetrics = (opponents || []).map((opp) => ({
+      x: opp.posNorm.u * halfL,
+      z: opp.posNorm.v * halfW
+    }));
+
     // Nearly stationary loose ball in team possession -> closest non-GK teammate collects it
     if (vMag < 0.5) {
       let closest = null;
       for (const tm of outfieldTeammates) {
-        const d = Math.hypot(tm.posNorm.u * halfL - b0u, tm.posNorm.v * halfW - b0v);
+        const pu = tm.posNorm.u * halfL;
+        const pv = tm.posNorm.v * halfW;
+        const d = Math.hypot(pu - b0u, pv - b0v);
         if (
           !closest ||
           d < closest.d - 1e-6 ||
           (Math.abs(d - closest.d) <= 1e-6 && tm.id < closest.id)
         ) {
-          closest = { id: tm.id, d };
+          closest = { id: tm.id, pu, pv, d };
         }
       }
       if (!closest || closest.id !== selfId) return null;
+      const urgent = isReceiveTargetContested({
+        selfPos: { x: closest.pu, z: closest.pv },
+        meetPos: { x: b0u, z: b0v },
+        ballPos: { x: b0u, z: b0v },
+        ballVel: { x: 0, z: 0 },
+        opponents: oppMetrics
+      });
       return {
         targetNorm: {
           u: clampNormCoord(ballNorm.u),
           v: clampNormCoord(ballNorm.v)
-        }
+        },
+        urgent
       };
     }
 
@@ -378,11 +393,19 @@ export class OffballAgentPlanner {
       halfL,
       halfW
     });
+    const urgent = isReceiveTargetContested({
+      selfPos: { x: winner.pu, z: winner.pv },
+      meetPos: meet,
+      ballPos: { x: b0u, z: b0v },
+      ballVel: { x: vU, z: vV },
+      opponents: oppMetrics
+    });
     return {
       targetNorm: {
         u: clampNormCoord(meet.x / halfL),
         v: clampNormCoord(meet.z / halfW)
-      }
+      },
+      urgent
     };
   }
 
@@ -652,6 +675,7 @@ export class OffballAgentPlanner {
         const recPlan = this.#evaluateReceive(
           selfId,
           outfieldTeammates,
+          opponents,
           ballNorm,
           ballVelNorm,
           halfL,
@@ -662,7 +686,7 @@ export class OffballAgentPlanner {
           this.state = OFFBALL_PLANNER_STATES.RECEIVE.id;
           return {
             targetNorm: recPlan.targetNorm,
-            urgent: false
+            urgent: Boolean(recPlan.urgent)
           };
         }
       } else {

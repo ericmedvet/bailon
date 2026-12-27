@@ -428,12 +428,14 @@ export class PlayTab {
       .map((p) => {
         const spd = Math.abs(p.mannequin.lastTranslationalSpeed || 0);
         const h = p.mannequin.heading;
+        const trTo = p.mannequin.poseController.transition?.toPose || null;
         return {
           id: p.id,
           x: p.mannequin.rootPosition.x,
           z: p.mannequin.rootPosition.z,
           vx: Math.sin(h) * spd,
-          vz: Math.cos(h) * spd
+          vz: Math.cos(h) * spd,
+          isBraking: trTo === 'standing' || trTo === 'standingBall'
         };
       });
     const kickContext = { teammates: teammatesForActive, targetGoal };

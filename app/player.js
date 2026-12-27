@@ -248,17 +248,24 @@ export function computeAssistedKickHeading({
       const rawDist = Math.hypot(baseX - kickerPos.x, baseZ - kickerPos.z);
       if (rawDist <= 0.5) continue;
 
-      // Predict teammate's position on the run from observable velocity (vx, vz) so both aim and
-      // power assist place the pass into their stride (shared identically by human-gamer and cpu-gamer).
+      // Conservative velocity-lead from observable velocity (vx, vz):
+      // - Skips lead if teammate is braking to stop (isBraking).
+      // - Strongly damps lead when teammate is retreating away from the kicker (prevents kicking
+      //   behind a back-turned player who stops/pivots to receive!).
+      // - Caps lead horizon <= 0.24 s and displacement <= 1.10 m so passes land on stride, not 2-3 m past.
       const tvx = tm.vx ?? 0;
       const tvz = tm.vz ?? 0;
+      const tSpeed = Math.hypot(tvx, tvz);
       let tx = baseX;
       let tz = baseZ;
-      if (Math.hypot(tvx, tvz) > 0.25) {
+      if (!tm.isBraking && tSpeed > 0.25) {
         const estTravelT = rawDist / Math.max(7.5, totalSpeed * 0.80);
-        const leadT = Math.min(0.45, 0.10 + estTravelT * 0.50);
-        tx = baseX + tvx * leadT;
-        tz = baseZ + tvz * leadT;
+        const leadT = Math.min(0.24, 0.08 + estTravelT * 0.28);
+        const awayDot = ((tvx * (baseX - kickerPos.x)) + (tvz * (baseZ - kickerPos.z))) / (tSpeed * rawDist);
+        const leadScale = awayDot > 0.65 ? 0.20 : (awayDot > 0.35 ? 0.55 : 1.0);
+        const leadDist = Math.min(1.10, tSpeed * leadT * leadScale);
+        tx = baseX + (tvx / tSpeed) * leadDist;
+        tz = baseZ + (tvz / tSpeed) * leadDist;
       }
 
       const dx = tx - kickerPos.x;
@@ -611,6 +618,63 @@ export function computeBallReceiveTarget({
     x: clampX(bx + sMax * dirX),
     z: clampZ(bz + sMax * dirZ)
   };
+}
+
+/**
+ * Determines whether a free-ball receiving point `meetPos` is contested in arrival time by any
+ * opponent (shared by both offball-agent state R and cpu-gamer state Rc):
+ *   contested <=> min_opp(t_opp_to_meet) <= max(t_self_jog, t_ball_to_meet) + marginSec
+ * When contested, the receiver switches urgent = true (sprinting in R on equal footing with Ch/I);
+ * when uncontested, stays urgent = false (jog/walk to conserve stamina).
+ */
+export function isReceiveTargetContested({
+  selfPos,
+  meetPos,
+  ballPos,
+  ballVel,
+  opponents = [],
+  jogSpeed = Config.poses?.jogging?.translationalSpeed ?? 4.0,
+  defaultOppSprintSpeed = Config.poses?.running?.translationalSpeed ?? 6.8,
+  marginSec = 0.60
+}) {
+  if (!opponents || opponents.length === 0) return false;
+  const mx = meetPos?.x || 0;
+  const mz = meetPos?.z || 0;
+  const dSelf = Math.hypot(mx - (selfPos?.x || 0), mz - (selfPos?.z || 0));
+  const tSelfJog = dSelf / Math.max(1.5, jogSpeed);
+
+  const vx = ballVel?.x || 0;
+  const vz = ballVel?.z || 0;
+  const vMag = Math.hypot(vx, vz);
+  let tBall = 0;
+  if (vMag >= 0.45) {
+    const dBall = Math.hypot(mx - (ballPos?.x || 0), mz - (ballPos?.z || 0));
+    const aRoll = Math.max(0.5, Config.ball?.freePhysics?.rollingFriction ?? 8.0);
+    const sStop = (vMag * vMag) / (2 * aRoll);
+    const dClamped = Math.min(dBall, sStop);
+    const disc = Math.max(0, vMag * vMag - 2 * aRoll * dClamped);
+    tBall = (vMag - Math.sqrt(disc)) / aRoll;
+  }
+
+  const refTime = Math.max(tSelfJog, tBall) + marginSec;
+  const reach = 0.95;
+  const oppTurnRateEst = 5.5;
+
+  for (const opp of opponents) {
+    const ox = opp.x ?? 0;
+    const oz = opp.z ?? 0;
+    const dOpp = Math.hypot(mx - ox, mz - oz);
+    const effDist = Math.max(0, dOpp - reach);
+    const oppSpeed = Math.max(3.0, opp.sprintSpeed || defaultOppSprintSpeed);
+    let turnT = 0;
+    if (effDist > 0.20 && typeof opp.heading === 'number') {
+      const angToMeet = Math.atan2(mx - ox, mz - oz);
+      turnT = Math.abs(wrapPlayerAngle(angToMeet - opp.heading)) / oppTurnRateEst;
+    }
+    const tOpp = (effDist / oppSpeed) + turnT;
+    if (tOpp <= refTime) return true;
+  }
+  return false;
 }
 
 /**
