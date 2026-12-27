@@ -70,7 +70,7 @@ export function estimatePassDistance(
   const r = Config.ball?.radius ?? 0.11;
   const g = Math.abs(Config.physics?.gravity ?? 9.81);
   const airDrag = Math.max(0, fp.airDrag ?? 0.40);
-  const rollFric = Math.max(0.2, fp.rollingFriction ?? 4.0);
+  const rollFric = Math.max(0.2, fp.rollingFriction ?? 8.0);
   const rest = Math.max(0, Math.min(0.95, fp.groundRestitution ?? 0.62));
   const bounceFric = Math.max(0.2, Math.min(1.0, fp.groundBounceFriction ?? 0.84));
   const stopVy = fp.bounceStopVy ?? 0.38;
@@ -532,7 +532,7 @@ export function computeBallReceiveTarget({
 
   const dirX = vx / speed;
   const dirZ = vz / speed;
-  const aRoll = Math.max(0.5, Config.ball?.freePhysics?.rollingFriction ?? 4.0);
+  const aRoll = Math.max(0.5, Config.ball?.freePhysics?.rollingFriction ?? 8.0);
   const sStop = (speed * speed) / (2 * aRoll);
 
   let sPitch = Infinity;
@@ -1105,26 +1105,35 @@ export class PlayerController {
     }
 
     if (input.hasMove) {
+      const targetHeading = Math.atan2(input.moveX, input.moveZ);
+      const diff = wrapPlayerAngle(targetHeading - m.heading);
+      // During transitions, angular turn rate is governed by the ORIGIN pose (currentPose):
+      // e.g. S->J/R keeps standing pivot agility while R->J/W/S retains sprint turning inertia.
+      const originRunning = currentPose === 'running' || currentPose === 'runningBall';
+      const originJogging = currentPose === 'jogging' || currentPose === 'joggingBall';
+      const originWalking = currentPose === 'walking' || currentPose === 'walkingBall';
+
       if (maxTurnRate > 0) {
-        const targetHeading = Math.atan2(input.moveX, input.moveZ);
-        const diff = wrapPlayerAngle(targetHeading - m.heading);
-        // During transitions, angular turn rate is governed by the ORIGIN pose (currentPose):
-        // e.g. S->J/R keeps standing pivot agility while R->J/W/S retains sprint turning inertia.
-        const originRunning = currentPose === 'running' || currentPose === 'runningBall';
-        const originJogging = currentPose === 'jogging' || currentPose === 'joggingBall';
-        const originWalking = currentPose === 'walking' || currentPose === 'walkingBall';
         const modeIndex = originRunning ? 3 : originJogging ? 2 : originWalking ? 1 : 0;
         const turnRate = Math.min(computePlayerTurnRate(modeIndex, hasBall, m.agility), maxTurnRate);
         const turnStep = Math.sign(diff) * Math.min(Math.abs(diff), turnRate * dt);
         m.heading += turnStep;
       }
 
+      // Universal stop-and-pivot on sharp direction reversals (> reverseStopAngleDeg) while jogging or
+      // sprinting (J/Jb/R/Rb): automatically brakes cleanly to S/Sb, then immediately relaunches using
+      // S/Sb's fast standing pivot turn rate (identical for human-gamer, cpu-gamer, and offball-agent).
+      const reverseStopRad = ((pCfg.reverseStopAngleDeg ?? 120) * Math.PI) / 180;
+      const shouldBrakeToPivot = (originJogging || originRunning) && Math.abs(diff) > reverseStopRad;
+
       const canSprint = input.sprint && !this.isExhausted;
-      const desiredPose = canSprint
-        ? (hasBall ? 'runningBall' : 'running')
-        : (moveMag > jogThreshold
-          ? (hasBall ? 'joggingBall' : 'jogging')
-          : (hasBall ? 'walkingBall' : 'walking'));
+      const desiredPose = shouldBrakeToPivot
+        ? (hasBall ? 'standingBall' : 'standing')
+        : (canSprint
+          ? (hasBall ? 'runningBall' : 'running')
+          : (moveMag > jogThreshold
+            ? (hasBall ? 'joggingBall' : 'jogging')
+            : (hasBall ? 'walkingBall' : 'walking')));
 
       if (!ctrl.isTransitioning() && currentPose !== desiredPose && ctrl.canTransitionTo(desiredPose)) {
         ctrl.requestPose(desiredPose);

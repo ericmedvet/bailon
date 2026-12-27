@@ -826,7 +826,7 @@ export class Ball {
     const airDrag = fp.airDrag ?? 0.60;
     const restitution = fp.groundRestitution ?? 0.62;
     const bounceFriction = fp.groundBounceFriction ?? 0.84;
-    const rollingFriction = fp.rollingFriction ?? 4.0;
+    const rollingFriction = fp.rollingFriction ?? 8.0;
     const stopSpeed = fp.stopSpeed ?? 0.08;
     const bounceStopVy = fp.bounceStopVy ?? 0.38;
     const wallRestitution = fp.wallRestitution ?? 0.68;

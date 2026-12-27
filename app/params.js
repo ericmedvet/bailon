@@ -109,9 +109,9 @@ export const CONFIGURABLE_PARAMS = [
     label: 'Turf Rolling Friction',
     description: 'Linear deceleration slowing a rolling ball on the pitch surface.',
     type: 'number',
-    default: 4.0,
+    default: 8.0,
     min: 0.5,
-    max: 8.0,
+    max: 14.0,
     step: 0.1,
     unit: 'm/s²',
     apply(v) { Config.ball.freePhysics.rollingFriction = v; }
@@ -388,6 +388,20 @@ export const CONFIGURABLE_PARAMS = [
     step: 1,
     unit: '%',
     apply(v) { Config.player.staminaExhaustedThreshold = v / 100; }
+  },
+  // Heading error above which a player jogging/sprinting (J/Jb/R/Rb) automatically brakes to S/Sb before pivoting rapidly.
+  {
+    id: 'player.reverseStopAngleDeg',
+    category: 'locomotion',
+    label: 'Reverse Stop-Pivot Angle',
+    description: 'Stick reversal angle above which J/Jb/R/Rb automatically brakes to S/Sb before relaunching with fast standing pivot (human, CPU & offball).',
+    type: 'number',
+    default: 120,
+    min: 75,
+    max: 170,
+    step: 5,
+    unit: '°',
+    apply(v) { Config.player.reverseStopAngleDeg = v; }
   },
 
   // ===========================================================================
@@ -864,20 +878,6 @@ export const CONFIGURABLE_PARAMS = [
     unit: 'm',
     apply(v) { Config.offballAgent.walkDistanceThreshold = v; }
   },
-  // Heading error above which a moving offball-agent-mover (and CPU Rc/Ch) brakes to S before pivoting rapidly.
-  {
-    id: 'offballAgent.reverseStopAngleDeg',
-    category: 'offballAgent',
-    label: 'Reverse Stop-Pivot Angle',
-    description: 'Heading error above which a moving player stops to S first, then launches using fast standing turn rate.',
-    type: 'number',
-    default: 120,
-    min: 75,
-    max: 170,
-    step: 5,
-    unit: '°',
-    apply(v) { Config.offballAgent.reverseStopAngleDeg = v; }
-  },
   // Narrow heading alignment cone required for an urgent offball-agent-mover to sprint (R).
   {
     id: 'offballAgent.sprintMaxTurnAngleDeg',
@@ -1078,6 +1078,93 @@ export const CONFIGURABLE_PARAMS = [
     step: 0.5,
     unit: 'Hz',
     apply(v) { Config.cpuGamer.intentFreqHz = v; }
+  },
+  // Maximum consolidation time in HOLD before cpu-gamer-intent accelerates into ADV (future coach & score/clock knob).
+  {
+    id: 'cpuGamer.holdMaxDurationSec',
+    category: 'cpuGamer',
+    label: 'HOLD Max Consolidation',
+    description: 'Maximum seconds spent consolidating in HOLD before transitioning to ADV (shorter = more vertical).',
+    type: 'number',
+    default: 2.8,
+    min: 0.5,
+    max: 10.0,
+    step: 0.2,
+    unit: 's',
+    apply(v) { Config.cpuGamer.holdMaxDurationSec = v; }
+  },
+  // Forward longitudinal pass progression bonus applied in ADV (max at +18m forward gain).
+  {
+    id: 'cpuGamer.advPassFwdBonus',
+    category: 'cpuGamer',
+    label: 'ADV Forward Pass Bonus',
+    description: 'Score bonus added to forward passes (at +18m longitudinal gain) during ADV intent.',
+    type: 'number',
+    default: 0.20,
+    min: 0.00,
+    max: 0.40,
+    step: 0.05,
+    unit: null,
+    apply(v) { Config.cpuGamer.advPassFwdBonus = v; }
+  },
+  // Backward longitudinal pass regression penalty applied in ADV (max at -18m backward loss).
+  {
+    id: 'cpuGamer.advPassBackPenalty',
+    category: 'cpuGamer',
+    label: 'ADV Backward Pass Penalty',
+    description: 'Score penalty subtracted from backward passes (at -18m longitudinal loss) during ADV intent.',
+    type: 'number',
+    default: 0.45,
+    min: 0.00,
+    max: 0.80,
+    step: 0.05,
+    unit: null,
+    apply(v) { Config.cpuGamer.advPassBackPenalty = v; }
+  },
+  // Goal-attraction vector weight driving carrier forward during ADV dribble (Ad).
+  {
+    id: 'cpuGamer.advGoalAttractWeight',
+    category: 'cpuGamer',
+    label: 'ADV Goal Drive Weight',
+    description: 'Goal-attraction vector strength steering the carrier toward the opponent goal in ADV.',
+    type: 'number',
+    default: 1.15,
+    min: 0.20,
+    max: 2.50,
+    step: 0.05,
+    unit: null,
+    apply(v) { Config.cpuGamer.advGoalAttractWeight = v; }
+  },
+  // Max distance from opponent goal center to enter SHOOT intent.
+  {
+    id: 'cpuGamer.shootIntentMaxDist',
+    category: 'cpuGamer',
+    label: 'SHOOT Intent Range',
+    description: 'Maximum distance from the opponent goal center for cpu-gamer-intent to enter SHOOT.',
+    type: 'number',
+    default: 26.0,
+    min: 14.0,
+    max: 36.0,
+    step: 1.0,
+    unit: 'm',
+    apply(v) {
+      Config.cpuGamer.shootIntentMaxDist = v;
+      Config.cpuGamer.shootIntentExitDist = v + 4.0;
+    }
+  },
+  // Minimum 3-target shot score (center / left corner / right corner) required to fire immediately in Sh.
+  {
+    id: 'cpuGamer.shootMinScore',
+    category: 'cpuGamer',
+    label: 'SHOOT Min Score',
+    description: 'Minimum 3-target shot score (0.25 dist + 0.45 angle + 0.30 lane) required to trigger instant shot (Sh).',
+    type: 'number',
+    default: 0.45,
+    min: 0.20,
+    max: 0.85,
+    step: 0.02,
+    unit: null,
+    apply(v) { Config.cpuGamer.shootMinScore = v; }
   },
   // Low-level tactical FSM cadence for cpu-gamer-actuator at 5-star CPU skill.
   {

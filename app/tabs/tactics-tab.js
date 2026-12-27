@@ -157,6 +157,7 @@ export class TacticsTab {
     this.ballWorldPos = { x: 0, z: 0 };
     this.ballCarrierActor = null;
     this._firstTouchKickerActor = null;
+    this._goalResetTimer = 0;
     this.passTrajectory = null; // { startX, startZ, endX, endZ } | null
     this.hoveredRoleCode = null;
     this.showTargetLines = true;
@@ -367,6 +368,7 @@ export class TacticsTab {
     this.collisionCount = 0;
     this.ballCarrierActor = null;
     this._firstTouchKickerActor = null;
+    this._goalResetTimer = 0;
     this.passTrajectory = null;
     this._lastClickMeta = null;
 
@@ -587,7 +589,21 @@ export class TacticsTab {
         if (this.passTrajectory && speed < 0.15) {
           this.passTrajectory = null;
         }
+        // Auto-return ball to pitch center 1.5 s after entering either goal so live play keeps flowing
+        const halfPitchL = this.fieldLength * 0.5;
+        if (Math.abs(this.tacticsBall.freePosition.x) > halfPitchL + 0.12) {
+          this._goalResetTimer += dt;
+          if (this._goalResetTimer >= 1.5) {
+            const scoredOnTeamA = this.tacticsBall.freePosition.x < 0;
+            this._goalResetTimer = 0;
+            this.possessionTeam = scoredOnTeamA ? 'A' : 'B';
+            this.#setBallFreeAt(0, 0);
+          }
+        } else {
+          this._goalResetTimer = 0;
+        }
       } else if (this.ballCarrierActor) {
+        this._goalResetTimer = 0;
         this.ballWorldPos.x = this.ballCarrierActor.mannequin.rootPosition.x;
         this.ballWorldPos.z = this.ballCarrierActor.mannequin.rootPosition.z;
       } else if (this.tacticsBall.owner) {
@@ -1241,13 +1257,15 @@ export class TacticsTab {
       }
     }
     if (this.ballMarkerRing) {
-      const showBall = Boolean(this.isActive && this.showBallMarker);
+      const bp = this.tacticsBall?.mesh?.position;
+      const bx = bp ? bp.x : this.ballWorldPos.x;
+      const by = bp ? bp.y : (this.tacticsBall?.radius ?? Config.ball.radius);
+      const bz = bp ? bp.z : this.ballWorldPos.z;
+      // When Ball Marker toggle is off, hide it on turf (y <= 0.35m) while always keeping it visible when airborne!
+      const isAirborne = this.tacticsBall?.mode === 'free' && by > 0.35;
+      const showBall = Boolean(this.isActive && (this.showBallMarker || isAirborne));
       this.ballMarkerRing.setVisible(showBall);
       if (showBall) {
-        const bp = this.tacticsBall?.mesh?.position;
-        const bx = bp ? bp.x : this.ballWorldPos.x;
-        const by = bp ? bp.y : (this.tacticsBall?.radius ?? Config.ball.radius);
-        const bz = bp ? bp.z : this.ballWorldPos.z;
         this.ballMarkerRing.update(bx, by, bz, this.tacticsBall?.radius ?? Config.ball.radius);
       }
     }
@@ -1296,7 +1314,7 @@ export class TacticsTab {
     this.ballWorldPos.z = sz;
 
     // Ground rolling velocity sized so the ball reaches the double-clicked destination smoothly
-    const aRoll = Math.max(0.5, Config.ball?.freePhysics?.rollingFriction ?? 4.0);
+    const aRoll = Math.max(0.5, Config.ball?.freePhysics?.rollingFriction ?? 8.0);
     const speed = Math.max(6.5, Math.min(26.0, Math.sqrt(2 * aRoll * dist)));
     const vx = (dx / dist) * speed;
     const vz = (dz / dist) * speed;

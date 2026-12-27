@@ -364,14 +364,10 @@ const halfW = 34.0;
   assert.equal(aJogFar.sprint, false, 'Non-urgent target must never sprint even when far');
   assert.ok(aJogFar.moveMag > Config.player.stickJogThreshold, 'Non-urgent far aligned target must jog (J)');
 
-  // Radical direction reversal (180 deg > 120 deg) while moving (selfSpeed = 4.0) -> brakes to S (dirNorm = null)
-  const aStopRev = mover.observeAndMove({ targetNorm: targetFar, urgent: false, selfNorm, selfHeadingNorm: -Math.PI * 0.5, selfSpeed: 4.0 }, fieldOpts);
-  assert.equal(aStopRev.dirNorm, null, 'Moving player reversing > 120 deg must brake to S first');
-
-  // Once stopped in S (selfSpeed = 0), same 180 deg target immediately relaunches in J (no deadlock!)
-  const aLaunchRev = mover.observeAndMove({ targetNorm: targetFar, urgent: false, selfNorm, selfHeadingNorm: -Math.PI * 0.5, selfSpeed: 0.0 }, fieldOpts);
-  assert.ok(aLaunchRev.dirNorm !== null && aLaunchRev.moveMag > Config.player.stickJogThreshold,
-    'Once stopped in S (selfSpeed=0), 180 deg target must immediately relaunch in J');
+  // Radical direction reversal (180 deg) emits target dirNorm in J (sprint=false); PlayerController performs universal stop-and-pivot!
+  const aRev = mover.observeAndMove({ targetNorm: targetFar, urgent: false, selfNorm, selfHeadingNorm: -Math.PI * 0.5 }, fieldOpts);
+  assert.ok(aRev.dirNorm !== null && aRev.sprint === false && aRev.moveMag > Config.player.stickJogThreshold,
+    'Reversal in mover must emit target dirNorm in J (sprint=false), delegating brake-to-S pivot to PlayerController');
 
   // Urgent + aligned (0 deg <= 30 deg) -> Sprint (R: sprint = true, moveMag = 1.0)
   const aSprint = mover.observeAndMove({ targetNorm: targetClose, urgent: true, selfNorm, selfHeadingNorm: Math.PI * 0.5 }, fieldOpts);
@@ -382,6 +378,43 @@ const halfW = 34.0;
   const aUrgentTurn = mover.observeAndMove({ targetNorm: targetClose, urgent: true, selfNorm, selfHeadingNorm: 0 }, fieldOpts);
   assert.equal(aUrgentTurn.sprint, false, 'Urgent misaligned (>30 deg) must not sprint');
   assert.ok(aUrgentTurn.moveMag > Config.player.stickJogThreshold, 'Urgent misaligned must jog (J), not walk');
+
+  // Settled ball-facing alignment (T incl. GK, L, F, M, CPU Rc):
+  // Arrived player facing away (180 deg) from ball rotates via W (moveMag = 0.40), stops once <= 8 deg,
+  // and does NOT ping-pong back to target after ~0.6m pivot drift (< 1.40 m ceiling)!
+  const faceMover = new OffballAgentMover();
+  const ballAhead = { u: 15.0 / halfL, v: 0 };
+  const aFaceStart = faceMover.observeAndMove({
+    targetNorm: selfNorm,
+    urgent: false,
+    selfNorm,
+    selfHeadingNorm: -Math.PI * 0.5, // back turned to ball (+u)
+    ballNorm: ballAhead
+  }, fieldOpts);
+  assert.ok(aFaceStart.dirNorm && aFaceStart.dirNorm.u > 0.99, 'Settled back-turned player must rotate toward ball');
+  assert.equal(aFaceStart.sprint, false);
+  assert.ok(aFaceStart.moveMag < Config.player.stickJogThreshold, 'Settled ball-facing rotation must use W (moveMag < 0.80)');
+
+  // After pivoting to face the ball and drifting 1.05 m toward it, player stays settled in S (zero ping-pong!)
+  const driftedSelf = { u: 1.05 / halfL, v: 0 };
+  const aFaceDone = faceMover.observeAndMove({
+    targetNorm: selfNorm,
+    urgent: false,
+    selfNorm: driftedSelf,
+    selfHeadingNorm: Math.PI * 0.5, // now facing +u (0 deg err <= 8 deg)
+    ballNorm: ballAhead
+  }, fieldOpts);
+  assert.equal(aFaceDone.dirNorm, null, 'Once aligned with ball after ~1.05m drift, player must settle in S without ping-ponging');
+
+  // When tactical target actually shifts far (>= 1.50 m), mover resumes tracking targetNorm normally
+  const aResume = faceMover.observeAndMove({
+    targetNorm: { u: -1.5 / halfL, v: 0 },
+    urgent: false,
+    selfNorm: driftedSelf,
+    selfHeadingNorm: Math.PI * 0.5,
+    ballNorm: ballAhead
+  }, fieldOpts);
+  assert.ok(aResume.dirNorm && aResume.dirNorm.u < -0.99, 'Once target shifts beyond drift ceiling, mover must resume tracking target');
 }
 
 // 5. Per-pose & per-transition hard heading maxTurnRate caps (0 on GF/GB in/out, 0.8 on kicks, Infinity elsewhere)
@@ -442,6 +475,29 @@ const halfW = 34.0;
   gaitPc.update(0.02, { moveX: 1, moveZ: 0, moveMag: 1.0, hasMove: true, pass: false, shoot: false, sprint: true }, false, null);
   assert.equal(gaitMock.poseController.transition?.toPose, 'running', 'Sprint (C) from J must select R');
 
+  // Universal stop-and-pivot inside PlayerController (fair for human, CPU & offball):
+  // Reversing stick 180 deg while in J, Jb, R, or Rb automatically brakes to S/Sb, then relaunches fast from S/Sb!
+  gaitMock.poseController.reset('jogging');
+  gaitMock.heading = Math.PI * 0.5; // facing +X
+  gaitPc.update(0.02, { moveX: -1, moveZ: 0, moveMag: 1.0, hasMove: true, pass: false, shoot: false, sprint: false }, false, null);
+  assert.equal(gaitMock.poseController.transition?.toPose, 'standing', '180 deg stick flip from J must brake to S');
+
+  gaitMock.poseController.reset('joggingBall');
+  gaitMock.heading = Math.PI * 0.5;
+  gaitPc.update(0.02, { moveX: -1, moveZ: 0, moveMag: 1.0, hasMove: true, pass: false, shoot: false, sprint: false }, true, null);
+  assert.equal(gaitMock.poseController.transition?.toPose, 'standingBall', '180 deg stick flip from Jb must brake to Sb');
+
+  gaitMock.poseController.reset('running');
+  gaitMock.heading = Math.PI * 0.5;
+  gaitPc.update(0.02, { moveX: -1, moveZ: 0, moveMag: 1.0, hasMove: true, pass: false, shoot: false, sprint: true }, false, null);
+  assert.equal(gaitMock.poseController.transition?.toPose, 'standing', '180 deg stick flip from R must brake to S even with sprint held');
+
+  // Walking (W) stays fluid on 180 deg turn without halting to S
+  gaitMock.poseController.reset('walking');
+  gaitMock.heading = Math.PI * 0.5;
+  gaitPc.update(0.02, { moveX: -1, moveZ: 0, moveMag: 0.5, hasMove: true, pass: false, shoot: false, sprint: false }, false, null);
+  assert.equal(gaitMock.poseController.transition, null, '180 deg turn in W stays smoothly in W without halting to S');
+
   // Exercise PlayerController.update directly on standing, grounded stand-up (zero heading drift), and kick release
   const mockMannequin = {
     poseController: new DynamicPoseController('groundFront'),
@@ -463,9 +519,9 @@ const halfW = 34.0;
 {
   const lowPass = estimatePassDistance(22.0, 0);
   const highPass = estimatePassDistance(44.0, (34 * Math.PI) / 180);
-  assert.ok(lowPass.totalDist > 20 && lowPass.totalDist < 32, `Low 22 m/s pass dist expected ~26m, got ${lowPass.totalDist}`);
+  assert.ok(lowPass.totalDist > 14 && lowPass.totalDist < 23, `Low 22 m/s pass dist expected ~18m at 8 m/s² friction, got ${lowPass.totalDist}`);
   assert.ok(highPass.totalDist > 65 && highPass.firstBounceDist > 55, `High 44 m/s pass must carry far, got ${highPass.totalDist}`);
-  assert.ok(highPass.totalDist > lowPass.totalDist * 2.5);
+  assert.ok(highPass.totalDist > lowPass.totalDist * 3.0);
 
   assert.ok(Math.abs(computeAimAssistFixFactor(5) - 0.95) < 1e-6);
   assert.ok(Math.abs(computeAimAssistFixFactor(1) - 0.38) < 1e-6);
@@ -1027,8 +1083,9 @@ const halfW = 34.0;
   assert.equal(chInput.sprint, true, 'Chase must sprint toward opponent carrier when aligned');
 
   // Shared OffballAgentMover in CpuGamer (Ch): if chaser overshoots target (active x=14 > target x=10 while heading +X)
-  // at 15 Hz mover cadence — even before the next actuator tick (dt = 0.08s) — it brakes cleanly to S instead of orbiting!
-  const chBrakeInput = cpuDef.step(0.08, {
+  // at 15 Hz mover cadence — even before the next actuator tick (dt = 0.08s) — it drops sprint and points back (-X)
+  // so PlayerController immediately executes the universal stop-and-pivot brake to S!
+  const chOvershootInput = cpuDef.step(0.08, {
     teamSide: 1,
     hasTeamPossession: false,
     teamHasBallControl: false,
@@ -1042,8 +1099,9 @@ const halfW = 34.0;
     fieldLength: 105,
     fieldWidth: 68
   });
-  assert.equal(chBrakeInput.hasMove, false, 'Chaser via shared OffballAgentMover must brake to S on >120° overshoot while moving');
-  assert.equal(chBrakeInput.sprint, false);
+  assert.equal(chOvershootInput.hasMove, true, 'Chaser via shared mover must point back toward overshot target');
+  assert.ok(chOvershootInput.moveX < -0.9, 'Overshot chaser must aim back along -X (triggering PlayerController brake-to-S)');
+  assert.equal(chOvershootInput.sprint, false, 'Overshot chaser must immediately drop sprint');
 
   // Shared OffballAgentMover in CpuGamer (Rc): close receive target (<3m) with urgent=false must walk (moveMag < 0.80)
   const cpuRcWalk = new CpuGamer(5);
@@ -1129,6 +1187,156 @@ const halfW = 34.0;
   });
   assert.equal(cpuFtHigh.actuatorCode, 'Rc', 'First-touch pass must not arm when ball height exceeds firstTouchMaxHeight');
   assert.equal(ftHighInput.pass, false);
+
+  // ADV strategic intent (HOLD <-> ADV) + parameterized forward-pass bias & goal-directed dribble (Ad):
+  // 1. High-press recovery in opponent half (x = +10m, u > 0) enters ADV immediately and drives toward +X goal in Ad!
+  const cpuAdv = new CpuGamer(5);
+  cpuAdv.reset(false);
+  const advDriveInput = cpuAdv.step(0.02, {
+    teamSide: 1,
+    hasTeamPossession: true,
+    teamHasBallControl: true,
+    activeHasBall: true,
+    ballPos: { x: 10, y: 0, z: 0 },
+    ballVel: { x: 0, z: 0 },
+    ballCarrierPos: { x: 10, z: 0 },
+    activePlayer: { id: 'A1', x: 10, z: 0, heading: Math.PI * 0.5, speed: 0, technique: 4, isGk: false, sprintSpeed: 6.8 },
+    teammates: [{ id: 'A1', x: 10, z: 0, vx: 0, vz: 0, heading: Math.PI * 0.5, isGk: false }],
+    opponents: [
+      { id: 'B1', x: 32, z: -12, isGk: false },
+      { id: 'B2', x: 35, z:  12, isGk: false },
+      { id: 'B3', x: 38, z:  -4, isGk: false },
+      { id: 'B4', x: 40, z:   4, isGk: false },
+      { id: 'B5', x: 42, z:   0, isGk: false }
+    ],
+    fieldLength: 105,
+    fieldWidth: 68
+  });
+  assert.equal(cpuAdv.intentCode, 'A', 'Possession recovered in opponent half (u >= 0) must enter ADV immediately');
+  assert.equal(cpuAdv.actuatorCode, 'Ad', 'Carrier with open turf in ADV must enter Ad (Advance Dribble)');
+  assert.ok(advDriveInput.hasMove && advDriveInput.moveX > 0.85 && advDriveInput.sprint === true,
+    `ADV open-turf dribble must sprint toward opponent goal (+X), got moveX=${advDriveInput.moveX}, sprint=${advDriveInput.sprint}`);
+
+  // 2. In ADV, forward pass (+14m) beats an equally open backward pass (-14m) due to progression bonus & back penalty!
+  const cpuAdvPass = new CpuGamer(5);
+  cpuAdvPass.reset(false);
+  const advPassObs = {
+    teamSide: 1,
+    hasTeamPossession: true,
+    teamHasBallControl: true,
+    activeHasBall: true,
+    ballPos: { x: 5, y: 0, z: 0 },
+    ballVel: { x: 0, z: 0 },
+    ballCarrierPos: { x: 5, z: 0 },
+    activePlayer: { id: 'A1', x: 5, z: 0, heading: Math.PI * 0.5, speed: 0, technique: 4, isGk: false, sprintSpeed: 6.8 },
+    teammates: [
+      { id: 'A1', x: 5, z: 0, vx: 0, vz: 0, heading: Math.PI * 0.5, isGk: false },
+      { id: 'A_BACK', x: -9, z: 0, vx: 0, vz: 0, heading: Math.PI * 0.5, isGk: false },
+      { id: 'A_FWD',  x: 19, z: 0, vx: 0, vz: 0, heading: -Math.PI * 0.5, isGk: false }
+    ],
+    opponents: [
+      { id: 'B1', x: 2, z: 3, isGk: false },
+      { id: 'B2', x: 35, z: 12, isGk: false },
+      { id: 'B3', x: 36, z: -12, isGk: false },
+      { id: 'B4', x: 38, z: 6, isGk: false },
+      { id: 'B5', x: 40, z: -6, isGk: false }
+    ],
+    fieldLength: 105,
+    fieldWidth: 68
+  };
+  let advPassDirX = 0;
+  for (let i = 0; i < 40; i++) {
+    const inp = cpuAdvPass.step(0.02, advPassObs);
+    if (inp.pass) { advPassDirX = inp.moveX; break; }
+  }
+  assert.equal(cpuAdvPass.intentCode, 'A');
+  assert.equal(cpuAdvPass.actuatorCode, 'Pa');
+  assert.ok(advPassDirX > 0.85, `ADV pass must strongly choose forward teammate (+X), got moveX=${advPassDirX}`);
+
+  // 3. Recovery in own half against set defense (>=5 opps ahead) enters HOLD, then transitions HOLD -> ADV after holdMaxDurationSec!
+  const cpuHoldToAdv = new CpuGamer(5);
+  cpuHoldToAdv.reset(false);
+  const deepHoldObs = {
+    teamSide: 1,
+    hasTeamPossession: true,
+    teamHasBallControl: true,
+    activeHasBall: true,
+    ballPos: { x: -25, y: 0, z: 0 },
+    ballVel: { x: 0, z: 0 },
+    ballCarrierPos: { x: -25, z: 0 },
+    activePlayer: { id: 'A1', x: -25, z: 0, heading: Math.PI * 0.5, speed: 0, technique: 4, isGk: false, sprintSpeed: 6.8 },
+    teammates: [{ id: 'A1', x: -25, z: 0, isGk: false }],
+    opponents: [
+      { id: 'B1', x: -12, z: 0, isGk: false },
+      { id: 'B2', x:  -5, z: 10, isGk: false },
+      { id: 'B3', x:  -5, z: -10, isGk: false },
+      { id: 'B4', x:  10, z: 5, isGk: false },
+      { id: 'B5', x:  10, z: -5, isGk: false }
+    ],
+    fieldLength: 105,
+    fieldWidth: 68
+  };
+  cpuHoldToAdv.step(0.02, deepHoldObs);
+  assert.equal(cpuHoldToAdv.intentCode, 'H', 'Own-half recovery against set defense must start in HOLD');
+  for (let i = 0; i < 16; i++) {
+    cpuHoldToAdv.step(0.20, deepHoldObs); // 3.2s > holdMaxDurationSec (2.8s)
+  }
+  assert.equal(cpuHoldToAdv.intentCode, 'A', 'Holding in HOLD beyond holdMaxDurationSec must transition into ADV');
+
+  // SHOOT strategic intent (S -> Sh instant shot vs. Su setup shot) with 3-target scoring (center / left / right corner):
+  // 1. Carrier at x=+38m (14.5m from +52.5m goal), facing +X, GK shifted to z=+1.8m -> fires immediately in Sh at open leftCorner (-Z)!
+  const cpuShoot = new CpuGamer(5);
+  cpuShoot.reset(false);
+  const shootOpenObs = {
+    teamSide: 1,
+    hasTeamPossession: true,
+    teamHasBallControl: true,
+    activeHasBall: true,
+    ballPos: { x: 38, y: 0, z: 0 },
+    ballVel: { x: 0, z: 0 },
+    ballCarrierPos: { x: 38, z: 0 },
+    activePlayer: { id: 'A1', x: 38, z: 0, heading: Math.PI * 0.5, speed: 0, technique: 4, isGk: false, sprintSpeed: 6.8 },
+    teammates: [{ id: 'A1', x: 38, z: 0, isGk: false }],
+    opponents: [
+      { id: 'B_GK', x: 51.0, z: 1.8, heading: -Math.PI * 0.5, isGk: true } // covering right (+Z) post -> left (-Z) corner wide open!
+    ],
+    fieldLength: 105,
+    fieldWidth: 68
+  };
+  const shootInp = cpuShoot.step(0.02, shootOpenObs);
+  assert.equal(cpuShoot.intentCode, 'S', 'Carrier 14.5m from opponent goal must immediately enter SHOOT intent');
+  assert.equal(cpuShoot.actuatorCode, 'Sh', 'Clean shot within aim cone must immediately trigger SHOOT_EXEC (Sh)');
+  assert.equal(shootInp.shoot, true, 'Sh must press B (shoot) immediately');
+  assert.ok(shootInp.moveZ < -0.1, `With GK covering +Z post, Sh must aim toward open -Z corner, got moveZ=${shootInp.moveZ}`);
+
+  // 2. Carrier facing 180 deg away from goal -> enters SHOOT_SETUP (Su) to turn into angle before shooting!
+  const cpuShootTurn = new CpuGamer(5);
+  cpuShootTurn.reset(false);
+  const setupTurnInp = cpuShootTurn.step(0.02, {
+    ...shootOpenObs,
+    activePlayer: { ...shootOpenObs.activePlayer, heading: -Math.PI * 0.5 } // back turned to goal!
+  });
+  assert.equal(cpuShootTurn.intentCode, 'S');
+  assert.equal(cpuShootTurn.actuatorCode, 'Su', 'Back-turned carrier in shooting range must enter SHOOT_SETUP (Su)');
+  assert.equal(setupTurnInp.shoot, false);
+  assert.ok(setupTurnInp.hasMove && setupTurnInp.moveX > 0.7, 'Su must turn carrier toward goal');
+
+  // 3. All 3 goal lines blocked by a wall of defenders 1.5m ahead -> enters SHOOT_SETUP (Su) and sidesteps laterally!
+  const cpuShootBlocked = new CpuGamer(5);
+  cpuShootBlocked.reset(false);
+  const setupBlockInp = cpuShootBlocked.step(0.02, {
+    ...shootOpenObs,
+    opponents: [
+      { id: 'B_GK', x: 51.0, z: 0.0, heading: -Math.PI * 0.5, isGk: true },
+      { id: 'B1', x: 39.5, z: -0.6, heading: -Math.PI * 0.5, isGk: false },
+      { id: 'B2', x: 39.5, z:  0.0, heading: -Math.PI * 0.5, isGk: false },
+      { id: 'B3', x: 39.5, z:  0.6, heading: -Math.PI * 0.5, isGk: false }
+    ]
+  });
+  assert.equal(cpuShootBlocked.intentCode, 'S');
+  assert.equal(cpuShootBlocked.actuatorCode, 'Su', 'Fully blocked shooting lanes must trigger SHOOT_SETUP (Su)');
+  assert.equal(setupBlockInp.shoot, false);
+  assert.equal(setupBlockInp.hasMove, true);
 }
 
 console.log('[PASS] Gameplay, ParamRegistry, goal physics & OffballAgent/CpuGamer AI unit tests OK');

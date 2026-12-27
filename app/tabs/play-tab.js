@@ -450,10 +450,13 @@ export class PlayTab {
       if (isHumanActive) {
         ctrlInput = humanInput;
       } else if (!hasBall) {
+        const ballWorldPos = this.playBall.mode === 'free'
+          ? this.playBall.freePosition
+          : (this.playBall.owner?.rootPosition || this.playBall.freePosition);
         ctrlInput = p.offballAgent.stepWorld(dt, {
           worldPos: p.mannequin.rootPosition,
           worldHeading: p.mannequin.heading,
-          selfSpeed: Math.abs(p.mannequin.lastTranslationalSpeed || 0),
+          ballWorldPos,
           fixedTargetWorld: { x: p.spawnX, z: p.spawnZ },
           teamSide: 1,
           intelligence: p.mannequin.intelligence,

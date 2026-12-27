@@ -766,7 +766,7 @@ export class OffballAgentPlanner {
         const receiverR = Math.max(0.5, oCfg.interceptReceiverRadius ?? 2.0);
         const sOpp = computeNearestOpponentRayHit(b0u, b0v, dirU, dirV, opponents, receiverR, halfL, halfW);
         const sPitch = computeRayPitchExit(b0u, b0v, dirU, dirV, halfL, halfW);
-        const aRoll = Math.max(0.5, Config.ball?.freePhysics?.rollingFriction ?? 4.0);
+        const aRoll = Math.max(0.5, Config.ball?.freePhysics?.rollingFriction ?? 8.0);
         const sStop = (vMag * vMag) / (2 * aRoll);
         segLen = Number.isFinite(sOpp) ? Math.min(sOpp, sPitch) : Math.min(sPitch, sStop);
       }
@@ -853,54 +853,99 @@ export class OffballAgentPlanner {
 export class OffballAgentMover {
   constructor() {
     this.isMoving = false;
+    this.isFacingBall = false;
+    this._alignedAtTarget = false;
   }
 
   reset() {
     this.isMoving = false;
+    this.isFacingBall = false;
+    this._alignedAtTarget = false;
   }
 
   observeAndMove(
-    { targetNorm, urgent = false, selfNorm, selfHeadingNorm, selfSpeed = 0 },
+    { targetNorm, urgent = false, selfNorm, selfHeadingNorm, ballNorm = null },
     { fieldLength = Config.fullField.length, fieldWidth = Config.fullField.width } = {}
   ) {
     const oCfg = Config.offballAgent || {};
     const isUrgent = Boolean(urgent);
     const stopR = oCfg.arriveStopRadius ?? 0.45;
-    const resumeR = isUrgent
+    const baseResumeR = isUrgent
       ? (stopR + 0.05)
       : Math.max(stopR + 0.05, oCfg.arriveResumeRadius ?? 0.95);
+    // Allow small forward drift (~0.45 m) produced while pivoting in W to face the ball so the
+    // settled player does not immediately ping-pong back to targetNorm and turn away again.
+    const resumeR = (!isUrgent && this._alignedAtTarget) ? (baseResumeR + 0.45) : baseResumeR;
 
     // Metric vector in team-relative axes (+u = toward opponent goal, +v = toward team right touchline)
-    const duMeters = (targetNorm.u - selfNorm.u) * (fieldLength * 0.5);
-    const dvMeters = (targetNorm.v - selfNorm.v) * (fieldWidth * 0.5);
+    const halfL = fieldLength * 0.5;
+    const halfW = fieldWidth * 0.5;
+    const duMeters = (targetNorm.u - selfNorm.u) * halfL;
+    const dvMeters = (targetNorm.v - selfNorm.v) * halfW;
     const dist = Math.hypot(duMeters, dvMeters);
 
     if (this.isMoving) {
-      if (dist <= stopR) this.isMoving = false;
+      if (dist <= stopR) {
+        this.isMoving = false;
+        this._alignedAtTarget = false;
+      }
     } else if (dist >= resumeR) {
       this.isMoving = true;
+      this.isFacingBall = false;
+      this._alignedAtTarget = false;
     }
 
     if (!this.isMoving || dist < 1e-4) {
+      // Settled near target in a non-urgent state (T incl. GK, L, F, M, CPU Rc):
+      // turn gently via W (moveMag = 0.40) to face the ball whenever misaligned (>20° start, <=8° stop).
+      if (!isUrgent && ballNorm && typeof selfHeadingNorm === 'number') {
+        const bdu = (ballNorm.u - selfNorm.u) * halfL;
+        const bdv = (ballNorm.v - selfNorm.v) * halfW;
+        const ballDist = Math.hypot(bdu, bdv);
+        if (ballDist > 0.35) {
+          const ballDirU = bdu / ballDist;
+          const ballDirV = bdv / ballDist;
+          const desiredBallHeading = Math.atan2(ballDirU, ballDirV);
+          const ballAngleErrDeg = (Math.abs(wrapOffballAngle(desiredBallHeading - selfHeadingNorm)) * 180) / Math.PI;
+          const faceStartDeg = 20;
+          const faceStopDeg = 8;
+
+          if (this.isFacingBall) {
+            if (ballAngleErrDeg <= faceStopDeg) {
+              this.isFacingBall = false;
+            }
+          } else if (ballAngleErrDeg > faceStartDeg) {
+            this.isFacingBall = true;
+            this._alignedAtTarget = true;
+          }
+
+          if (this.isFacingBall) {
+            return {
+              dirNorm: { u: ballDirU, v: ballDirV },
+              moveMag: 0.40,
+              sprint: false
+            };
+          }
+        } else {
+          this.isFacingBall = false;
+        }
+      } else {
+        this.isFacingBall = false;
+      }
       return { dirNorm: null, moveMag: 0, sprint: false };
     }
 
+    this.isFacingBall = false;
     const dirU = duMeters / dist;
     const dirV = dvMeters / dist;
     const desiredHeadingNorm = Math.atan2(dirU, dirV);
     const angleErrDeg = (Math.abs(wrapOffballAngle(desiredHeadingNorm - selfHeadingNorm)) * 180) / Math.PI;
 
     const walkDist = oCfg.walkDistanceThreshold ?? 3.0;
-    const reverseStopDeg = oCfg.reverseStopAngleDeg ?? 120;
     const sprintTurnDeg = oCfg.sprintMaxTurnAngleDeg ?? 30;
 
-    // Radical direction reversal while moving -> brake to S first (hasMove = false); once stopped
-    // (selfSpeed <= 0.35), immediately relaunch using S's fast standing turn rate (no deadlock, no wide orbit).
-    if (angleErrDeg > reverseStopDeg && (selfSpeed || 0) > 0.35) {
-      return { dirNorm: null, moveMag: 0, sprint: false };
-    }
-
-    // 3-regime motor policy (W / J / R):
+    // 3-regime motor policy (W / J / R); sharp reversals (> reverseStopAngleDeg) while in J/R are
+    // handled uniformly inside PlayerController via automatic brake-to-S stop-and-pivot.
     //   - R (sprint = true, moveMag = 1.0): ONLY when urgent == true AND aligned within narrow sprintMaxTurnAngleDeg.
     //   - W (sprint = false, moveMag = 0.40 < stickJogThreshold): ONLY when !urgent AND close target (< walkDistanceThreshold).
     //   - J (sprint = false, moveMag = 1.0): default cruising gait in all other cases.
@@ -1069,6 +1114,9 @@ export class OffballAgent {
     if (!this._initialized || this._moverAccum >= moverPeriod) {
       this._moverAccum = this._initialized ? (this._moverAccum % moverPeriod) : 0;
       const selfNorm = worldToTeamNormalized(worldPos, teamSide, fieldLength, fieldWidth);
+      const ballNorm = ballWorldPos
+        ? worldToTeamNormalized(ballWorldPos, teamSide, fieldLength, fieldWidth)
+        : null;
       const selfHeadingNorm = teamSide >= 0
         ? wrapOffballAngle(worldHeading)
         : wrapOffballAngle(worldHeading + Math.PI);
@@ -1078,7 +1126,7 @@ export class OffballAgent {
           urgent: this.targetUrgent,
           selfNorm,
           selfHeadingNorm,
-          selfSpeed
+          ballNorm
         },
         { fieldLength, fieldWidth }
       );

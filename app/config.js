@@ -302,6 +302,7 @@ export const Config = {
     turnRateJogMax: 3.6,             // rad/s at 5★ Agility, jogging without ball (J)
     turnRateRunMax: 2.1,             // rad/s at 5★ Agility, sprinting without ball (R)
     stickJogThreshold: 0.80,         // Stick tilt magnitude above which movement selects J/Jb instead of W/Wb
+    reverseStopAngleDeg: 120,        // Heading error (deg) above which J/Jb/R/Rb automatically brakes to S/Sb before pivoting rapidly
     agilityTurnMinFactor: 0.40,      // 1★ Agility turn-rate multiplier (linear 1★..5★ -> min..1.0)
     ballPossessionTurnFactor: 0.78,  // Turn-rate multiplier when in ball possession (Sb/SJb/Wb/Rb)
     juggleDoubleTapWindow: 0.38,     // Max seconds between two C taps in Sb to enter SJb
@@ -359,7 +360,6 @@ export const Config = {
     arriveStopRadius: 0.45,       // Distance (m) within which mover stops in S upon reaching target
     arriveResumeRadius: 0.95,     // Hysteresis distance (m) beyond which a stopped mover resumes
     walkDistanceThreshold: 3.0,   // Target distance (m) below which non-urgent mover walks (W)
-    reverseStopAngleDeg: 120,     // Heading error (deg) above which a moving player brakes to S before pivoting rapidly
     sprintMaxTurnAngleDeg: 30,    // Narrow heading cone (deg) required for urgent mover to sprint (R)
     blockPressCount: 1,           // Number of closest non-GK teammates (n) entering Block (B); exit hysteresis n+1
     interceptReceiverRadius: 2.0, // Receiver circle radius (m) truncating estimated ball trajectory in Intercept (I)
@@ -380,6 +380,21 @@ export const Config = {
   cpuGamer: {
     defaultSkill: 3,              // Default CPU gamer skill level (1..5 stars)
     intentFreqHz: 2.0,            // cpu-gamer-intent strategic FSM frequency (Hz, clamped <= actuatorFreq)
+    intentMinDwellSec: 2.0,       // Min seconds inside HOLD / ADV before switching possession intent (anti-flicker)
+    holdMaxDurationSec: 2.8,      // Max consolidation time (s) in HOLD before transitioning to ADV (coach/score knob)
+    advEnterBallU: -0.15,         // Team-normalized ball u >= -0.15 allowing HOLD -> ADV when not swarmed
+    advRetreatBallU: -0.32,       // Deep own-half ball u < -0.32 under close pressure returning ADV -> HOLD
+    advCounterMaxOppsAhead: 4,    // Max outfield opponents ahead of ball triggering immediate counter-attack ADV
+    advPassFwdBonus: 0.20,        // Forward pass progression bonus at +18m longitudinal gain in ADV
+    advPassBackPenalty: 0.45,     // Backward pass regression penalty at -18m longitudinal loss in ADV
+    advOpenPassMinScore: 0.72,    // High forward-pass score triggering a pass in ADV even when open space is ahead
+    advGoalAttractWeight: 1.15,   // Goal-attraction vector weight blended into dribble field during ADV
+    shootIntentMaxDist: 26.0,     // Max distance (m) from opponent goal center to enter SHOOT intent
+    shootIntentExitDist: 30.0,    // Hysteresis exit distance (m) returning SHOOT -> ADV
+    shootMaxDist: 32.0,           // Distance (m) at which shot distance score s_dist reaches 0
+    shootMinScore: 0.45,          // Minimum 3-target shot score (0..1) to fire immediately in Sh
+    shootAimConeDeg: 42,          // Max body-to-target angle (deg) allowing instant B fire without pre-turn
+    shootSetupTimeoutSec: 3.0,    // Max seconds in SHOOT without firing before recycling back to ADV
     actuatorFreqMaxHz: 6.0,       // cpu-gamer-actuator FSM frequency (Hz) at 5★ skill
     actuatorFreqMinFactor: 0.25,  // 1★ skill frequency factor (linear 1★..5★ -> min..1.0)
     holdPassPressureDist: 8.5,    // Nearest opponent distance (m) triggering proactive pass in HOLD
@@ -448,7 +463,7 @@ export const Config = {
       airDrag: 0.40,              // Aerodynamic drag slowing airborne free balls (1/s)
       groundRestitution: 0.62,    // Vertical bounce restitution on turf
       groundBounceFriction: 0.84, // Horizontal speed retained on each turf bounce
-      rollingFriction: 4.0,       // Grass rolling deceleration (m/s^2)
+      rollingFriction: 8.0,       // Grass rolling deceleration (m/s^2)
       stopSpeed: 0.08,            // Snap to rest below this horizontal speed (m/s)
       bounceStopVy: 0.38,         // Transition from micro-bounce to rolling below this vy (m/s)
       wallRestitution: 0.68       // Soft rebound off invisible pitch boundary walls in test mode
