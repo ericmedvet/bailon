@@ -251,30 +251,91 @@ export class TacticsTab {
     this.humanHudRoot = document.createElement('div');
     this.humanHudRoot.className = 'pointer-events-none absolute inset-0 overflow-hidden select-none z-20 hidden';
 
+    const createMeterWidget = (title, fillClass) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'px-2 py-1.5 rounded-lg bg-slate-900/80 backdrop-blur-xs border border-white/15 shadow-sm';
+
+      const header = document.createElement('div');
+      header.className = 'flex items-center justify-between text-[10px] font-semibold tracking-wide text-white/90 mb-1';
+
+      const titleEl = document.createElement('span');
+      titleEl.textContent = title;
+      const valueEl = document.createElement('span');
+      valueEl.className = 'font-mono text-white/80';
+      valueEl.textContent = '100%';
+
+      header.appendChild(titleEl);
+      header.appendChild(valueEl);
+
+      const track = document.createElement('div');
+      track.className = 'w-full h-1.5 rounded-full bg-white/20 overflow-hidden';
+      const fill = document.createElement('div');
+      fill.className = `h-full rounded-full ${fillClass}`;
+      fill.style.width = '100%';
+      track.appendChild(fill);
+
+      wrap.appendChild(header);
+      wrap.appendChild(track);
+      return { wrap, header, titleEl, valueEl, track, fill };
+    };
+
     for (const teamId of ['A', 'B']) {
-      const box = document.createElement('div');
-      box.className = 'absolute flex flex-col gap-0.5 w-14 -translate-x-1/2 -translate-y-full hidden';
+      const bottomBox = document.createElement('div');
+      bottomBox.className = teamId === 'A'
+        ? 'absolute bottom-4 left-4 flex flex-col gap-1.5 w-48 hidden'
+        : 'absolute bottom-4 right-4 flex flex-col gap-1.5 w-48 hidden';
 
-      const makeMiniBar = (fillClass) => {
-        const wrap = document.createElement('div');
-        wrap.className = 'p-0.5 rounded bg-slate-900/75 border border-white/25 shadow-xs';
-        const track = document.createElement('div');
-        track.className = 'w-full h-1 rounded-full bg-white/25 overflow-hidden';
-        const fill = document.createElement('div');
-        fill.className = `h-full rounded-full ${fillClass}`;
-        fill.style.width = '0%';
-        track.appendChild(fill);
-        wrap.appendChild(track);
-        return { wrap, fill };
-      };
+      const teamHeader = document.createElement('div');
+      teamHeader.className = 'flex items-center gap-1.5 px-2 py-0.5 rounded bg-slate-900/75 border border-white/15 text-[10px] font-semibold tracking-wide text-white/90';
+      const dot = document.createElement('span');
+      dot.className = `w-2 h-2 rounded-full ${teamId === 'A' ? 'bg-blue-500' : 'bg-red-500'}`;
+      const teamLabel = document.createElement('span');
+      teamLabel.textContent = teamId === 'A' ? 'TEAM A' : 'TEAM B';
+      teamHeader.appendChild(dot);
+      teamHeader.appendChild(teamLabel);
+      bottomBox.appendChild(teamHeader);
 
-      const powerBar = makeMiniBar('bg-sky-400');
-      const staminaBar = makeMiniBar('bg-emerald-500');
-      powerBar.wrap.classList.add('hidden');
-      box.appendChild(powerBar.wrap);
-      box.appendChild(staminaBar.wrap);
-      this.humanHudRoot.appendChild(box);
-      this.humanFloatingMeters[teamId] = { box, powerBar, staminaBar };
+      const aboveBox = document.createElement('div');
+      aboveBox.className = 'absolute flex flex-col gap-0.5 w-14 -translate-x-1/2 -translate-y-full hidden';
+
+      const belowBox = document.createElement('div');
+      belowBox.className = 'absolute flex flex-col gap-0.5 w-14 -translate-x-1/2 mt-1.5 hidden';
+
+      const staminaBar = createMeterWidget('STAMINA', 'bg-emerald-500');
+      const powerBar = createMeterWidget('KICK POWER', 'bg-sky-400');
+
+      this.humanHudRoot.appendChild(bottomBox);
+      this.humanHudRoot.appendChild(aboveBox);
+      this.humanHudRoot.appendChild(belowBox);
+      this.humanFloatingMeters[teamId] = { bottomBox, teamLabel, aboveBox, belowBox, staminaBar, powerBar };
+    }
+    this.#attachGamerBarsToContainers();
+  }
+
+  #attachGamerBarsToContainers() {
+    const staminaPos = Config.hud?.staminaBarPosition || 'bottom';
+    const powerPos = Config.hud?.powerBarPosition || 'above';
+
+    const styleBar = (bar, isFloating) => {
+      bar.header.classList.toggle('hidden', isFloating);
+      bar.track.className = isFloating
+        ? 'w-full h-1 rounded-full bg-white/25 overflow-hidden'
+        : 'w-full h-1.5 rounded-full bg-white/20 overflow-hidden';
+      bar.wrap.className = isFloating
+        ? 'p-0.5 rounded bg-slate-900/75 border border-white/25 shadow-xs'
+        : 'px-2.5 py-1.5 rounded-lg bg-slate-900/80 backdrop-blur-xs border border-white/15 shadow-sm';
+    };
+
+    for (const teamId of ['A', 'B']) {
+      const m = this.humanFloatingMeters[teamId];
+      if (!m) continue;
+      const pick = (pos) => (pos === 'above' ? m.aboveBox : pos === 'below' ? m.belowBox : m.bottomBox);
+      const stamParent = pick(staminaPos);
+      const powParent = pick(powerPos);
+      if (m.powerBar.wrap.parentNode !== powParent) powParent.appendChild(m.powerBar.wrap);
+      if (m.staminaBar.wrap.parentNode !== stamParent) stamParent.appendChild(m.staminaBar.wrap);
+      styleBar(m.staminaBar, staminaPos !== 'bottom');
+      styleBar(m.powerBar, powerPos !== 'bottom');
     }
   }
 
@@ -295,6 +356,9 @@ export class TacticsTab {
       this.unsubscribeParams = this.paramRegistry.subscribe((id) => {
         if (id === '*' || id.startsWith('formations.')) {
           this.#syncMiniPitch();
+        }
+        if (id === '*' || id === 'hud.staminaBarPosition' || id === 'hud.powerBarPosition') {
+          this.#attachGamerBarsToContainers();
         }
         if (id === '*' || id === 'cpuGamer.holdLowPassBias' || id === 'cpuGamer.holdHighPassBias') {
           for (const tid of ['A', 'B']) {
@@ -344,6 +408,7 @@ export class TacticsTab {
     }
 
     this.isActive = true;
+    this.#attachGamerBarsToContainers();
     this.#syncHumanInputProviders();
     this.#setSceneObjectsVisible(true);
     this.onReset();
@@ -1013,8 +1078,8 @@ export class TacticsTab {
       this.overlayRoot.classList.toggle('hidden', !visible || !this.showBadges);
     }
     if (this.humanHudRoot) {
-      const anyHuman = this.teamGamerModes.A === 'human' || this.teamGamerModes.B === 'human';
-      this.humanHudRoot.classList.toggle('hidden', !visible || !anyHuman);
+      const anyGamer = this.teamGamerModes.A !== 'off' || this.teamGamerModes.B !== 'off';
+      this.humanHudRoot.classList.toggle('hidden', !visible || !anyGamer);
     }
   }
 
@@ -1429,49 +1494,105 @@ export class TacticsTab {
 
   #updateHumanFloatingMeters() {
     if (!this.humanHudRoot) return;
-    const anyHuman = this.isActive && (this.teamGamerModes.A === 'human' || this.teamGamerModes.B === 'human');
-    this.humanHudRoot.classList.toggle('hidden', !anyHuman);
-    if (!anyHuman) return;
+    const anyGamer = this.isActive && (this.teamGamerModes.A !== 'off' || this.teamGamerModes.B !== 'off');
+    this.humanHudRoot.classList.toggle('hidden', !anyGamer);
+    if (!anyGamer) return;
+
+    const staminaPos = Config.hud?.staminaBarPosition || 'bottom';
+    const powerPos = Config.hud?.powerBarPosition || 'above';
 
     for (const teamId of ['A', 'B']) {
       const meter = this.humanFloatingMeters[teamId];
       if (!meter) continue;
-      const actor = this.teamGamerModes[teamId] === 'human' ? this.teamActiveActors[teamId] : null;
+      const mode = this.teamGamerModes[teamId];
+      const actor = mode !== 'off' ? this.teamActiveActors[teamId] : null;
       if (!actor) {
-        meter.box.classList.add('hidden');
+        meter.bottomBox.classList.add('hidden');
+        meter.aboveBox.classList.add('hidden');
+        meter.belowBox.classList.add('hidden');
         continue;
       }
 
       const pc = actor.controller;
       const m = actor.mannequin;
-      const yOffset = this.showBadges ? (m.dimensions.totalHeight + 0.82) : (m.dimensions.totalHeight + 0.36);
-      const pt = this.sceneRenderer.projectWorldToViewport({
-        x: m.rootPosition.x,
-        y: yOffset,
-        z: m.rootPosition.z
-      });
-      meter.box.classList.toggle('hidden', !pt.visible);
-      if (!pt.visible) continue;
 
-      meter.box.style.left = `${pt.x.toFixed(1)}px`;
-      meter.box.style.top = `${pt.y.toFixed(1)}px`;
+      // 1. Update bottom header tag (Team A/B · CPU/HUM · ROLE)
+      const modeTag = mode === 'cpu' ? `CPU ${this.teamCpuSkills[teamId]}★` : 'HUM';
+      meter.teamLabel.textContent = `TEAM ${teamId} · ${modeTag} · ${actor.role?.code || '-'}`;
 
-      const isCharging = Boolean(pc.chargeAction);
-      meter.powerBar.wrap.classList.toggle('hidden', !isCharging);
-      if (isCharging) {
-        meter.powerBar.fill.style.width = `${Math.round(pc.chargeLevel * 100)}%`;
-        meter.powerBar.fill.className = pc.chargeAction === 'shoot'
-          ? 'h-full rounded-full bg-rose-500'
-          : 'h-full rounded-full bg-sky-400';
-      }
-
+      // 2. Stamina bar
       const stamPct = Math.round(pc.stamina * 100);
+      meter.staminaBar.titleEl.textContent = pc.isExhausted ? 'STAMINA (!)' : 'STAMINA';
+      meter.staminaBar.valueEl.textContent = `${stamPct}%`;
       meter.staminaBar.fill.style.width = `${stamPct}%`;
       meter.staminaBar.fill.className = pc.isExhausted
         ? 'h-full rounded-full bg-rose-500'
         : pc.stamina < 0.35
           ? 'h-full rounded-full bg-amber-400'
           : 'h-full rounded-full bg-emerald-500';
+
+      // 3. Kick Power bar
+      const isCharging = Boolean(pc.chargeAction);
+      const powPct = Math.round(pc.chargeLevel * 100);
+      if (powerPos !== 'bottom') {
+        meter.powerBar.wrap.classList.toggle('hidden', !isCharging);
+        meter.powerBar.wrap.classList.remove('opacity-45');
+      } else {
+        meter.powerBar.wrap.classList.remove('hidden');
+        meter.powerBar.wrap.classList.toggle('opacity-45', !isCharging);
+      }
+
+      if (isCharging) {
+        const isShoot = pc.chargeAction === 'shoot';
+        meter.powerBar.titleEl.textContent = isShoot ? `SHOOT · ${pc.loftLabel}` : `PASS · ${pc.loftLabel}`;
+        meter.powerBar.valueEl.textContent = `${powPct}%`;
+        meter.powerBar.fill.style.width = `${powPct}%`;
+        meter.powerBar.fill.className = isShoot
+          ? 'h-full rounded-full bg-rose-500'
+          : 'h-full rounded-full bg-sky-400';
+      } else {
+        meter.powerBar.titleEl.textContent = 'KICK POWER';
+        meter.powerBar.valueEl.textContent = '—';
+        meter.powerBar.fill.style.width = '0%';
+        meter.powerBar.fill.className = 'h-full rounded-full bg-slate-400';
+      }
+
+      // 4. Container visibility & world-to-viewport projections
+      const anyBottom = staminaPos === 'bottom' || powerPos === 'bottom';
+      meter.bottomBox.classList.toggle('hidden', !anyBottom);
+
+      const anyAbove = staminaPos === 'above' || (powerPos === 'above' && isCharging);
+      if (anyAbove) {
+        const yOffset = this.showBadges ? (m.dimensions.totalHeight + 0.82) : (m.dimensions.totalHeight + 0.36);
+        const pt = this.sceneRenderer.projectWorldToViewport({
+          x: m.rootPosition.x,
+          y: yOffset,
+          z: m.rootPosition.z
+        });
+        meter.aboveBox.classList.toggle('hidden', !pt.visible);
+        if (pt.visible) {
+          meter.aboveBox.style.left = `${pt.x.toFixed(1)}px`;
+          meter.aboveBox.style.top = `${pt.y.toFixed(1)}px`;
+        }
+      } else {
+        meter.aboveBox.classList.add('hidden');
+      }
+
+      const anyBelow = staminaPos === 'below' || (powerPos === 'below' && isCharging);
+      if (anyBelow) {
+        const pt = this.sceneRenderer.projectWorldToViewport({
+          x: m.rootPosition.x,
+          y: 0.0,
+          z: m.rootPosition.z
+        });
+        meter.belowBox.classList.toggle('hidden', !pt.visible);
+        if (pt.visible) {
+          meter.belowBox.style.left = `${pt.x.toFixed(1)}px`;
+          meter.belowBox.style.top = `${pt.y.toFixed(1)}px`;
+        }
+      } else {
+        meter.belowBox.classList.add('hidden');
+      }
     }
   }
 

@@ -13,6 +13,9 @@ import {
   computePassPowerAssistFixFactor,
   solveIdealPassSpeed,
   computeAssistedKickHeading,
+  computeShotElevAssistFixFactor,
+  estimateBallHeightAtDistance,
+  solveMaxGoalShotElevation,
   computeBallReceiveTarget,
   selectProbableReceiver,
   selectManualSwitchPlayer
@@ -582,6 +585,48 @@ const halfW = 34.0;
     kickerPos: { x: 5.0, z: 0 }, totalSpeed: 28, elevRad: 0.2, technique: 5, targetGoal: goal
   });
   assert.equal(shotWayOff.assisted, false, 'Shot aimed backward away from goal must remain unassisted');
+  assert.equal(shotWayOff.elevAssisted, false, 'Backward shot outside cone must not trigger elevation assist');
+  assert.equal(shotWayOff.elevRad, 0.2);
+
+  // Shot elevation assist:
+  // (a) Over-crossbar blast from 12m (28 deg, 30 m/s): 5★ Technique pulls cleanly under 2.44m bar; 1★ pulls less
+  const rawHighElev = (28 * Math.PI) / 180;
+  const shotHigh5s = computeAssistedKickHeading({
+    action: 'shoot', rawHeading: Math.PI * 0.5, lockedHeading: Math.PI * 0.5,
+    kickerPos: { x: 14.25, z: 0 }, totalSpeed: 30, elevRad: rawHighElev, technique: 5, targetGoal: goal
+  });
+  const shotHigh1s = computeAssistedKickHeading({
+    action: 'shoot', rawHeading: Math.PI * 0.5, lockedHeading: Math.PI * 0.5,
+    kickerPos: { x: 14.25, z: 0 }, totalSpeed: 30, elevRad: rawHighElev, technique: 1, targetGoal: goal
+  });
+  assert.equal(shotHigh5s.elevAssisted, true);
+  assert.ok(shotHigh5s.elevRad < shotHigh1s.elevRad && shotHigh1s.elevRad < rawHighElev,
+    'Shot elevation assist must pull over-crossbar shots down more strongly at 5★ than 1★ Technique');
+  const yAtGoal5s = estimateBallHeightAtDistance(30, shotHigh5s.elevRad, 12.0);
+  assert.ok(yAtGoal5s > 0 && yAtGoal5s < 2.35, `5★ assisted high shot must cross under 2.44m crossbar, got y=${yAtGoal5s}`);
+
+  // (b) Close-range low shot already cleanly under bar (10m, 8 deg): elevation stays untouched
+  const rawCloseLow = (8 * Math.PI) / 180;
+  const shotCloseLow = computeAssistedKickHeading({
+    action: 'shoot', rawHeading: Math.PI * 0.5, lockedHeading: Math.PI * 0.5,
+    kickerPos: { x: 16.25, z: 0 }, totalSpeed: 24, elevRad: rawCloseLow, technique: 5, targetGoal: goal
+  });
+  assert.equal(shotCloseLow.elevAssisted, false, 'Close-range shot already under crossbar must preserve raw elevation');
+  assert.equal(shotCloseLow.elevRad, rawCloseLow);
+
+  // (c) Long-range shot (>= 16m, e.g. 22m) aimed flat at 6 deg: always lifted to at least 10 deg (even at 1★ Technique)
+  const rawFlat = (6 * Math.PI) / 180;
+  const shotLong1s = computeAssistedKickHeading({
+    action: 'shoot', rawHeading: Math.PI * 0.5, lockedHeading: Math.PI * 0.5,
+    kickerPos: { x: 4.25, z: 0 }, totalSpeed: 28, elevRad: rawFlat, technique: 1, targetGoal: goal
+  });
+  assert.equal(shotLong1s.elevAssisted, true);
+  assert.ok(
+    shotLong1s.elevRad >= ((10 * Math.PI) / 180) - 1e-4,
+    `Long-range shot (>=16m) must enforce >= 10 deg minimum elevation, got ${(shotLong1s.elevRad * 180) / Math.PI} deg`
+  );
+  assert.ok(computeShotElevAssistFixFactor(5) > computeShotElevAssistFixFactor(1));
+  assert.ok(solveMaxGoalShotElevation(30, 12, 1.99) < rawHighElev);
 
   // Automatic probable receiver selection (excludes kicker, picks first along forward ray)
   const rec = selectProbableReceiver(

@@ -599,6 +599,62 @@ export const CONFIGURABLE_PARAMS = [
     unit: '×',
     apply(v) { Config.player.passPowerAssistMinFactor1s = v; }
   },
+  // Deterministic shot-elevation assist interpolation weight toward under-crossbar angle at 5★ Technique.
+  {
+    id: 'player.shotElevAssistMaxFix5s',
+    category: 'kicks',
+    label: 'Shot Elev Assist Max Fix (5★)',
+    description: 'Interpolation weight pulling over-crossbar shots down into the goal frame at 5★ Technique.',
+    type: 'number',
+    default: 0.90,
+    min: 0.00,
+    max: 1.00,
+    step: 0.05,
+    unit: null,
+    apply(v) { Config.player.shotElevAssistMaxFix5s = v; }
+  },
+  // Shot-elevation assist multiplier for a 1★ Technique player relative to 5★ (linear scaling 1★..5★ -> min..1.0×).
+  {
+    id: 'player.shotElevAssistMinFactor1s',
+    category: 'kicks',
+    label: 'Shot Elev Assist Min Factor (1★)',
+    description: 'Shot-elevation assist multiplier at 1★ Technique relative to 5★ (scales linearly up to 1.0× at 5★).',
+    type: 'number',
+    default: 0.40,
+    min: 0.00,
+    max: 1.00,
+    step: 0.05,
+    unit: '×',
+    apply(v) { Config.player.shotElevAssistMinFactor1s = v; }
+  },
+  // Distance from the goal line beyond which shots always enforce a minimum elevation floor.
+  {
+    id: 'player.shotLongRangeDist',
+    category: 'kicks',
+    label: 'Long-Range Shot Distance',
+    description: 'Goal-line distance beyond which shots always enforce at least Long-Range Shot Min Elev.',
+    type: 'number',
+    default: 16.0,
+    min: 8.0,
+    max: 30.0,
+    step: 1.0,
+    unit: 'm',
+    apply(v) { Config.player.shotLongRangeDist = v; }
+  },
+  // Minimum launch elevation angle enforced for long-range shots (capped below the crossbar).
+  {
+    id: 'player.shotLongRangeMinElevDeg',
+    category: 'kicks',
+    label: 'Long-Range Shot Min Elev',
+    description: 'Minimum launch elevation enforced on long-range shots so distant strikes stay off the turf.',
+    type: 'number',
+    default: 10,
+    min: 6,
+    max: 20,
+    step: 1,
+    unit: '°',
+    apply(v) { Config.player.shotLongRangeMinElevDeg = v; }
+  },
   // Maximum horizontal distance from a free ball at which holding A/B starts arming a first-touch kick.
   {
     id: 'player.firstTouchChargeRange',

@@ -190,13 +190,92 @@ export function solveIdealPassSpeed(targetDist, elevRad = 0, loftFactor = 0, min
 }
 
 /**
- * Computes deterministic Technique-assisted kick release heading (and pass power assist):
+ * Computes deterministic shot-elevation assist interpolation weight gamma_fix(T) in [0, 1]
+ * linearly from Technique rating T in [1..5].
+ */
+export function computeShotElevAssistFixFactor(techniqueRating = Config.sport?.defaultTechnique ?? 3) {
+  const pCfg = Config.player || {};
+  const sCfg = Config.sport || {};
+  const maxFix5s = Math.max(0, Math.min(1, pCfg.shotElevAssistMaxFix5s ?? 0.90));
+  const minFactor1s = Math.max(0, Math.min(1, pCfg.shotElevAssistMinFactor1s ?? 0.40));
+  const minT = sCfg.minTechnique ?? 1;
+  const maxT = sCfg.maxTechnique ?? 5;
+  const clamped = Math.max(minT, Math.min(maxT, Number(techniqueRating) || 3));
+  const u = (clamped - minT) / Math.max(1, maxT - minT);
+  return maxFix5s * (minFactor1s + u * (1.0 - minFactor1s));
+}
+
+/**
+ * Closed-form aerial ball height (m) at horizontal travel distance `targetDist` (m) under linear
+ * air drag `airDrag` and gravity `g`, starting from kick contact height `y0` (~0.19 m).
+ * Returns -Infinity if the ball cannot reach `targetDist` aerially (horizontal drag asymptote).
+ */
+export function estimateBallHeightAtDistance(
+  totalSpeed,
+  elevRad,
+  targetDist,
+  fp = Config.ball?.freePhysics || {}
+) {
+  const speed = Math.max(0.1, Number(totalSpeed) || 0.1);
+  const d = Math.max(0, Number(targetDist) || 0);
+  const r = Config.ball?.radius ?? 0.11;
+  const y0 = r + 0.08;
+  if (d <= 1e-4) return y0;
+
+  const g = Math.abs(Config.physics?.gravity ?? 9.81);
+  const k = Math.max(0, fp.airDrag ?? 0.40);
+  const cosE = Math.cos(elevRad);
+  const sinE = Math.sin(elevRad);
+  const vx0 = speed * cosE;
+  if (vx0 <= 1e-3) return -Infinity;
+
+  if (k <= 1e-4) {
+    const t = d / vx0;
+    return y0 + speed * sinE * t - 0.5 * g * t * t;
+  }
+
+  const u = (k * d) / vx0;
+  if (u >= 0.9995) return -Infinity;
+  const t = -Math.log(1 - u) / k;
+  return y0 + ((speed * sinE) / k + g / (k * k)) * u - (g / k) * t;
+}
+
+/**
+ * Solves by monotone bisection for the maximum launch elevation (rad) in [minElevRad, maxElevRad]
+ * whose aerial trajectory stays at or below `targetTopY` (m) when crossing `goalDist` (m).
+ */
+export function solveMaxGoalShotElevation(
+  totalSpeed,
+  goalDist,
+  targetTopY,
+  minElevRad = 0,
+  maxElevRad = (30 * Math.PI) / 180
+) {
+  const loBound = Math.max(0, Number(minElevRad) || 0);
+  const hiBound = Math.max(loBound, Number(maxElevRad) || ((30 * Math.PI) / 180));
+  if (estimateBallHeightAtDistance(totalSpeed, hiBound, goalDist) <= targetTopY) return hiBound;
+  if (estimateBallHeightAtDistance(totalSpeed, loBound, goalDist) >= targetTopY) return loBound;
+
+  let lo = loBound;
+  let hi = hiBound;
+  for (let i = 0; i < 12; i++) {
+    const mid = 0.5 * (lo + hi);
+    if (estimateBallHeightAtDistance(totalSpeed, mid, goalDist) <= targetTopY) lo = mid;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/**
+ * Computes deterministic Technique-assisted kick release heading (and pass power / shot elevation assist):
  *   - Pass (A): selects the best teammate inside `passAssistConeDeg` minimizing
  *     J = 0.65 * (|dTheta| / cone) + 0.35 * (|dist - estDist| / max(8, estDist)),
  *     interpolates alpha_ball = alpha_stick + alpha_fix(T) * wrap(alpha_target - alpha_stick),
  *     and interpolates v_ball = v_raw + beta_fix(T) * (v_ideal - v_raw) toward the teammate's distance.
- *   - Shoot (B): if raw stick direction is outside the inset opponent goal mouth by at most
- *     `shotAssistConeDeg`, pulls toward the nearest goal-mouth corner by alpha_fix(T).
+ *   - Shoot (B): when raw stick direction lies inside the goal mouth or outside by at most
+ *     `shotAssistConeDeg`, pulls horizontal aim toward the nearest inset goal corner by alpha_fix(T),
+ *     always enforces `shotLongRangeMinElevDeg` beyond `shotLongRangeDist` (capped under the crossbar),
+ *     and pulls over-crossbar trajectories back under the bar proportionally to Technique gamma_fix(T).
  */
 export function computeAssistedKickHeading({
   action,
@@ -233,6 +312,8 @@ export function computeAssistedKickHeading({
         angleRad: wrapPlayerAngle(rawHeading - lockedHeading),
         assisted: false,
         powerAssisted: false,
+        elevAssisted: false,
+        elevRad,
         speed: totalSpeed,
         targetId: null,
         targetDist: 0,
@@ -290,6 +371,8 @@ export function computeAssistedKickHeading({
         angleRad: wrapPlayerAngle(rawHeading - lockedHeading),
         assisted: false,
         powerAssisted: false,
+        elevAssisted: false,
+        elevRad,
         speed: totalSpeed,
         targetId: null,
         targetDist: 0,
@@ -314,6 +397,8 @@ export function computeAssistedKickHeading({
       angleRad: wrapPlayerAngle(finalHeading - lockedHeading),
       assisted: fix > 1e-4,
       powerAssisted,
+      elevAssisted: false,
+      elevRad,
       speed: finalSpeed,
       targetId: best.id,
       targetDist: best.dist,
@@ -321,11 +406,23 @@ export function computeAssistedKickHeading({
     };
   }
 
-  // Shoot (B) assist toward opponent goal mouth
+  // Shoot (B) assist toward opponent goal mouth (horizontal aim + vertical elevation)
   const coneDeg = Math.max(0, pCfg.shotAssistConeDeg ?? 40);
   const coneRad = (coneDeg * Math.PI) / 180;
-  if (coneRad <= 1e-4 || fix <= 1e-4 || !targetGoal) {
-    return { heading: rawHeading, angleRad: wrapPlayerAngle(rawHeading - lockedHeading), assisted: false, powerAssisted: false, speed: totalSpeed, targetId: null, targetDist: 0, estDist: 0 };
+  const elevFix = computeShotElevAssistFixFactor(technique);
+  if (coneRad <= 1e-4 || !targetGoal) {
+    return {
+      heading: rawHeading,
+      angleRad: wrapPlayerAngle(rawHeading - lockedHeading),
+      assisted: false,
+      powerAssisted: false,
+      elevAssisted: false,
+      elevRad,
+      speed: totalSpeed,
+      targetId: null,
+      targetDist: 0,
+      estDist: 0
+    };
   }
 
   const goalX = targetGoal.x;
@@ -337,28 +434,83 @@ export function computeAssistedKickHeading({
   const halfSpan = Math.abs(span) * 0.5;
   const offFromMid = wrapPlayerAngle(rawHeading - mid);
 
-  // Already aimed cleanly inside the goal mouth -> preserve chosen corner
-  if (Math.abs(offFromMid) <= halfSpan) {
-    return { heading: rawHeading, angleRad: wrapPlayerAngle(rawHeading - lockedHeading), assisted: true, powerAssisted: false, speed: totalSpeed, targetId: 'goal', targetDist: 0, estDist: 0 };
-  }
-
-  const outsideErr = Math.abs(offFromMid) - halfSpan;
+  const outsideErr = Math.max(0, Math.abs(offFromMid) - halfSpan);
   if (outsideErr > coneRad) {
-    return { heading: rawHeading, angleRad: wrapPlayerAngle(rawHeading - lockedHeading), assisted: false, powerAssisted: false, speed: totalSpeed, targetId: null, targetDist: 0, estDist: 0 };
+    return {
+      heading: rawHeading,
+      angleRad: wrapPlayerAngle(rawHeading - lockedHeading),
+      assisted: false,
+      powerAssisted: false,
+      elevAssisted: false,
+      elevRad,
+      speed: totalSpeed,
+      targetId: null,
+      targetDist: 0,
+      estDist: 0
+    };
   }
 
-  // Clamp ideal target to the nearest goal-mouth corner and interpolate deterministically by Technique
-  const idealHeading = wrapPlayerAngle(mid + Math.sign(offFromMid) * halfSpan);
-  const blended = rawHeading + fix * wrapPlayerAngle(idealHeading - rawHeading);
-  const finalHeading = clampAnatomical(blended);
+  let finalHeading = rawHeading;
+  if (outsideErr > 0 && fix > 1e-4) {
+    // Clamp ideal target to the nearest inset goal-mouth corner and interpolate deterministically by Technique
+    const idealHeading = wrapPlayerAngle(mid + Math.sign(offFromMid) * halfSpan);
+    const blended = rawHeading + fix * wrapPlayerAngle(idealHeading - rawHeading);
+    finalHeading = clampAnatomical(blended);
+  }
+
+  // Distance along finalHeading to the opponent goal-line plane (x = goalX)
+  const dxGoal = goalX - kickerPos.x;
+  const sinH = Math.sin(finalHeading);
+  let targetZAtGoal = 0;
+  if (Math.abs(sinH) > 0.15 && Math.sign(sinH) === Math.sign(dxGoal)) {
+    const projectedZ = kickerPos.z + (dxGoal / sinH) * Math.cos(finalHeading);
+    targetZAtGoal = Math.max(-halfInnerW, Math.min(halfInnerW, projectedZ));
+  }
+  const goalDist = Math.max(1.0, Math.hypot(dxGoal, targetZAtGoal - kickerPos.z));
+
+  // Shot elevation assist (same activation zone & fair across human and CPU):
+  // 1. Long-range shots (>= shotLongRangeDist) always enforce at least shotLongRangeMinElevDeg
+  //    (capped below the crossbar angle so they stay off the turf without sailing over).
+  // 2. Shots whose aerial trajectory would cross the goal line above the crossbar clearance
+  //    are pulled down toward the inset upper-frame target proportionally to Technique.
+  const ballR = Config.ball?.radius ?? 0.11;
+  const postR = Config.goals?.postRadius ?? 0.06;
+  const innerH = targetGoal.innerHeight ?? Config.goals?.innerHeight ?? 2.44;
+  const crossbarClearY = Math.max(1.2, innerH - ballR - postR - 0.05); // ~2.22 m (cleanly below bar)
+  const targetTopY = Math.max(1.0, innerH - 0.45);                     // ~1.99 m (inset target, parallel to 0.35m post inset)
+  const maxShotElevRad = (30 * Math.PI) / 180;
+
+  const maxTargetElevRad = solveMaxGoalShotElevation(totalSpeed, goalDist, targetTopY, 0, maxShotElevRad);
+  const longRangeDist = Math.max(4.0, pCfg.shotLongRangeDist ?? 16.0);
+  const longRangeMinRad = ((pCfg.shotLongRangeMinElevDeg ?? 10) * Math.PI) / 180;
+
+  let workingElevRad = elevRad;
+  let elevAssisted = false;
+  if (goalDist >= longRangeDist) {
+    const floorRad = Math.min(longRangeMinRad, maxTargetElevRad);
+    if (workingElevRad < floorRad) {
+      workingElevRad = floorRad;
+      elevAssisted = true;
+    }
+  }
+
+  let finalElevRad = workingElevRad;
+  const predY = estimateBallHeightAtDistance(totalSpeed, workingElevRad, goalDist);
+  if (elevFix > 1e-4 && predY > crossbarClearY && workingElevRad > maxTargetElevRad) {
+    finalElevRad = workingElevRad + elevFix * (maxTargetElevRad - workingElevRad);
+    elevAssisted = true;
+  }
+
   return {
     heading: finalHeading,
     angleRad: wrapPlayerAngle(finalHeading - lockedHeading),
-    assisted: true,
+    assisted: (fix > 1e-4) || elevAssisted,
     powerAssisted: false,
+    elevAssisted,
+    elevRad: finalElevRad,
     speed: totalSpeed,
     targetId: 'goal',
-    targetDist: 0,
+    targetDist: goalDist,
     estDist: 0
   };
 }
@@ -1271,6 +1423,7 @@ export class PlayerController {
     const rawHeading = lockedHeading + aimAngleRad;
     let launchHeading = rawHeading;
     let launchSpeed = totalSpeed;
+    let launchElevRad = elevRad;
     let finalAimAngleRad = aimAngleRad;
     let assisted = false;
     let estDist = 0;
@@ -1292,13 +1445,14 @@ export class PlayerController {
       });
       launchHeading = assist.heading;
       launchSpeed = assist.speed ?? totalSpeed;
+      launchElevRad = assist.elevRad ?? elevRad;
       finalAimAngleRad = assist.angleRad;
-      assisted = assist.assisted || assist.powerAssisted;
+      assisted = assist.assisted || assist.powerAssisted || assist.elevAssisted;
       estDist = assist.estDist;
     }
 
-    const horizSpeed = launchSpeed * Math.cos(elevRad);
-    const vy = launchSpeed * Math.sin(elevRad);
+    const horizSpeed = launchSpeed * Math.cos(launchElevRad);
+    const vy = launchSpeed * Math.sin(launchElevRad);
     const vx = Math.sin(launchHeading) * horizSpeed;
     const vz = Math.cos(launchHeading) * horizSpeed;
 
@@ -1306,7 +1460,7 @@ export class PlayerController {
       isShoot,
       kickSpeedKey,
       totalSpeed: launchSpeed,
-      elevRad,
+      elevRad: launchElevRad,
       finalAimAngleRad,
       assisted,
       estDist,

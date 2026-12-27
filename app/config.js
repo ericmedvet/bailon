@@ -319,6 +319,10 @@ export const Config = {
     aimAssistMinFactor1s: 0.40,      // 1★ Technique multiplier relative to 5★ aim-fix (linear 1★..5★ -> min..1.0)
     passPowerAssistMaxFix5s: 0.85,   // Deterministic pass-power fix interpolation weight at 5★ Technique (0..1)
     passPowerAssistMinFactor1s: 0.40,// 1★ Technique multiplier relative to 5★ pass-power fix (linear 1★..5★ -> min..1.0)
+    shotElevAssistMaxFix5s: 0.90,    // Deterministic shot-elevation fix interpolation weight at 5★ Technique (0..1)
+    shotElevAssistMinFactor1s: 0.40, // 1★ Technique multiplier relative to 5★ shot-elevation fix (linear 1★..5★ -> min..1.0)
+    shotLongRangeDist: 16.0,         // Goal-line distance (m) beyond which shots enforce shotLongRangeMinElevDeg
+    shotLongRangeMinElevDeg: 10,     // Minimum launch elevation (deg) for long-range shots (never flat grounders)
     kickIgnoreSeconds: 0.28,         // Post-kick self-collision immunity (s)
     firstTouchChargeRange: 6.0,      // Max horizontal distance (m) to start charging a first-touch kick
     firstTouchCancelRange: 7.5,      // Cancel out-of-possession charge if ball moves farther than this (m)
