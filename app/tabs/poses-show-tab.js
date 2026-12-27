@@ -7,26 +7,30 @@ import {
   buildRandomizeUniformSection
 } from '../ui-helpers.js';
 
-const SHOW_FIELD_LENGTH = 26.0;
+const SHOW_FIELD_LENGTH = 32.0;
 
 const LANE_SPECS = [
-  // Ball-interaction lanes (3 S/Sb, 3 W/Wb, 3 R/Rb across L/M/H speeds)
-  { id: 'SHOW_S_L', mode: 'ball', group: 'S', basePose: 'standing', ballPose: 'standingBall', speed: 'L', x: -11.275 },
-  { id: 'SHOW_S_M', mode: 'ball', group: 'S', basePose: 'standing', ballPose: 'standingBall', speed: 'M', x: -9.225 },
-  { id: 'SHOW_S_H', mode: 'ball', group: 'S', basePose: 'standing', ballPose: 'standingBall', speed: 'H', x: -7.175 },
+  // Ball-interaction lanes (3 S/Sb, 3 W/Wb, 3 J/Jb, 3 R/Rb across L/M/H speeds)
+  { id: 'SHOW_S_L', mode: 'ball', group: 'S', basePose: 'standing', ballPose: 'standingBall', speed: 'L', x: -14.35 },
+  { id: 'SHOW_S_M', mode: 'ball', group: 'S', basePose: 'standing', ballPose: 'standingBall', speed: 'M', x: -12.30 },
+  { id: 'SHOW_S_H', mode: 'ball', group: 'S', basePose: 'standing', ballPose: 'standingBall', speed: 'H', x: -10.25 },
 
-  { id: 'SHOW_W_L', mode: 'ball', group: 'W', basePose: 'walking',  ballPose: 'walkingBall',  speed: 'L', x: -5.125 },
-  { id: 'SHOW_W_M', mode: 'ball', group: 'W', basePose: 'walking',  ballPose: 'walkingBall',  speed: 'M', x: -3.075 },
-  { id: 'SHOW_W_H', mode: 'ball', group: 'W', basePose: 'walking',  ballPose: 'walkingBall',  speed: 'H', x: -1.025 },
+  { id: 'SHOW_W_L', mode: 'ball', group: 'W', basePose: 'walking',  ballPose: 'walkingBall',  speed: 'L', x: -8.20 },
+  { id: 'SHOW_W_M', mode: 'ball', group: 'W', basePose: 'walking',  ballPose: 'walkingBall',  speed: 'M', x: -6.15 },
+  { id: 'SHOW_W_H', mode: 'ball', group: 'W', basePose: 'walking',  ballPose: 'walkingBall',  speed: 'H', x: -4.10 },
 
-  { id: 'SHOW_R_L', mode: 'ball', group: 'R', basePose: 'running',  ballPose: 'runningBall',  speed: 'L', x: 1.025 },
-  { id: 'SHOW_R_M', mode: 'ball', group: 'R', basePose: 'running',  ballPose: 'runningBall',  speed: 'M', x: 3.075 },
-  { id: 'SHOW_R_H', mode: 'ball', group: 'R', basePose: 'running',  ballPose: 'runningBall',  speed: 'H', x: 5.125 },
+  { id: 'SHOW_J_L', mode: 'ball', group: 'J', basePose: 'jogging',  ballPose: 'joggingBall',  speed: 'L', x: -2.05 },
+  { id: 'SHOW_J_M', mode: 'ball', group: 'J', basePose: 'jogging',  ballPose: 'joggingBall',  speed: 'M', x:  0.00 },
+  { id: 'SHOW_J_H', mode: 'ball', group: 'J', basePose: 'jogging',  ballPose: 'joggingBall',  speed: 'H', x:  2.05 },
+
+  { id: 'SHOW_R_L', mode: 'ball', group: 'R', basePose: 'running',  ballPose: 'runningBall',  speed: 'L', x:  4.10 },
+  { id: 'SHOW_R_M', mode: 'ball', group: 'R', basePose: 'running',  ballPose: 'runningBall',  speed: 'M', x:  6.15 },
+  { id: 'SHOW_R_H', mode: 'ball', group: 'R', basePose: 'running',  ballPose: 'runningBall',  speed: 'H', x:  8.20 },
 
   // Fall & stand-up lanes (1 S, 1 W, 1 R alternating GF and GB)
-  { id: 'SHOW_FALL_S', mode: 'fall', group: 'S', basePose: 'standing', x: 7.175 },
-  { id: 'SHOW_FALL_W', mode: 'fall', group: 'W', basePose: 'walking',  x: 9.225 },
-  { id: 'SHOW_FALL_R', mode: 'fall', group: 'R', basePose: 'running',  x: 11.275 }
+  { id: 'SHOW_FALL_S', mode: 'fall', group: 'S', basePose: 'standing', x: 10.25 },
+  { id: 'SHOW_FALL_W', mode: 'fall', group: 'W', basePose: 'walking',  x: 12.30 },
+  { id: 'SHOW_FALL_R', mode: 'fall', group: 'R', basePose: 'running',  x: 14.35 }
 ];
 
 const Z_MIN = -4.8;
@@ -364,8 +368,8 @@ export class PosesShowTab {
       if (!actor.actionDoneOnLap && !ctrl.isTransitioning()) {
         const hasBall = ctrl.currentPose === spec.ballPose;
         const triggerZ = hasBall
-          ? (spec.group === 'R' ? -3.2 : -2.4)
-          : (spec.group === 'R' ? -4.5 : -3.0);
+          ? (spec.group === 'R' ? -3.6 : spec.group === 'J' ? -3.0 : -2.4)
+          : (spec.group === 'R' ? -4.6 : spec.group === 'J' ? -4.0 : -3.0);
 
         if (mannequin.rootPosition.z >= triggerZ) {
           actor.actionDoneOnLap = true;

@@ -431,7 +431,7 @@ export class SoundEngine {
     if (now - this.lastDribbleTime < 0.045) return;
     this.lastDribbleTime = now;
 
-    const isRun = pose === 'runningBall';
+    const isRun = pose === 'runningBall' || pose === 'joggingBall';
     const isJuggle = pose === 'standingJugglingBall';
 
     this.#triggerBallTouch({

@@ -152,6 +152,23 @@ export const CONFIGURABLE_PARAMS = [
       Config.poses.walkingBall.translationalSpeed = v;
     }
   },
+  // Base translational jogging speed for both J and Jb poses (independent of Speed rating).
+  {
+    id: 'poses.jogSpeed',
+    category: 'locomotion',
+    label: 'Jog Speed (J / Jb)',
+    description: 'Base translational speed when jogging with or without the ball (uniform across Speed stars).',
+    type: 'number',
+    default: 4.0,
+    min: 2.00,
+    max: 6.00,
+    step: 0.05,
+    unit: 'm/s',
+    apply(v) {
+      Config.poses.jogging.translationalSpeed = v;
+      Config.poses.joggingBall.translationalSpeed = v;
+    }
+  },
   // Base 3-star sprint translational speed without ball (R), further scaled by player Speed stars.
   {
     id: 'poses.runSpeed',
@@ -159,9 +176,9 @@ export const CONFIGURABLE_PARAMS = [
     label: 'Sprint Speed (R, 3★)',
     description: 'Baseline sprint speed without the ball for a 3-star Speed player.',
     type: 'number',
-    default: 5.25,
-    min: 3.00,
-    max: 8.00,
+    default: 6.8,
+    min: 4.00,
+    max: 10.00,
     step: 0.05,
     unit: 'm/s',
     apply(v) { Config.poses.running.translationalSpeed = v; }
@@ -173,40 +190,82 @@ export const CONFIGURABLE_PARAMS = [
     label: 'Dribble Sprint Speed (Rb, 3★)',
     description: 'Baseline sprint speed while dribbling the ball for a 3-star Speed player.',
     type: 'number',
-    default: 4.15,
-    min: 2.50,
-    max: 6.50,
+    default: 5.5,
+    min: 3.00,
+    max: 8.50,
     step: 0.05,
     unit: 'm/s',
     apply(v) { Config.poses.runningBall.translationalSpeed = v; }
   },
-  // Maximum angular turn rate at 5★ Agility while standing without the ball (S); W interpolates linearly to Sprint.
+  // Maximum angular turn rate at 5★ Agility while standing without the ball (S).
   {
     id: 'player.turnRateStandMax',
     category: 'locomotion',
     label: 'Stand Turn Rate (5★, No Ball)',
-    description: 'Reference 5★ Agility angular turn rate while standing without the ball (linearly interpolated down to Sprint).',
+    description: 'Reference 5★ Agility angular turn rate while standing without the ball (S; also governs S->* launch transitions).',
     type: 'number',
-    default: 10.0,
-    min: 5.0,
-    max: 18.0,
+    default: 18.0,
+    min: 6.0,
+    max: 26.0,
     step: 0.5,
     unit: 'rad/s',
     apply(v) { Config.player.turnRateStandMax = v; }
+  },
+  // Maximum angular turn rate at 5★ Agility while walking without the ball (W).
+  {
+    id: 'player.turnRateWalkMax',
+    category: 'locomotion',
+    label: 'Walk Turn Rate (5★, No Ball)',
+    description: 'Reference 5★ Agility angular turn rate while walking without the ball (W).',
+    type: 'number',
+    default: 8.5,
+    min: 3.0,
+    max: 16.0,
+    step: 0.25,
+    unit: 'rad/s',
+    apply(v) { Config.player.turnRateWalkMax = v; }
+  },
+  // Maximum angular turn rate at 5★ Agility while jogging without the ball (J).
+  {
+    id: 'player.turnRateJogMax',
+    category: 'locomotion',
+    label: 'Jog Turn Rate (5★, No Ball)',
+    description: 'Reference 5★ Agility angular turn rate while jogging without the ball (J).',
+    type: 'number',
+    default: 3.6,
+    min: 1.5,
+    max: 10.0,
+    step: 0.1,
+    unit: 'rad/s',
+    apply(v) { Config.player.turnRateJogMax = v; }
   },
   // Maximum angular turn rate at 5★ Agility while sprinting without the ball (R).
   {
     id: 'player.turnRateRunMax',
     category: 'locomotion',
     label: 'Sprint Turn Rate (5★, No Ball)',
-    description: 'Reference 5★ Agility angular turn rate while sprinting without the ball.',
+    description: 'Reference 5★ Agility angular turn rate while sprinting without the ball (R).',
     type: 'number',
-    default: 3.0,
-    min: 1.5,
-    max: 10.0,
-    step: 0.2,
+    default: 2.1,
+    min: 1.0,
+    max: 8.0,
+    step: 0.1,
     unit: 'rad/s',
     apply(v) { Config.player.turnRateRunMax = v; }
+  },
+  // Stick tilt percentage above which movement selects Jogging (J/Jb) instead of Walking (W/Wb).
+  {
+    id: 'player.stickJogThreshold',
+    category: 'locomotion',
+    label: 'Stick Jog Threshold',
+    description: 'Stick inclination percentage above which movement switches from Walk (W) to Jog (J).',
+    type: 'number',
+    default: 80,
+    min: 45,
+    max: 95,
+    step: 5,
+    unit: '%',
+    apply(v) { Config.player.stickJogThreshold = v / 100; }
   },
   // Turn-rate multiplier for a 1★ Agility player relative to 5★ (linear scaling from 1★ to 5★ = 1.0×).
   {
@@ -301,6 +360,20 @@ export const CONFIGURABLE_PARAMS = [
     step: 1,
     unit: '%/s',
     apply(v) { Config.player.staminaRecoverWalkRate = v / 100; }
+  },
+  // Percentage of stamina changed per second while jogging (J / Jb); 0%/s neither drains nor recovers.
+  {
+    id: 'player.staminaRecoverJogRate',
+    category: 'locomotion',
+    label: 'Stamina Change (Jog J/Jb)',
+    description: 'Stamina change rate per second while jogging (J / Jb); 0%/s neither drains nor recovers.',
+    type: 'number',
+    default: 0,
+    min: -10,
+    max: 20,
+    step: 1,
+    unit: '%/s',
+    apply(v) { Config.player.staminaRecoverJogRate = v / 100; }
   },
   // Minimum stamina percentage required after exhaustion before sprinting is re-enabled.
   {
@@ -435,9 +508,9 @@ export const CONFIGURABLE_PARAMS = [
     label: 'Pass Assist Cone',
     description: 'Max angular offset from stick direction to snap Pass (A) toward a teammate (0° = manual).',
     type: 'number',
-    default: 25,
+    default: 40,
     min: 0,
-    max: 45,
+    max: 60,
     step: 5,
     unit: '°',
     apply(v) { Config.player.passAssistConeDeg = v; }
@@ -449,9 +522,9 @@ export const CONFIGURABLE_PARAMS = [
     label: 'Shot Assist Cone',
     description: 'Max angular offset outside the goal posts to pull Shoot (B) back on target (0° = manual).',
     type: 'number',
-    default: 25,
+    default: 40,
     min: 0,
-    max: 45,
+    max: 60,
     step: 5,
     unit: '°',
     apply(v) { Config.player.shotAssistConeDeg = v; }
@@ -484,22 +557,64 @@ export const CONFIGURABLE_PARAMS = [
     unit: '×',
     apply(v) { Config.player.aimAssistMinFactor1s = v; }
   },
+  // Deterministic pass-power assist interpolation weight toward ideal teammate speed at 5★ Technique.
+  {
+    id: 'player.passPowerAssistMaxFix5s',
+    category: 'kicks',
+    label: 'Power Assist Max Fix (5★)',
+    description: 'Interpolation weight toward the ideal pass speed for the targeted teammate at 5★ Technique.',
+    type: 'number',
+    default: 0.85,
+    min: 0.00,
+    max: 1.00,
+    step: 0.05,
+    unit: null,
+    apply(v) { Config.player.passPowerAssistMaxFix5s = v; }
+  },
+  // Pass-power assist multiplier for a 1★ Technique player relative to 5★ (linear scaling 1★..5★ -> min..1.0×).
+  {
+    id: 'player.passPowerAssistMinFactor1s',
+    category: 'kicks',
+    label: 'Power Assist Min Factor (1★)',
+    description: 'Pass-power assist multiplier at 1★ Technique relative to 5★ (scales linearly up to 1.0× at 5★).',
+    type: 'number',
+    default: 0.40,
+    min: 0.00,
+    max: 1.00,
+    step: 0.05,
+    unit: '×',
+    apply(v) { Config.player.passPowerAssistMinFactor1s = v; }
+  },
   // Maximum horizontal distance from a free ball at which holding A/B starts arming a first-touch kick.
   {
     id: 'player.firstTouchChargeRange',
     category: 'kicks',
     label: 'First-Touch Charge Range',
-    description: 'Max horizontal distance to a free ball to start charging a first-touch kick.',
+    description: 'Max horizontal distance to a free ball to start charging a first-touch kick (free steering until Aim-Lock Range).',
     type: 'number',
-    default: 2.6,
-    min: 1.2,
-    max: 5.0,
-    step: 0.1,
+    default: 6.0,
+    min: 2.0,
+    max: 10.0,
+    step: 0.25,
     unit: 'm',
     apply(v) {
       Config.player.firstTouchChargeRange = v;
-      Config.player.firstTouchCancelRange = Math.max(v + 0.8, 3.4);
+      Config.player.firstTouchCancelRange = Math.max(v + 1.5, 7.5);
     }
+  },
+  // Distance below which first-touch charging locks body heading and switches the stick to aiming the kick.
+  {
+    id: 'player.firstTouchAimLockRange',
+    category: 'kicks',
+    label: 'First-Touch Aim-Lock Range',
+    description: 'Distance to the ball below which stick switches from player steering to aiming the first-touch kick.',
+    type: 'number',
+    default: 2.2,
+    min: 1.4,
+    max: 4.5,
+    step: 0.1,
+    unit: 'm',
+    apply(v) { Config.player.firstTouchAimLockRange = v; }
   },
   // Maximum horizontal distance from a free ball at which releasing A/B fires the first-touch kick.
   {
@@ -611,9 +726,9 @@ export const CONFIGURABLE_PARAMS = [
     label: 'Ball Control Extra Reach',
     description: 'Extra horizontal foot reach added around the mannequin when trapping a free ball.',
     type: 'number',
-    default: 0.42,
+    default: 0.80,
     min: 0.00,
-    max: 0.80,
+    max: 1.20,
     step: 0.02,
     unit: 'm',
     apply(v) { Config.collisions.ballControlReachExtra = v; }
@@ -735,30 +850,44 @@ export const CONFIGURABLE_PARAMS = [
     unit: 'm',
     apply(v) { Config.offballAgent.arriveResumeRadius = v; }
   },
-  // Minimum distance to target required for offball-agent-mover to request sprint (C) when urgent == false.
+  // Target distance below which a non-urgent offball-agent-mover walks (W) instead of jogging (J).
   {
-    id: 'offballAgent.sprintDistanceThreshold',
+    id: 'offballAgent.walkDistanceThreshold',
     category: 'offballAgent',
-    label: 'Sprint Distance Threshold',
-    description: 'Minimum target distance required to sprint (C) when planner urgency is false (ignored when urgent).',
+    label: 'Walk Distance Threshold',
+    description: 'Target distance below which a non-urgent offball-agent-mover walks (W) instead of jogging (J).',
     type: 'number',
-    default: 2.0,
-    min: 0.5,
-    max: 10.0,
+    default: 3.0,
+    min: 1.0,
+    max: 8.0,
     step: 0.25,
     unit: 'm',
-    apply(v) { Config.offballAgent.sprintDistanceThreshold = v; }
+    apply(v) { Config.offballAgent.walkDistanceThreshold = v; }
   },
-  // Heading error threshold above which offball-agent-mover walks while turning before sprinting (prevents orbiting).
+  // Heading error above which a moving offball-agent-mover (and CPU Rc/Ch) brakes to S before pivoting rapidly.
+  {
+    id: 'offballAgent.reverseStopAngleDeg',
+    category: 'offballAgent',
+    label: 'Reverse Stop-Pivot Angle',
+    description: 'Heading error above which a moving player stops to S first, then launches using fast standing turn rate.',
+    type: 'number',
+    default: 120,
+    min: 75,
+    max: 170,
+    step: 5,
+    unit: '°',
+    apply(v) { Config.offballAgent.reverseStopAngleDeg = v; }
+  },
+  // Narrow heading alignment cone required for an urgent offball-agent-mover to sprint (R).
   {
     id: 'offballAgent.sprintMaxTurnAngleDeg',
     category: 'offballAgent',
     label: 'Sprint Max Turn Angle',
-    description: 'Heading error above which offball-agent-mover walks while turning (even when urgent; 180° disables).',
+    description: 'Maximum heading error allowing an urgent offball-agent-mover to sprint (R); otherwise jogs (J).',
     type: 'number',
-    default: 45,
-    min: 15,
-    max: 180,
+    default: 30,
+    min: 10,
+    max: 90,
     step: 5,
     unit: '°',
     apply(v) { Config.offballAgent.sprintMaxTurnAngleDeg = v; }
@@ -846,6 +975,20 @@ export const CONFIGURABLE_PARAMS = [
     step: 1,
     unit: null,
     apply(v) { Config.offballAgent.laneSupportCount = Math.round(v); }
+  },
+  // Radius of the 1st concentric support ring in Passing Lane (L); 2nd = R1 + 5m, 3rd = R1 + 11m.
+  {
+    id: 'offballAgent.laneRing1Radius',
+    category: 'offballAgent',
+    label: 'Lane 1st Ring Radius',
+    description: 'Radius of the closest concentric support ring in Passing Lane (L); outer rings shift rigidly (+5m, +11m).',
+    type: 'number',
+    default: 9.0,
+    min: 4.0,
+    max: 15.0,
+    step: 0.5,
+    unit: 'm',
+    apply(v) { Config.offballAgent.laneRingRadii = [v, v + 5.0, v + 11.0]; }
   },
   // Minimum angular clearance on each side (P'-C-P* and P*-C-P'') when choosing an open bisector on the concentric ring in L.
   {
@@ -978,6 +1121,20 @@ export const CONFIGURABLE_PARAMS = [
     unit: 'm',
     apply(v) { Config.cpuGamer.holdPassPressureDist = v; }
   },
+  // Minimum teammate distance evaluated for possession passes in HOLD.
+  {
+    id: 'cpuGamer.holdPassMinDist',
+    category: 'cpuGamer',
+    label: 'HOLD Pass Min Distance',
+    description: 'Minimum distance to a teammate considered for a possession pass in HOLD.',
+    type: 'number',
+    default: 5.0,
+    min: 2.0,
+    max: 12.0,
+    step: 0.5,
+    unit: 'm',
+    apply(v) { Config.cpuGamer.holdPassMinDist = v; }
+  },
   // Maximum teammate distance evaluated for safe possession passes in HOLD.
   {
     id: 'cpuGamer.holdPassMaxDist',
@@ -985,26 +1142,96 @@ export const CONFIGURABLE_PARAMS = [
     label: 'HOLD Pass Max Distance',
     description: 'Maximum distance to a teammate considered for a safe possession pass in HOLD.',
     type: 'number',
-    default: 26.0,
+    default: 30.0,
     min: 8.0,
     max: 45.0,
     step: 2.0,
     unit: 'm',
     apply(v) { Config.cpuGamer.holdPassMaxDist = v; }
   },
-  // Minimum perpendicular opponent clearance from the passing line segment required in HOLD.
+  // Opponent interception time margin yielding full lane safety score (1.0) in HOLD.
   {
-    id: 'cpuGamer.holdPassLaneClearance',
+    id: 'cpuGamer.holdPassSafeMarginSec',
     category: 'cpuGamer',
-    label: 'HOLD Lane Clearance',
-    description: 'Minimum perpendicular distance from any opponent to the pass segment to consider the lane open.',
+    label: 'HOLD Safe Time Margin',
+    description: 'Opponent interception time margin (t_opp - t_ball) yielding full lane safety score (1.0) in HOLD.',
     type: 'number',
-    default: 1.8,
-    min: 0.8,
-    max: 5.0,
-    step: 0.2,
+    default: 1.0,
+    min: 0.2,
+    max: 2.0,
+    step: 0.1,
+    unit: 's',
+    apply(v) { Config.cpuGamer.holdPassSafeMarginSec = v; }
+  },
+  // Minimum unified 4-factor pass score (plus low/high style bias) required to execute a pass (Pa) in HOLD.
+  {
+    id: 'cpuGamer.holdPassMinScore',
+    category: 'cpuGamer',
+    label: 'HOLD Pass Min Score',
+    description: 'Minimum unified pass score (0.15 ease + 0.45 lane + 0.25 openness + 0.15 receiver + type bias) to pass in HOLD.',
+    type: 'number',
+    default: 0.55,
+    min: 0.10,
+    max: 0.90,
+    step: 0.05,
+    unit: null,
+    apply(v) { Config.cpuGamer.holdPassMinScore = v; }
+  },
+  // Additive score bias applied to open-space first-touch passes (under pressure, full holdPassMinScore applies directly).
+  {
+    id: 'cpuGamer.holdFirstTouchBias',
+    category: 'cpuGamer',
+    label: 'HOLD First-Touch Bias',
+    description: 'Open-space first-touch score bias (negative requires an unusually high pass score; ignored when pressured).',
+    type: 'number',
+    default: -0.20,
+    min: -0.45,
+    max: 0.15,
+    step: 0.05,
+    unit: null,
+    apply(v) { Config.cpuGamer.holdFirstTouchBias = v; }
+  },
+  // Fixed style bonus/malus added to low ground pass scores inside unified Pass (Pa).
+  {
+    id: 'cpuGamer.holdLowPassBias',
+    category: 'cpuGamer',
+    label: 'HOLD Low Pass Bias',
+    description: 'Fixed bonus/malus added to low ground pass scores in HOLD to shape possession playing style.',
+    type: 'number',
+    default: 0.00,
+    min: -0.50,
+    max: 0.30,
+    step: 0.05,
+    unit: null,
+    apply(v) { Config.cpuGamer.holdLowPassBias = v; }
+  },
+  // Fixed style bonus/malus added to high lofted pass scores inside unified Pass (Pa).
+  {
+    id: 'cpuGamer.holdHighPassBias',
+    category: 'cpuGamer',
+    label: 'HOLD High Pass Bias',
+    description: 'Fixed bonus/malus added to high lofted pass scores in HOLD to shape direct/switch-play style.',
+    type: 'number',
+    default: -0.10,
+    min: -0.50,
+    max: 0.30,
+    step: 0.05,
+    unit: null,
+    apply(v) { Config.cpuGamer.holdHighPassBias = v; }
+  },
+  // Maximum teammate distance evaluated for a high lofted pass inside unified Pass (Pa).
+  {
+    id: 'cpuGamer.holdLoftMaxDist',
+    category: 'cpuGamer',
+    label: 'HOLD Loft Max Distance',
+    description: 'Maximum distance to a teammate considered for a high lofted pass in HOLD.',
+    type: 'number',
+    default: 75.0,
+    min: 40.0,
+    max: 95.0,
+    step: 5.0,
     unit: 'm',
-    apply(v) { Config.cpuGamer.holdPassLaneClearance = v; }
+    apply(v) { Config.cpuGamer.holdLoftMaxDist = v; }
   },
   // Minimum cooldown after gaining ball control or completing a pass before initiating another pass.
   {

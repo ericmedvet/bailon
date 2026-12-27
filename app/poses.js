@@ -196,9 +196,9 @@ export class DynamicPoseController {
     } else if (transitionConfig.customCurve === 'scoopToJuggle') {
       // Hand off to SJb right as the scooped ball reaches its hip-height apex (phi = pi)
       toPhase = Math.PI;
-    } else if (transitionConfig.customCurve === 'standUpFromFrontToRun') {
-      // Land in running phase where the planted strong foot finishes push-off (sin = -1)
-      // and the weak leg completes the first forward sprint drive (sin = +1).
+    } else if (transitionConfig.customCurve === 'standUpFromFrontToJog') {
+      // Land in jogging phase where the planted strong foot finishes push-off (sin = -1)
+      // and the weak leg completes the first forward jog drive (sin = +1).
       toPhase = this.preferredFoot === 'left' ? Math.PI * 1.5 : Math.PI * 0.5;
     }
 
@@ -247,13 +247,13 @@ export class DynamicPoseController {
   }
 
   /**
-   * Returns true if the currently active transition is one of the 6 upright no-ball
-   * locomotion transitions (S<->W, W<->R, S<->R) that has an equivalent with-ball twin.
+   * Returns true if the currently active transition is an upright no-ball
+   * locomotion transition across {S, W, J, R} that has an equivalent with-ball twin.
    */
   canPromoteLocomotionTransitionToBall() {
     const tr = this.transition;
     if (!tr) return false;
-    const map = { standing: 'standingBall', walking: 'walkingBall', running: 'runningBall' };
+    const map = { standing: 'standingBall', walking: 'walkingBall', jogging: 'joggingBall', running: 'runningBall' };
     const nextFrom = map[tr.fromPose];
     const nextTo = map[tr.toPose];
     if (!nextFrom || !nextTo || nextFrom === nextTo) return false;
@@ -261,14 +261,14 @@ export class DynamicPoseController {
   }
 
   /**
-   * Promotes an active upright no-ball locomotion transition (e.g. S->W) in-place into its
-   * with-ball twin (Sb->Wb) while preserving normalized temporal progress, so trapping a free
+   * Promotes an active upright no-ball locomotion transition (e.g. S->W, W->J, J->R) in-place into its
+   * with-ball twin (Sb->Wb, Wb->Jb, Jb->Rb) while preserving normalized temporal progress, so trapping a free
    * ball mid-transition lands cleanly in a ball-carrying pose without breaking graph invariants.
    */
   promoteLocomotionTransitionToBall() {
     if (!this.canPromoteLocomotionTransitionToBall()) return null;
     const tr = this.transition;
-    const map = { standing: 'standingBall', walking: 'walkingBall', running: 'runningBall' };
+    const map = { standing: 'standingBall', walking: 'walkingBall', jogging: 'joggingBall', running: 'runningBall' };
     const nextFrom = map[tr.fromPose];
     const nextTo = map[tr.toPose];
     const nextCfg = Config.transitions[`${nextFrom}->${nextTo}`];
@@ -505,7 +505,7 @@ export class DynamicPoseController {
       if (
         tr.customCurve === 'standUpFromBack' ||
         tr.customCurve === 'standUpFromFront' ||
-        tr.customCurve === 'standUpFromFrontToRun' ||
+        tr.customCurve === 'standUpFromFrontToJog' ||
         tr.customCurve === 'fallToGroundBack' ||
         tr.customCurve === 'fallToGroundFront' ||
         tr.customCurve === 'trapToStandingBall' ||
@@ -523,8 +523,8 @@ export class DynamicPoseController {
           customBlended = this.#evaluateStandUpFromBack(fromState, toState, rawT);
         } else if (tr.customCurve === 'standUpFromFront') {
           customBlended = this.#evaluateStandUpFromFront(fromState, toState, rawT);
-        } else if (tr.customCurve === 'standUpFromFrontToRun') {
-          customBlended = this.#evaluateStandUpFromFrontToRun(fromState, toState, rawT, tr);
+        } else if (tr.customCurve === 'standUpFromFrontToJog') {
+          customBlended = this.#evaluateStandUpFromFrontToJog(fromState, toState, rawT, tr);
         } else if (tr.customCurve === 'fallToGroundBack') {
           customBlended = this.#evaluateFallToGroundBack(fromState, toState, rawT, tr);
         } else if (tr.customCurve === 'fallToGroundFront') {
@@ -790,16 +790,49 @@ export class DynamicPoseController {
       const normPhase = ((phase % TWO_PI) + TWO_PI) % TWO_PI;
       const fromLive = this.#evaluatePose(tr.fromPose, normPhase);
       const toLive = this.#evaluatePose(tr.toPose, normPhase);
-      return {
-        blended: lerpPoseState(fromLive, toLive, smoothstep(clampedU)),
-        fromSpeed: fromLive.translationalSpeed || 0,
-        toSpeed: toLive.translationalSpeed || 0
-      };
+      const fromSpeed = fromLive.translationalSpeed || 0;
+      const toSpeed = toLive.translationalSpeed || 0;
+      const isDecel = fromSpeed > toSpeed + 0.1;
+
+      if (!isDecel) {
+        return {
+          blended: lerpPoseState(fromLive, toLive, smoothstep(clampedU)),
+          fromSpeed,
+          toSpeed
+        };
+      }
+
+      // Deceleration (R->J, J->W, R->W and ball twins):
+      // - Keep the closing stride long early (delayed leg blend) while continuing livePhase so the lead foot never drags.
+      // - Manifest braking immediately through a slight backward torso lean (pelvis/chest upright & slightly back).
+      const torsoAlpha = smoothstep(Math.min(1, clampedU / 0.78));
+      const legAlpha = smoothstep(Math.max(0, (clampedU - 0.25) / 0.75));
+      const blended = lerpPoseState(fromLive, toLive, legAlpha);
+
+      const decelFactor = Math.min(1, (fromSpeed - toSpeed) / 3.0);
+      const brakeEnv = Math.sin(clampedU * Math.PI);
+      const pelvisLeanBack = 0.14 * decelFactor * brakeEnv;
+      const chestLeanBack = 0.18 * decelFactor * brakeEnv;
+
+      const basePelvisPitch = lerp(fromLive.pelvisPitch, toLive.pelvisPitch, torsoAlpha);
+      const pelvisDelta = (basePelvisPitch - pelvisLeanBack) - blended.pelvisPitch;
+      blended.pelvisPitch = basePelvisPitch - pelvisLeanBack;
+      // Preserve leg world-pitch progression while letting the braking stride stay slightly ahead of CoM
+      blended.leftHipPitch += pelvisDelta * 0.65;
+      blended.rightHipPitch += pelvisDelta * 0.65;
+
+      blended.chestPitch = lerp(fromLive.chestPitch, toLive.chestPitch, torsoAlpha) - chestLeanBack;
+      blended.headPitch = lerp(fromLive.headPitch, toLive.headPitch, torsoAlpha) + 0.22 * decelFactor * brakeEnv;
+      blended.leftShoulderRoll += 0.09 * decelFactor * brakeEnv;
+      blended.rightShoulderRoll -= 0.09 * decelFactor * brakeEnv;
+      blended.translationalSpeed = lerp(fromSpeed, toSpeed, smoothstep(clampedU));
+
+      return { blended, fromSpeed, toSpeed };
     };
 
     const { blended, fromSpeed, toSpeed } = evalBlendedAt(t, tr.livePhase);
 
-    // Match root forward speed to the grounded stance foot's backward sweep so it does not skate while accelerating
+    // Match root forward speed to the grounded stance foot's backward sweep so it does not skate
     const epsDt = 0.004;
     const epsT = tr.duration > 0 ? epsDt / tr.duration : 0;
     const prevPhase = tr.livePhase - TWO_PI * liveFreq * epsDt;
@@ -2080,7 +2113,7 @@ export class DynamicPoseController {
     };
   }
 
-  #evaluateStandUpFromFrontToRun(fromState, toState, t, tr) {
+  #evaluateStandUpFromFrontToJog(fromState, toState, t, tr) {
     const d = this.bodyDimensions;
     const standingPelvisHeight = d.thighLength + d.shinLength + d.footHeight + d.pelvisHeight * 0.5;
     const isLeftPreferred = this.preferredFoot === 'left';

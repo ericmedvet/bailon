@@ -5,11 +5,15 @@ import { resolveBallGoalCollisions } from '../app/collisions.js';
 import { OffballAgent, OffballAgentPlanner, OffballAgentMover } from '../app/offball-agent.js';
 import { CpuGamer, computeCpuGamerActuatorFreqHz } from '../app/cpu-gamer.js';
 import {
+  computePlayerTurnRate,
   getActiveMaxTurnRate,
   PlayerController,
   estimatePassDistance,
   computeAimAssistFixFactor,
+  computePassPowerAssistFixFactor,
+  solveIdealPassSpeed,
   computeAssistedKickHeading,
+  computeBallReceiveTarget,
   selectProbableReceiver,
   selectManualSwitchPlayer
 } from '../app/player.js';
@@ -53,8 +57,10 @@ const halfW = 34.0;
   assert.equal(Config.visual.tvWideFov, 34);
   assert.equal(Config.visual.tvNarrowFov, 22);
   assert.equal(Config.visual.tvLeadTime, 0.55);
-  assert.equal(Config.player.passAssistConeDeg, 25);
+  assert.equal(Config.player.passAssistConeDeg, 40);
   assert.equal(Config.player.aimAssistMaxFix5s, 0.95);
+  assert.equal(Config.player.passPowerAssistMaxFix5s, 0.85);
+  assert.equal(Config.collisions.ballControlReachExtra, 0.80);
 }
 
 // 2. Regulation FIFA goal physics (posts, crossbar, back/side nets, clean mouth)
@@ -134,7 +140,7 @@ const halfW = 34.0;
   assert.equal(planner.stateCode, 'I');
   assert.equal(planI.urgent, true);
 
-  // Offensive L (Passing Lane): concentric rings (5m / 9m / 12m) + exact angular bisector (Option 1)
+  // Offensive L (Passing Lane): concentric rings (9m / 14m / 20m) + exact angular bisector (Option 1)
   const pLane = new OffballAgentPlanner();
   const pLane2 = new OffballAgentPlanner();
   const pLane3 = new OffballAgentPlanner();
@@ -142,15 +148,15 @@ const halfW = 34.0;
   Config.offballAgent.laneSupportCount = 3;
   const offTeammates = [
     { id: 'CAR', posNorm: { u: 0.0, v: 0.0 }, isGk: false, sprintSpeed: 5.25 },
-    { id: 'TM1', posNorm: { u: 3.0 / halfL,  v: 0.0 }, isGk: false, sprintSpeed: 5.25 }, // rank 1 -> 5m ring
-    { id: 'TM2', posNorm: { u: 0.0, v: 14.0 / halfW }, isGk: false, sprintSpeed: 5.25 }, // rank 2 -> 9m ring
-    { id: 'TM3', posNorm: { u: -18.0 / halfL, v: 0.0 }, isGk: false, sprintSpeed: 5.25 } // rank 3 -> 12m ring
+    { id: 'TM1', posNorm: { u: 6.0 / halfL,  v: 0.0 }, isGk: false, sprintSpeed: 5.25 }, // rank 1 -> 9m ring
+    { id: 'TM2', posNorm: { u: 0.0, v: 16.0 / halfW }, isGk: false, sprintSpeed: 5.25 }, // rank 2 -> 14m ring
+    { id: 'TM3', posNorm: { u: -22.0 / halfL, v: 0.0 }, isGk: false, sprintSpeed: 5.25 } // rank 3 -> 20m ring
   ];
   // Two opponents at +30 deg and -30 deg around C -> exact bisector between them is 0 deg (halfGap = 30 deg >= 25 deg!)
   const deg30 = Math.PI / 6;
   const offOpps = [
-    { id: 'O1', posNorm: { u: (4.0 * Math.cos(deg30)) / halfL,  v: (4.0 * Math.sin(deg30)) / halfW },  speed: 0, isGk: false },
-    { id: 'O2', posNorm: { u: (4.0 * Math.cos(-deg30)) / halfL, v: (4.0 * Math.sin(-deg30)) / halfW }, speed: 0, isGk: false }
+    { id: 'O1', posNorm: { u: (7.0 * Math.cos(deg30)) / halfL,  v: (7.0 * Math.sin(deg30)) / halfW },  speed: 0, isGk: false },
+    { id: 'O2', posNorm: { u: (7.0 * Math.cos(-deg30)) / halfL, v: (7.0 * Math.sin(-deg30)) / halfW }, speed: 0, isGk: false }
   ];
   const obsLane = {
     ballNorm: { u: 0, v: 0 }, ballVelNorm: { u: 0, v: 0 },
@@ -170,11 +176,11 @@ const halfW = 34.0;
   const r1 = Math.hypot(planL.targetNorm.u * halfL, planL.targetNorm.v * halfW);
   const r2 = Math.hypot(planL2.targetNorm.u * halfL, planL2.targetNorm.v * halfW);
   const r3 = Math.hypot(planL3.targetNorm.u * halfL, planL3.targetNorm.v * halfW);
-  assert.ok(Math.abs(r1 - 5.0) < 0.05, `Rank 1 must sit on 5m ring, got ${r1}`);
-  assert.ok(Math.abs(r2 - 9.0) < 0.05, `Rank 2 must sit on 9m ring, got ${r2}`);
-  assert.ok(Math.abs(r3 - 12.0) < 0.05, `Rank 3 must sit on 12m ring, got ${r3}`);
-  // TM1 at 0 deg between +30 deg and -30 deg must land on exact 0 deg bisector (qv ~ 0, qu ~ +5m)
-  assert.ok(Math.abs(planL.targetNorm.u * halfL - 5.0) < 0.05 && Math.abs(planL.targetNorm.v * halfW) < 0.05,
+  assert.ok(Math.abs(r1 - 9.0) < 0.05, `Rank 1 must sit on 9m ring, got ${r1}`);
+  assert.ok(Math.abs(r2 - 14.0) < 0.05, `Rank 2 must sit on 14m ring, got ${r2}`);
+  assert.ok(Math.abs(r3 - 20.0) < 0.05, `Rank 3 must sit on 20m ring, got ${r3}`);
+  // TM1 at 0 deg between +30 deg and -30 deg must land on exact 0 deg bisector (qv ~ 0, qu ~ +9m)
+  assert.ok(Math.abs(planL.targetNorm.u * halfL - 9.0) < 0.05 && Math.abs(planL.targetNorm.v * halfW) < 0.05,
     'Rank 1 must pick exact 0 deg bisector between +/-30 deg opponents');
 
   // If opponents narrow to +/-15 deg (halfGap = 15 deg < 25 deg), TM1 must swing out to the wider open bisector!
@@ -198,7 +204,7 @@ const halfW = 34.0;
     teammates: offTeammates, opponents: offOpps
   }, fieldOpts);
   assert.equal(pLane.stateCode, 'R');
-  assert.equal(planR.urgent, true);
+  assert.equal(planR.urgent, false, 'State R (Receive) must have urgent === false');
 
   // State F (Free / Get Open): priority R ~ L > F > T
   const pFree = new OffballAgentPlanner();
@@ -341,21 +347,41 @@ const halfW = 34.0;
   assert.equal(pFree.stateCode, 'T', 'Drifting > 3m from natural T target must exit F back to T');
 }
 
-// 4. OffballAgentMover urgency & 45 deg anti-orbiting sprint gate
+// 4. OffballAgentMover 3-regime motor policy (W / J / R)
 {
   const mover = new OffballAgentMover();
   const selfNorm = { u: 0, v: 0 };
-  const targetClose = { u: 1.5 / halfL, v: 0 }; // 1.5m (< 2.0m sprint threshold) along +u (heading = pi/2)
+  const targetClose = { u: 1.5 / halfL, v: 0 }; // 1.5m (< 3.0m walk threshold) along +u (heading = pi/2)
+  const targetFar   = { u: 15.0 / halfL, v: 0 }; // 15m along +u
 
-  // Aligned (0 deg error): urgent=false -> walk; urgent=true -> sprint
-  const aWalk = mover.observeAndMove({ targetNorm: targetClose, urgent: false, selfNorm, selfHeadingNorm: Math.PI * 0.5 }, fieldOpts);
-  assert.equal(aWalk.sprint, false);
+  // Non-urgent + close (< 3m) -> Walk (W: moveMag < 0.80, sprint = false)
+  const aWalkClose = mover.observeAndMove({ targetNorm: targetClose, urgent: false, selfNorm, selfHeadingNorm: Math.PI * 0.5 }, fieldOpts);
+  assert.equal(aWalkClose.sprint, false);
+  assert.ok(aWalkClose.moveMag < Config.player.stickJogThreshold, 'Non-urgent close target must walk (W)');
+
+  // Non-urgent + far (15m) + aligned -> Jog (J: moveMag = 1.0, sprint = false — never sprints when !urgent!)
+  const aJogFar = mover.observeAndMove({ targetNorm: targetFar, urgent: false, selfNorm, selfHeadingNorm: Math.PI * 0.5 }, fieldOpts);
+  assert.equal(aJogFar.sprint, false, 'Non-urgent target must never sprint even when far');
+  assert.ok(aJogFar.moveMag > Config.player.stickJogThreshold, 'Non-urgent far aligned target must jog (J)');
+
+  // Radical direction reversal (180 deg > 120 deg) while moving (selfSpeed = 4.0) -> brakes to S (dirNorm = null)
+  const aStopRev = mover.observeAndMove({ targetNorm: targetFar, urgent: false, selfNorm, selfHeadingNorm: -Math.PI * 0.5, selfSpeed: 4.0 }, fieldOpts);
+  assert.equal(aStopRev.dirNorm, null, 'Moving player reversing > 120 deg must brake to S first');
+
+  // Once stopped in S (selfSpeed = 0), same 180 deg target immediately relaunches in J (no deadlock!)
+  const aLaunchRev = mover.observeAndMove({ targetNorm: targetFar, urgent: false, selfNorm, selfHeadingNorm: -Math.PI * 0.5, selfSpeed: 0.0 }, fieldOpts);
+  assert.ok(aLaunchRev.dirNorm !== null && aLaunchRev.moveMag > Config.player.stickJogThreshold,
+    'Once stopped in S (selfSpeed=0), 180 deg target must immediately relaunch in J');
+
+  // Urgent + aligned (0 deg <= 30 deg) -> Sprint (R: sprint = true, moveMag = 1.0)
   const aSprint = mover.observeAndMove({ targetNorm: targetClose, urgent: true, selfNorm, selfHeadingNorm: Math.PI * 0.5 }, fieldOpts);
-  assert.equal(aSprint.sprint, true);
+  assert.equal(aSprint.sprint, true, 'Urgent aligned target must sprint (R)');
+  assert.equal(aSprint.moveMag, 1.0);
 
-  // Orthogonal (90 deg error > 45 deg): even with urgent=true, must walk while turning
-  const aTurn = mover.observeAndMove({ targetNorm: targetClose, urgent: true, selfNorm, selfHeadingNorm: 0 }, fieldOpts);
-  assert.equal(aTurn.sprint, false);
+  // Urgent + misaligned (90 deg > 30 deg) -> Jog (J: sprint = false, moveMag = 1.0, never walks when urgent)
+  const aUrgentTurn = mover.observeAndMove({ targetNorm: targetClose, urgent: true, selfNorm, selfHeadingNorm: 0 }, fieldOpts);
+  assert.equal(aUrgentTurn.sprint, false, 'Urgent misaligned (>30 deg) must not sprint');
+  assert.ok(aUrgentTurn.moveMag > Config.player.stickJogThreshold, 'Urgent misaligned must jog (J), not walk');
 }
 
 // 5. Per-pose & per-transition hard heading maxTurnRate caps (0 on GF/GB in/out, 0.8 on kicks, Infinity elsewhere)
@@ -368,8 +394,8 @@ const halfW = 34.0;
 
   ctrl.reset('groundFront');
   assert.equal(getActiveMaxTurnRate(ctrl), 0, 'GF must forbid turning (0)');
-  ctrl.requestPose('running');
-  assert.equal(getActiveMaxTurnRate(ctrl), 0, 'GF -> R stand-up must forbid turning (0)');
+  ctrl.requestPose('jogging');
+  assert.equal(getActiveMaxTurnRate(ctrl), 0, 'GF -> J stand-up must forbid turning (0)');
 
   ctrl.reset('groundBack');
   assert.equal(getActiveMaxTurnRate(ctrl), 0, 'GB must forbid turning (0)');
@@ -383,6 +409,38 @@ const halfW = 34.0;
   ctrl.reset('running');
   ctrl.requestPose('running', { speed: 'M' });
   assert.equal(getActiveMaxTurnRate(ctrl), 0.8, 'First-touch run kick must cap turn rate to 0.8 rad/s');
+
+  ctrl.reset('jogging');
+  ctrl.requestPose('jogging', { speed: 'M' });
+  assert.equal(getActiveMaxTurnRate(ctrl), 0.8, 'First-touch jog kick must cap turn rate to 0.8 rad/s');
+
+  // Verify 4-tier turn rates (S > W > J > R), stick-magnitude W vs J vs R, and neutral J stamina
+  assert.ok(
+    computePlayerTurnRate(0, false, 5) > computePlayerTurnRate(1, false, 5) &&
+    computePlayerTurnRate(1, false, 5) > computePlayerTurnRate(2, false, 5) &&
+    computePlayerTurnRate(2, false, 5) > computePlayerTurnRate(3, false, 5),
+    'Turn rates must decrease strictly across S > W > J > R'
+  );
+  const gaitMock = {
+    poseController: new DynamicPoseController('standing'),
+    heading: Math.PI * 0.5,
+    agility: 3,
+    stamina: 3,
+    strength: 3,
+    rootPosition: { x: 0, y: 0, z: 0 }
+  };
+  const gaitPc = new PlayerController(gaitMock);
+  gaitPc.update(0.02, { moveX: 1, moveZ: 0, moveMag: 0.70, hasMove: true, pass: false, shoot: false, sprint: false }, false, null);
+  assert.equal(gaitMock.poseController.transition?.toPose, 'walking', 'Stick magnitude <= 0.80 must select W');
+  gaitMock.poseController.reset('standing');
+  gaitPc.update(0.02, { moveX: 1, moveZ: 0, moveMag: 0.85, hasMove: true, pass: false, shoot: false, sprint: false }, false, null);
+  assert.equal(gaitMock.poseController.transition?.toPose, 'jogging', 'Stick magnitude > 0.80 without sprint must select J');
+  gaitMock.poseController.reset('jogging');
+  gaitPc.stamina = 0.60;
+  gaitPc.update(0.50, { moveX: 1, moveZ: 0, moveMag: 1.0, hasMove: true, pass: false, shoot: false, sprint: false }, false, null);
+  assert.equal(gaitPc.stamina, 0.60, 'Jogging (J) must neither drain nor recover stamina at default 0%/s');
+  gaitPc.update(0.02, { moveX: 1, moveZ: 0, moveMag: 1.0, hasMove: true, pass: false, shoot: false, sprint: true }, false, null);
+  assert.equal(gaitMock.poseController.transition?.toPose, 'running', 'Sprint (C) from J must select R');
 
   // Exercise PlayerController.update directly on standing, grounded stand-up (zero heading drift), and kick release
   const mockMannequin = {
@@ -542,6 +600,127 @@ const halfW = 34.0;
   assert.equal(bufPc.pendingPossessionKick, null);
   assert.equal(bufCtrl.transition?.customCurve, 'releaseBall', 'Buffered kick must trigger releaseBall immediately after transition');
 
+  // Two-stage first-touch kick: free steering while ball is in (aimLockRange, chargeRange],
+  // then heading locks & stick aims the kick once ball enters <= aimLockRange!
+  const ftMannequin = {
+    poseController: new DynamicPoseController('jogging'),
+    heading: 0.0, // initially facing +Z
+    agility: 5,
+    stamina: 3,
+    strength: 3,
+    technique: 5,
+    spawnConfig: { id: 'FT1' },
+    rootPosition: { x: 0, y: 0, z: 0 }
+  };
+  const ftBall = {
+    enabled: true,
+    mode: 'free',
+    kickIgnoreTimer: 0,
+    lastKickerId: null,
+    freePosition: { x: 4.0, y: 0.15, z: 0 }, // 4.0m away (> 2.2m aimLockRange, <= 6.0m chargeRange)
+    captured: false,
+    captureForFirstTouch() { this.captured = true; }
+  };
+  const ftPc = new PlayerController(ftMannequin);
+  // Press & hold A while steering toward +X (ball at 4.0m): charge builds AND heading turns freely toward +X!
+  ftPc.update(0.15, { moveX: 1, moveZ: 0, moveMag: 1.0, hasMove: true, pass: true, shoot: false, sprint: false }, false, ftBall);
+  assert.equal(ftPc.chargeMode, 'firstTouch', 'Must start charging first-touch at 4.0m');
+  assert.equal(ftPc.firstTouchAimLocked, false, 'Heading must stay unlocked above aimLockRange (2.2m)');
+  assert.ok(ftPc.chargeLevel > 0.35, `Power bar must charge freely during approach, got ${ftPc.chargeLevel}`);
+  assert.ok(ftMannequin.heading > 0.3, `Player must still steer toward ball while pre-charging, got heading=${ftMannequin.heading}`);
+
+  // Ball enters aimLockRange (1.8m <= 2.2m): heading locks and stick now deflects kick aim (left/right)!
+  const headingAtLock = ftMannequin.heading;
+  ftBall.freePosition.x = 1.8;
+  ftPc.update(0.05, { moveX: 0, moveZ: 1, moveMag: 1.0, hasMove: true, pass: true, shoot: false, sprint: false }, false, ftBall);
+  assert.equal(ftPc.firstTouchAimLocked, true, 'Heading must lock once ball enters aimLockRange (2.2m)');
+  assert.equal(ftMannequin.heading, headingAtLock, 'Body heading must stay frozen inside aimLockRange');
+  assert.ok(Math.abs(ftPc.aimAngleRad) > 0.15, 'Stick inside aimLockRange must steer the kick aim angle');
+
+  // Release A at 1.2m (<= 1.45m strikeRange): fires J->J first-touch kick!
+  ftBall.freePosition.x = 1.2;
+  ftPc.update(0.02, { moveX: 0, moveZ: 1, moveMag: 1.0, hasMove: true, pass: false, shoot: false, sprint: false }, false, ftBall);
+  assert.equal(ftBall.captured, true, 'Releasing A inside strikeRange must fire the first-touch kick');
+  assert.equal(ftMannequin.poseController.transition?.customCurve, 'firstTouchKick');
+
+  // Deterministic pass-power assist (low ground & high aerial, scaling linearly with Technique 1★..5★)
+  assert.ok(computePassPowerAssistFixFactor(5) > computePassPowerAssistFixFactor(1));
+  const target18m = [{ id: 'TM_18', x: 18, z: 0 }];
+  const weakTap5s = computeAssistedKickHeading({
+    action: 'pass', rawHeading: Math.PI * 0.5, lockedHeading: Math.PI * 0.5,
+    kickerPos: { x: 0, z: 0 }, totalSpeed: 7.0, elevRad: 0.0, loftFactor: 0.0,
+    minSpeed: 6.5, maxSpeed: 22.0, technique: 5, teammates: target18m
+  });
+  const weakTap1s = computeAssistedKickHeading({
+    action: 'pass', rawHeading: Math.PI * 0.5, lockedHeading: Math.PI * 0.5,
+    kickerPos: { x: 0, z: 0 }, totalSpeed: 7.0, elevRad: 0.0, loftFactor: 0.0,
+    minSpeed: 6.5, maxSpeed: 22.0, technique: 1, teammates: target18m
+  });
+  assert.equal(weakTap5s.powerAssisted, true);
+  assert.ok(weakTap5s.speed > weakTap1s.speed && weakTap1s.speed > 7.0,
+    `5★ power assist (${weakTap5s.speed}) must boost weak tap more than 1★ (${weakTap1s.speed})`);
+  const highPass5s = computeAssistedKickHeading({
+    action: 'pass', rawHeading: Math.PI * 0.5, lockedHeading: Math.PI * 0.5,
+    kickerPos: { x: 0, z: 0 }, totalSpeed: 40.0, elevRad: (30 * Math.PI) / 180, loftFactor: 0.95,
+    minSpeed: 6.5, maxSpeed: 44.0, technique: 5, teammates: target18m
+  });
+  assert.ok(highPass5s.speed < 28.0, `High aerial pass to 18m teammate must dial down overcooked 40 m/s -> ${highPass5s.speed}`);
+  const noTargetManual = computeAssistedKickHeading({
+    action: 'pass', rawHeading: Math.PI * 0.5, lockedHeading: Math.PI * 0.5,
+    kickerPos: { x: 0, z: 0 }, totalSpeed: 12.0, elevRad: 0.0, loftFactor: 0.0,
+    minSpeed: 6.5, maxSpeed: 22.0, technique: 5, teammates: []
+  });
+  assert.equal(noTargetManual.powerAssisted, false);
+  assert.equal(noTargetManual.speed, 12.0, 'Without a teammate in cone, pass speed must stay strictly manual');
+
+  // Velocity-lead inside computeAssistedKickHeading: teammate moving along +Z must shift assisted heading toward +Z
+  const movingTm = [{ id: 'TM_RUN', x: 14, z: 0, vx: 0, vz: 5.0 }];
+  const staticTm = [{ id: 'TM_STD', x: 14, z: 0, vx: 0, vz: 0.0 }];
+  const leadAssist = computeAssistedKickHeading({
+    action: 'pass', rawHeading: Math.PI * 0.5, lockedHeading: Math.PI * 0.5,
+    kickerPos: { x: 0, z: 0 }, totalSpeed: 12.0, elevRad: 0.0, loftFactor: 0.0,
+    minSpeed: 6.5, maxSpeed: 22.0, technique: 5, teammates: movingTm
+  });
+  const staticAssist = computeAssistedKickHeading({
+    action: 'pass', rawHeading: Math.PI * 0.5, lockedHeading: Math.PI * 0.5,
+    kickerPos: { x: 0, z: 0 }, totalSpeed: 12.0, elevRad: 0.0, loftFactor: 0.0,
+    minSpeed: 6.5, maxSpeed: 22.0, technique: 5, teammates: staticTm
+  });
+  assert.ok(leadAssist.heading < staticAssist.heading - 0.05,
+    `Moving +Z teammate must pull heading toward +Z (smaller angle from +Z): ${leadAssist.heading} vs ${staticAssist.heading}`);
+
+  // Origin-pose turn rate during transitions: S->J keeps standing pivot rate (18 rad/s), R->S keeps sprint rate (2.1 rad/s)
+  const trStandMock = {
+    poseController: new DynamicPoseController('standing'),
+    heading: 0.0, agility: 5, stamina: 3, strength: 3, rootPosition: { x: 0, y: 0, z: 0 }
+  };
+  trStandMock.poseController.requestPose('jogging'); // S -> J transition active
+  const trStandPc = new PlayerController(trStandMock);
+  trStandPc.update(0.10, { moveX: 1, moveZ: 0, moveMag: 1.0, hasMove: true, pass: false, shoot: false, sprint: false }, false, null);
+  assert.ok(trStandMock.heading > 1.4, `S->J must turn at origin S rate (~18 rad/s -> ~1.57 rad in 0.1s), got ${trStandMock.heading}`);
+
+  const trRunMock = {
+    poseController: new DynamicPoseController('running'),
+    heading: 0.0, agility: 5, stamina: 3, strength: 3, rootPosition: { x: 0, y: 0, z: 0 }
+  };
+  trRunMock.poseController.requestPose('standing'); // R -> S transition active
+  const trRunPc = new PlayerController(trRunMock);
+  trRunPc.update(0.10, { moveX: 1, moveZ: 0, moveMag: 1.0, hasMove: true, pass: false, shoot: false, sprint: false }, false, null);
+  assert.ok(trRunMock.heading < 0.28, `R->S must turn at origin R rate (~2.1 rad/s -> ~0.21 rad in 0.1s), got ${trRunMock.heading}`);
+
+  // Shared computeBallReceiveTarget: on-line receiver steps slightly toward the incoming ball (facing it), not away
+  const onLineMeet = computeBallReceiveTarget({
+    playerPos: { x: 10, z: 0.3 },
+    playerHeading: -Math.PI * 0.5,
+    runnerSpeed: 4.0,
+    ballPos: { x: 0, z: 0 },
+    ballVel: { x: 12, z: 0 },
+    halfL,
+    halfW
+  });
+  assert.ok(onLineMeet.x < 10.0 && Math.abs(onLineMeet.z) < 0.05,
+    `On-line receiver must step toward incoming ball on the line, got (${onLineMeet.x}, ${onLineMeet.z})`);
+
   // Shared manual player switch (button D): blocked when own team holds ball; toggles between 1st & 2nd closest to ball otherwise
   const squad = [
     { id: 'P1', x: -10, z: 0 },
@@ -683,6 +862,124 @@ const halfW = 34.0;
   }
   assert.ok(aimedMoveZ > 0.12, `Pass aim must lead teammate moving along +Z, got moveZ=${aimedMoveZ}`);
 
+  // Time-based interception test in Pa:
+  // (a) Opponent 2m off-line near passer (x=1.5, z=2.0) facing away (+Z) CANNOT intercept -> CPU passes!
+  const cpuNearBack = new CpuGamer(5);
+  cpuNearBack.reset(true);
+  const nearBackObs = {
+    teamSide: 1, hasTeamPossession: true, teamHasBallControl: true, activeHasBall: true,
+    ballPos: { x: 0, z: 0 }, ballVel: { x: 0, z: 0 }, ballCarrierPos: { x: 0, z: 0 },
+    activePlayer: { id: 'A1', x: 0, z: 0, heading: Math.PI * 0.5, speed: 0, technique: 4, isGk: false, sprintSpeed: 6.8 },
+    teammates: [
+      { id: 'A1', x: 0, z: 0, vx: 0, vz: 0, heading: Math.PI * 0.5, isGk: false },
+      { id: 'A2', x: 14, z: 0, vx: 0, vz: 0, heading: -Math.PI * 0.5, isGk: false }
+    ],
+    opponents: [{ id: 'B1', x: 1.5, z: 2.0, vx: 0, vz: 0, heading: 0, sprintSpeed: 6.0, isGk: false }],
+    fieldLength: 105, fieldWidth: 68
+  };
+  let passedPastNearOpp = false;
+  for (let i = 0; i < 40; i++) {
+    const inp = cpuNearBack.step(0.02, nearBackObs);
+    if (inp.pass) { passedPastNearOpp = true; break; }
+  }
+  assert.equal(passedPastNearOpp, true, 'Back-turned opponent 2m off-line near passer must not block pass');
+
+  // (b) Opponent 2m off-line near receiver (x=18, z=2.0) facing the line (-Z, heading=pi) CAN intercept -> CPU evades!
+  const cpuFarFront = new CpuGamer(5);
+  cpuFarFront.reset(true);
+  const farFrontObs = {
+    teamSide: 1, hasTeamPossession: true, teamHasBallControl: true, activeHasBall: true,
+    ballPos: { x: 0, z: 0 }, ballVel: { x: 0, z: 0 }, ballCarrierPos: { x: 0, z: 0 },
+    activePlayer: { id: 'A1', x: 0, z: 0, heading: Math.PI * 0.5, speed: 0, technique: 4, isGk: false, sprintSpeed: 6.8 },
+    teammates: [
+      { id: 'A1', x: 0, z: 0, vx: 0, vz: 0, heading: Math.PI * 0.5, isGk: false },
+      { id: 'A2', x: 19, z: 0, vx: 0, vz: 0, heading: -Math.PI * 0.5, isGk: false }
+    ],
+    opponents: [
+      { id: 'B1', x: -3.0, z: 0, vx: 0, vz: 0, heading: Math.PI * 0.5, sprintSpeed: 6.0, isGk: false },
+      { id: 'B2', x: 18.0, z: 2.0, vx: 0, vz: 0, heading: Math.PI, sprintSpeed: 6.0, isGk: false }
+    ],
+    fieldLength: 105, fieldWidth: 68
+  };
+  let passedIntoInterceptor = false;
+  for (let i = 0; i < 40; i++) {
+    const inp = cpuFarFront.step(0.02, farFrontObs);
+    if (inp.pass) { passedIntoInterceptor = true; break; }
+  }
+  assert.equal(passedIntoInterceptor, false, 'Frontal opponent 2m off-line at 18m must block pass via interception time');
+
+  // (c) Unified Pass (Pa) high loft selection: when near teammates are blocked and a far outfield teammate at 44m
+  //     is genuinely wide open (opponents only mid-field, >20m from landing spot), CPU selects high loft inside Pa!
+  const cpuLoft = new CpuGamer(5);
+  cpuLoft.reset(true);
+  const loftObs = {
+    teamSide: 1, hasTeamPossession: true, teamHasBallControl: true, activeHasBall: true,
+    ballPos: { x: -20, z: 0 }, ballVel: { x: 0, z: 0 }, ballCarrierPos: { x: -20, z: 0 },
+    activePlayer: { id: 'A1', x: -20, z: 0, heading: Math.PI * 0.5, speed: 0, technique: 4, isGk: false, sprintSpeed: 6.8 },
+    teammates: [
+      { id: 'A1', x: -20, z: 0, vx: 0, vz: 0, heading: Math.PI * 0.5, isGk: false },
+      { id: 'A_NEAR', x: -8, z: 0, vx: 0, vz: 0, heading: -Math.PI * 0.5, isGk: false },  // marked tightly
+      { id: 'A_FAR',  x: 24, z: 0, vx: 0, vz: 0, heading: -Math.PI * 0.5, isGk: false }   // 44m away, wide open!
+    ],
+    opponents: [
+      { id: 'B_PRESS', x: -25, z: 0, vx: 0, vz: 0, heading: Math.PI * 0.5, sprintSpeed: 6.0, isGk: false },
+      { id: 'B_MARK',  x: -8.5, z: 0.4, vx: 0, vz: 0, heading: 0, sprintSpeed: 6.0, isGk: false },
+      { id: 'B_MID',   x: 2, z: 0, vx: 0, vz: 0, heading: 0, sprintSpeed: 6.0, isGk: false } // 22m from landing -> safe
+    ],
+    fieldLength: 105, fieldWidth: 68
+  };
+  let loftPressInput = null;
+  for (let i = 0; i < 40; i++) {
+    const inp = cpuLoft.step(0.02, loftObs);
+    if (inp.pass) { loftPressInput = inp; break; }
+  }
+  assert.equal(cpuLoft.actuatorCode, 'Pa', 'Unified pass must stay in state Pa even for high lofted switch');
+  assert.ok(loftPressInput && loftPressInput.moveX < -0.7,
+    `High loft inside Pa must pull stick opposite (+X heading -> moveX < -0.7), got moveX=${loftPressInput?.moveX}`);
+
+  // (d) 360-deg landing-zone race: an opponent 9m from the far receiver (who can sprint there during ~2.2s flight)
+  //     must REJECT the reckless lofted pass, AND lofted passes to own GK (isGk: true) must also be rejected!
+  const cpuRecklessLoft = new CpuGamer(5);
+  cpuRecklessLoft.reset(true);
+  const recklessLoftObs = {
+    ...loftObs,
+    opponents: [
+      ...loftObs.opponents,
+      { id: 'B_LAND', x: 15, z: 0, vx: 0, vz: 0, heading: Math.PI * 0.5, sprintSpeed: 6.0, isGk: false } // 9m from A_FAR
+    ]
+  };
+  let firedRecklessLoft = false;
+  for (let i = 0; i < 40; i++) {
+    if (cpuRecklessLoft.step(0.02, recklessLoftObs).pass) { firedRecklessLoft = true; break; }
+  }
+  assert.equal(firedRecklessLoft, false, 'Opponent 9m from landing spot must reject reckless 44m lofted pass');
+
+  const cpuGkLoft = new CpuGamer(5);
+  cpuGkLoft.reset(true);
+  const gkLoftObs = {
+    ...loftObs,
+    teammates: [
+      { id: 'A1', x: -20, z: 0, vx: 0, vz: 0, heading: Math.PI * 0.5, isGk: false },
+      { id: 'A_GK', x: 24, z: 0, vx: 0, vz: 0, heading: -Math.PI * 0.5, isGk: true }
+    ]
+  };
+  let firedGkLoft = false;
+  for (let i = 0; i < 40; i++) {
+    if (cpuGkLoft.step(0.02, gkLoftObs).pass) { firedGkLoft = true; break; }
+  }
+  assert.equal(firedGkLoft, false, 'High lofted pass must never target own goalkeeper (isGk: true)');
+
+  // (e) Per-CPU pass bias overrides: lowering both low & high biases to -0.50 makes CPU favor Evade over passing!
+  const cpuDribbler = new CpuGamer(5);
+  cpuDribbler.setPassBiases({ low: -0.50, high: -0.50 });
+  cpuDribbler.reset(true);
+  let dribblerPassed = false;
+  for (let i = 0; i < 40; i++) {
+    if (cpuDribbler.step(0.02, passObs).pass) { dribblerPassed = true; break; }
+  }
+  assert.equal(dribblerPassed, false, 'Lowering both low & high pass biases to -0.50 must suppress passing in favor of Evade');
+  assert.equal(cpuDribbler.actuatorCode, 'Ev');
+
   // PRESS -> Switch (D tap) when another outfield teammate is much closer to the ball, then Chase
   const cpuDef = new CpuGamer(5);
   cpuDef.reset(false);
@@ -728,6 +1025,110 @@ const halfW = 34.0;
   assert.equal(chInput.switchPlayer, false, 'D tap must be a single-frame impulse');
   assert.equal(cpuDef.actuatorCode, 'Ch');
   assert.equal(chInput.sprint, true, 'Chase must sprint toward opponent carrier when aligned');
+
+  // Shared OffballAgentMover in CpuGamer (Ch): if chaser overshoots target (active x=14 > target x=10 while heading +X)
+  // at 15 Hz mover cadence — even before the next actuator tick (dt = 0.08s) — it brakes cleanly to S instead of orbiting!
+  const chBrakeInput = cpuDef.step(0.08, {
+    teamSide: 1,
+    hasTeamPossession: false,
+    teamHasBallControl: false,
+    activeHasBall: false,
+    ballPos: { x: 10, z: 0 },
+    ballVel: { x: 0, z: 0 },
+    ballCarrierPos: { x: 10, z: 0 },
+    activePlayer: { id: 'A2', x: 14, z: 0, heading: Math.PI * 0.5, speed: 5.5, isGk: false, sprintSpeed: 6.8 },
+    teammates: [{ id: 'A2', x: 14, z: 0, isGk: false }],
+    opponents: [{ id: 'B1', x: 10, z: 0, isGk: false }],
+    fieldLength: 105,
+    fieldWidth: 68
+  });
+  assert.equal(chBrakeInput.hasMove, false, 'Chaser via shared OffballAgentMover must brake to S on >120° overshoot while moving');
+  assert.equal(chBrakeInput.sprint, false);
+
+  // Shared OffballAgentMover in CpuGamer (Rc): close receive target (<3m) with urgent=false must walk (moveMag < 0.80)
+  const cpuRcWalk = new CpuGamer(5);
+  cpuRcWalk.reset(true);
+  const rcWalkInput = cpuRcWalk.step(0.02, {
+    teamSide: 1,
+    hasTeamPossession: true,
+    teamHasBallControl: false,
+    activeHasBall: false,
+    ballPos: { x: 2.0, z: 0 },
+    ballVel: { x: 0, z: 0 },
+    ballCarrierPos: null,
+    activePlayer: { id: 'A1', x: 0, z: 0, heading: Math.PI * 0.5, speed: 0, isGk: false, sprintSpeed: 6.8 },
+    teammates: [{ id: 'A1', x: 0, z: 0, isGk: false }],
+    opponents: [],
+    fieldLength: 105,
+    fieldWidth: 68
+  });
+  assert.equal(cpuRcWalk.actuatorCode, 'Rc');
+  assert.equal(rcWalkInput.hasMove, true);
+  assert.equal(rcWalkInput.sprint, false);
+  assert.ok(rcWalkInput.moveMag < 0.80, `Close Rc via shared mover must walk (moveMag < 0.80), got ${rcWalkInput.moveMag}`);
+
+  // Two-stage first-touch pass in CpuGamer (HOLD, !activeHasBall):
+  // A1 at (0, -1.2) runs along +Z/-X to meet an incoming pass rolling from (-3.8, 0) along +X (meet ~ (-0.49, 0) in 0.36s):
+  // Stage 1 (ballDist ~ 3.98m > 2.2m) charges A while steering via mover along (-X, +Z) onto the ball line;
+  // Stage 2 (ballDist <= 2.2m) keeps A held and switches stick to aim toward open teammate A2 at (+5, +12) (+X, +Z)!
+  const cpuFt = new CpuGamer(5);
+  cpuFt.reset(true);
+  const ftBaseObs = {
+    teamSide: 1,
+    hasTeamPossession: true,
+    teamHasBallControl: false,
+    activeHasBall: false,
+    ballPos: { x: -3.8, y: 0.11, z: 0 },
+    ballVel: { x: 10.0, z: 0 },
+    ballCarrierPos: null,
+    activePlayer: { id: 'A1', x: 0, z: -1.2, heading: 0.0, speed: 3.5, technique: 4, isGk: false, sprintSpeed: 6.8 },
+    teammates: [
+      { id: 'A1', x: 0, z: -1.2, vx: 0, vz: 3.5, heading: 0.0, isGk: false },
+      { id: 'A2', x: 5, z: 12, vx: 0, vz: 0, heading: Math.PI, isGk: false } // inside ±55° cone of approach, wide open!
+    ],
+    opponents: [
+      { id: 'B1', x: -2.0, z: 2.0, vx: 0, vz: 0, heading: Math.PI, sprintSpeed: 6.0, isGk: false } // pressuring near meet
+    ],
+    fieldLength: 105,
+    fieldWidth: 68
+  };
+  const ftStage1 = cpuFt.step(0.02, ftBaseObs);
+  assert.equal(cpuFt.actuatorCode, 'Pa', 'Incoming pass with wide-open teammate in approach cone under pressure must arm first-touch Pa');
+  assert.equal(ftStage1.pass, true, 'Stage 1 first-touch must begin holding A before ball arrives');
+  assert.ok(ftStage1.moveZ > 0.70 && ftStage1.moveX < 0,
+    `Stage 1 (>2.2m) must keep mover steering along (-X, +Z) onto ball line, got (${ftStage1.moveX}, ${ftStage1.moveZ})`);
+
+  // Ball arrives inside aimLockRange (dist ~ 1.4m <= 2.2m): presser switches stick to aim toward A2 (+X, +Z)!
+  const ftStage2 = cpuFt.step(0.02, {
+    ...ftBaseObs,
+    ballPos: { x: -1.5, y: 0.11, z: 0 },
+    activePlayer: { ...ftBaseObs.activePlayer, x: -0.3, z: -0.7 }
+  });
+  assert.ok(ftStage2.moveX > 0.30 && ftStage2.moveZ > 0.75,
+    `Stage 2 (<=2.2m) must aim stick directly toward teammate (+X, +Z), got (${ftStage2.moveX}, ${ftStage2.moveZ})`);
+
+  // Open-space first-touch guards:
+  // teammate 180 deg behind approach heading (-Z) OR high ball (>1.35m) must stay in Rc!
+  const cpuFtBack = new CpuGamer(5);
+  cpuFtBack.reset(true);
+  const ftBackInput = cpuFtBack.step(0.02, {
+    ...ftBaseObs,
+    teammates: [
+      { id: 'A1', x: 0, z: -1.2, vx: 0, vz: 3.5, heading: 0.0, isGk: false },
+      { id: 'A_BEHIND', x: 0, z: -14, vx: 0, vz: 0, heading: 0.0, isGk: false }
+    ]
+  });
+  assert.equal(cpuFtBack.actuatorCode, 'Rc', 'First-touch pass must ignore teammate 180 deg behind approach heading');
+  assert.equal(ftBackInput.pass, false);
+
+  const cpuFtHigh = new CpuGamer(5);
+  cpuFtHigh.reset(true);
+  const ftHighInput = cpuFtHigh.step(0.02, {
+    ...ftBaseObs,
+    ballPos: { x: -3.8, y: 1.80, z: 0 }
+  });
+  assert.equal(cpuFtHigh.actuatorCode, 'Rc', 'First-touch pass must not arm when ball height exceeds firstTouchMaxHeight');
+  assert.equal(ftHighInput.pass, false);
 }
 
 console.log('[PASS] Gameplay, ParamRegistry, goal physics & OffballAgent/CpuGamer AI unit tests OK');

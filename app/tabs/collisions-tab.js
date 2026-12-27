@@ -18,6 +18,7 @@ const COLLISION_OPPONENT_OPTIONS = [
 const COLLISION_POSE_OPTIONS = [
   { key: 'standing', label: 'S' },
   { key: 'walking',  label: 'W' },
+  { key: 'jogging',  label: 'J' },
   { key: 'running',  label: 'R' }
 ];
 
@@ -37,6 +38,7 @@ const BALL_POSSESSION_OPTIONS = [
 const POSE_WITH_BALL_MAP = {
   standing: 'standingBall',
   walking:  'walkingBall',
+  jogging:  'joggingBall',
   running:  'runningBall'
 };
 
@@ -584,7 +586,7 @@ export class CollisionsTab {
 
     // 2. Mannequin A (Primary — always present)
     const secA = createControlSection('Mannequin A (Primary)');
-    const poseARow = this.#buildPoseRow('Pose', this.poseAButtons, (key) => {
+    const poseARow = this.#buildPoseRow('Speed', this.poseAButtons, (key) => {
       this.setup.poseA = key;
       this.onReset();
     });
@@ -612,7 +614,7 @@ export class CollisionsTab {
     this.mannequinOpponentPanel.className = 'space-y-2.5';
 
     const secB = createControlSection('Mannequin B (Opponent)');
-    const poseBRow = this.#buildPoseRow('Pose', this.poseBButtons, (key) => {
+    const poseBRow = this.#buildPoseRow('Speed', this.poseBButtons, (key) => {
       this.setup.poseB = key;
       this.onReset();
     });

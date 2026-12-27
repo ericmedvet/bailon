@@ -128,6 +128,7 @@ export class KeyboardInputProvider {
     return {
       moveX,
       moveZ,
+      moveMag: len > 1e-4 ? 1.0 : 0.0,
       hasMove: len > 1e-4,
       pass,
       shoot,
@@ -178,6 +179,7 @@ export class GamepadInputProvider {
     return {
       moveX: 0,
       moveZ: 0,
+      moveMag: 0,
       hasMove: false,
       pass: false,
       shoot: false,
@@ -287,6 +289,7 @@ export class GamepadInputProvider {
 
     let moveX = 0;
     let moveZ = 0;
+    let moveMag = 0;
     let hasMove = false;
     let stickX = 0;
     let stickY = 0;
@@ -296,6 +299,7 @@ export class GamepadInputProvider {
       const eff = (clampedMag - dz) / Math.max(0.001, 1 - dz);
       moveX = rawX / mag;
       moveZ = rawY / mag;
+      moveMag = clampedMag;
       hasMove = true;
       stickX = moveX * eff;
       stickY = moveZ * eff;
@@ -309,6 +313,7 @@ export class GamepadInputProvider {
     this.latestState = {
       moveX,
       moveZ,
+      moveMag,
       hasMove,
       pass: passBtn.pressed,
       shoot: shootBtn.pressed,

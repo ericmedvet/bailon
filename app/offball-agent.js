@@ -1,5 +1,6 @@
 import { TWO_PI } from './math.js';
 import { Config } from './config.js';
+import { computeBallReceiveTarget } from './player.js';
 import {
   getFormation,
   worldToTeamNormalized,
@@ -170,11 +171,11 @@ export class OffballAgentPlanner {
       : (myRank > 0 && myRank <= supportCount);
     if (!laneActive) return null;
 
-    // Concentric circle radius by 1-indexed proximity rank: 1st -> 5m, 2nd -> 9m, 3rd -> 12m, +3m beyond
-    const radii = oCfg.laneRingRadii || [5.0, 9.0, 12.0];
+    // Concentric circle radius by 1-indexed proximity rank: 1st -> 9m, 2nd -> 14m, 3rd -> 20m, +6m beyond
+    const radii = oCfg.laneRingRadii || [9.0, 14.0, 20.0];
     const radius = myRank <= radii.length
       ? radii[myRank - 1]
-      : radii[radii.length - 1] + (myRank - radii.length) * 3.0;
+      : radii[radii.length - 1] + (myRank - radii.length) * 6.0;
 
     const selfEntry = candidates[myRank - 1];
     const pu = selfEntry.tm.posNorm.u * halfL;
@@ -365,55 +366,22 @@ export class OffballAgentPlanner {
 
     if (!winner || winner.id !== selfId) return null;
 
-    // Estimate earliest meeting point b(t*) along the decelerating rolling trajectory
-    const aRoll = Math.max(0.5, Config.ball?.freePhysics?.rollingFriction ?? 4.0);
-    const sStop = (vMag * vMag) / (2 * aRoll);
-    const sPitch = computeRayPitchExit(b0u, b0v, dirU, dirV, halfL, halfW);
-    const sMax = Math.max(0, Math.min(sStop, sPitch));
-    const disc = Math.max(0, vMag * vMag - 2 * aRoll * sMax);
-    const tMax = sMax > 0 ? Math.max(0, (vMag - Math.sqrt(disc)) / aRoll) : 0;
-    const sprintSpeed = Math.max(1.0, winner.tm.sprintSpeed || Config.poses.running.translationalSpeed || 5.25);
-
-    const ballSAt = (t) => Math.min(sMax, vMag * t - 0.5 * aRoll * t * t);
-    const marginAt = (t) => {
-      const s = ballSAt(t);
-      const bx = b0u + s * dirU;
-      const bz = b0v + s * dirV;
-      return Math.hypot(bx - winner.pu, bz - winner.pv) - sprintSpeed * t;
-    };
-
-    let meetS = Math.min(sMax, winner.sProj);
-    if (tMax > 1e-4) {
-      const samples = 20;
-      let tLo = 0;
-      let tHi = -1;
-      for (let i = 1; i <= samples; i++) {
-        const ti = (tMax * i) / samples;
-        if (marginAt(ti) <= 0) {
-          tHi = ti;
-          tLo = (tMax * (i - 1)) / samples;
-          break;
-        }
-      }
-      if (tHi >= 0) {
-        for (let iter = 0; iter < 8; iter++) {
-          const mid = 0.5 * (tLo + tHi);
-          if (marginAt(mid) <= 0) tHi = mid;
-          else tLo = mid;
-        }
-        meetS = ballSAt(tHi);
-      } else if (sMax < winner.sProj) {
-        // Short pass comes to rest before reaching the player -> meet it at its stopping point
-        meetS = sMax;
-      }
-    }
-
-    const tu = b0u + meetS * dirU;
-    const tv = b0v + meetS * dirV;
+    // Shared optimal receive meeting point (same helper as cpu-gamer state Rc):
+    // steps onto the incoming line facing the ball if already aligned, or meets earliest reachable point in time.
+    const jogSpeed = Config.poses?.jogging?.translationalSpeed ?? 4.0;
+    const meet = computeBallReceiveTarget({
+      playerPos: { x: winner.pu, z: winner.pv },
+      playerHeading: null,
+      runnerSpeed: jogSpeed,
+      ballPos: { x: b0u, z: b0v },
+      ballVel: { x: vU, z: vV },
+      halfL,
+      halfW
+    });
     return {
       targetNorm: {
-        u: clampNormCoord(tu / halfL),
-        v: clampNormCoord(tv / halfW)
+        u: clampNormCoord(meet.x / halfL),
+        v: clampNormCoord(meet.z / halfW)
       }
     };
   }
@@ -694,7 +662,7 @@ export class OffballAgentPlanner {
           this.state = OFFBALL_PLANNER_STATES.RECEIVE.id;
           return {
             targetNorm: recPlan.targetNorm,
-            urgent: true
+            urgent: false
           };
         }
       } else {
@@ -892,12 +860,15 @@ export class OffballAgentMover {
   }
 
   observeAndMove(
-    { targetNorm, urgent = false, selfNorm, selfHeadingNorm },
+    { targetNorm, urgent = false, selfNorm, selfHeadingNorm, selfSpeed = 0 },
     { fieldLength = Config.fullField.length, fieldWidth = Config.fullField.width } = {}
   ) {
     const oCfg = Config.offballAgent || {};
+    const isUrgent = Boolean(urgent);
     const stopR = oCfg.arriveStopRadius ?? 0.45;
-    const resumeR = Math.max(stopR + 0.05, oCfg.arriveResumeRadius ?? 0.95);
+    const resumeR = isUrgent
+      ? (stopR + 0.05)
+      : Math.max(stopR + 0.05, oCfg.arriveResumeRadius ?? 0.95);
 
     // Metric vector in team-relative axes (+u = toward opponent goal, +v = toward team right touchline)
     const duMeters = (targetNorm.u - selfNorm.u) * (fieldLength * 0.5);
@@ -911,7 +882,7 @@ export class OffballAgentMover {
     }
 
     if (!this.isMoving || dist < 1e-4) {
-      return { dirNorm: null, sprint: false };
+      return { dirNorm: null, moveMag: 0, sprint: false };
     }
 
     const dirU = duMeters / dist;
@@ -919,14 +890,27 @@ export class OffballAgentMover {
     const desiredHeadingNorm = Math.atan2(dirU, dirV);
     const angleErrDeg = (Math.abs(wrapOffballAngle(desiredHeadingNorm - selfHeadingNorm)) * 180) / Math.PI;
 
-    const sprintDist = oCfg.sprintDistanceThreshold ?? 2.0;
-    const maxTurnDeg = oCfg.sprintMaxTurnAngleDeg ?? 45;
-    // Always walk while turning past maxTurnDeg (prevents tight-radius orbiting even when urgent);
-    // urgent actions (B, I) bypass only the sprintDistanceThreshold once aligned.
-    const sprint = angleErrDeg <= maxTurnDeg && (Boolean(urgent) || dist >= sprintDist);
+    const walkDist = oCfg.walkDistanceThreshold ?? 3.0;
+    const reverseStopDeg = oCfg.reverseStopAngleDeg ?? 120;
+    const sprintTurnDeg = oCfg.sprintMaxTurnAngleDeg ?? 30;
+
+    // Radical direction reversal while moving -> brake to S first (hasMove = false); once stopped
+    // (selfSpeed <= 0.35), immediately relaunch using S's fast standing turn rate (no deadlock, no wide orbit).
+    if (angleErrDeg > reverseStopDeg && (selfSpeed || 0) > 0.35) {
+      return { dirNorm: null, moveMag: 0, sprint: false };
+    }
+
+    // 3-regime motor policy (W / J / R):
+    //   - R (sprint = true, moveMag = 1.0): ONLY when urgent == true AND aligned within narrow sprintMaxTurnAngleDeg.
+    //   - W (sprint = false, moveMag = 0.40 < stickJogThreshold): ONLY when !urgent AND close target (< walkDistanceThreshold).
+    //   - J (sprint = false, moveMag = 1.0): default cruising gait in all other cases.
+    const sprint = isUrgent && angleErrDeg <= sprintTurnDeg;
+    const shouldWalk = !isUrgent && dist < walkDist;
+    const moveMag = shouldWalk ? 0.40 : 1.0;
 
     return {
       dirNorm: { u: dirU, v: dirV },
+      moveMag,
       sprint
     };
   }
@@ -999,6 +983,7 @@ export class OffballAgent {
   stepWorld(dt, {
     worldPos,
     worldHeading,
+    selfSpeed = 0,
     ballWorldPos = null,
     ballVelWorld = { x: 0, z: 0 },
     ballCarrierWorldPos = null,
@@ -1092,18 +1077,20 @@ export class OffballAgent {
           targetNorm: this.targetNorm,
           urgent: this.targetUrgent,
           selfNorm,
-          selfHeadingNorm
+          selfHeadingNorm,
+          selfSpeed
         },
         { fieldLength, fieldWidth }
       );
       this._initialized = true;
     }
 
-    // 3. Transform team-normalized motor action (d, sprint) back to world InputState
+    // 3. Transform team-normalized motor action (d, moveMag, sprint) back to world InputState
     if (!this.heldAction.dirNorm) {
       return {
         moveX: 0,
         moveZ: 0,
+        moveMag: 0,
         hasMove: false,
         pass: false,
         shoot: false,
@@ -1114,6 +1101,7 @@ export class OffballAgent {
     return {
       moveX: teamSide * this.heldAction.dirNorm.u,
       moveZ: teamSide * this.heldAction.dirNorm.v,
+      moveMag: this.heldAction.moveMag ?? 1.0,
       hasMove: true,
       pass: false,
       shoot: false,

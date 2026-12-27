@@ -261,7 +261,7 @@ function evalTransitionBallLocal(tr, d, prefFoot = 'right') {
       const arrY = typeof hc.heightMult === 'number' ? d.totalHeight * hc.heightMult : d.hipHeight * (hc.hipMult ?? 1.12);
       const arrival = [arrX, Math.max(r, arrY), arrZ];
       const chest = [0, d.hipHeight + d.pelvisHeight * 0.65 + d.chestHeight * 0.68, d.torsoDepth * 0.5 + r + 0.05];
-      const dropFwd = tr.toPose === 'runningBall' ? 0.48 : 0.24;
+      const dropFwd = tr.toPose === 'runningBall' ? 0.56 : tr.toPose === 'joggingBall' ? 0.48 : 0.24;
       const dropPt = [footX * 0.85, r, footZ + r + dropFwd * legScale];
       if (rawT <= contactT) {
         const u = rawT / Math.max(0.001, contactT);

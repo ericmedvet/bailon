@@ -9,17 +9,21 @@ function wrapPlayerAngle(angle) {
 }
 
 /**
- * Computes player angular turn rate (rad/s) linearly from locomotion mode
- * (0: S/Sb/SJb, 1: W/Wb, 2: R/Rb), ball possession (false -> 1.0, true -> ballPossessionTurnFactor),
+ * Computes player angular turn rate (rad/s) from locomotion mode
+ * (0: S/Sb/SJb, 1: W/Wb, 2: J/Jb, 3: R/Rb), ball possession (false -> 1.0, true -> ballPossessionTurnFactor),
  * and Agility star rating (1★ -> agilityTurnMinFactor, 5★ -> 1.0).
  */
 export function computePlayerTurnRate(modeIndex, hasBall, agilityRating = Config.sport?.defaultAgility ?? 3) {
   const pCfg = Config.player || {};
   const sCfg = Config.sport || {};
-  const standRate = pCfg.turnRateStandMax ?? 10.0;
-  const runRate = pCfg.turnRateRunMax ?? 3.0;
-  const modeU = Math.max(0, Math.min(1, modeIndex / 2));
-  const baseModeRate = lerp(standRate, runRate, modeU);
+  const modeRates = [
+    pCfg.turnRateStandMax ?? 18.0,
+    pCfg.turnRateWalkMax ?? 8.5,
+    pCfg.turnRateJogMax ?? 3.6,
+    pCfg.turnRateRunMax ?? 2.1
+  ];
+  const idx = Math.max(0, Math.min(modeRates.length - 1, Math.round(Number(modeIndex) || 0)));
+  const baseModeRate = modeRates[idx];
 
   const minAg = sCfg.minAgility ?? 1;
   const maxAg = sCfg.maxAgility ?? 5;
@@ -61,7 +65,7 @@ export function estimatePassDistance(
 ) {
   const speed = Math.max(0, Number(totalSpeed) || 0);
   if (speed <= 0.05) {
-    return { totalDist: 0, firstBounceDist: 0, maxHeight: Config.ball?.radius ?? 0.11 };
+    return { totalDist: 0, firstBounceDist: 0, firstBounceTime: 0, maxHeight: Config.ball?.radius ?? 0.11 };
   }
   const r = Config.ball?.radius ?? 0.11;
   const g = Math.abs(Config.physics?.gravity ?? 9.81);
@@ -78,6 +82,7 @@ export function estimatePassDistance(
   let vx = speed * Math.cos(clampedElev);
   let vy = speed * Math.sin(clampedElev);
   let firstBounceDist = 0;
+  let firstBounceTime = 0;
   let maxHeight = r;
   const dt = 1 / 60;
   const dragStep = Math.exp(-airDrag * dt);
@@ -93,6 +98,7 @@ export function estimatePassDistance(
       y = r;
       if (firstBounceDist === 0 && clampedElev > 0.02) {
         firstBounceDist = x;
+        firstBounceTime = (i + 1) * dt;
       }
       if (vy < -stopVy) {
         vy = -vy * rest;
@@ -109,7 +115,7 @@ export function estimatePassDistance(
     }
   }
 
-  return { totalDist: x, firstBounceDist, maxHeight };
+  return { totalDist: x, firstBounceDist, firstBounceTime, maxHeight };
 }
 
 /**
@@ -129,10 +135,66 @@ export function computeAimAssistFixFactor(techniqueRating = Config.sport?.defaul
 }
 
 /**
- * Computes deterministic Technique-assisted kick release heading:
+ * Computes deterministic pass-power assist interpolation weight beta_fix(T) in [0, 1]
+ * linearly from Technique rating T in [1..5].
+ */
+export function computePassPowerAssistFixFactor(techniqueRating = Config.sport?.defaultTechnique ?? 3) {
+  const pCfg = Config.player || {};
+  const sCfg = Config.sport || {};
+  const maxFix5s = Math.max(0, Math.min(1, pCfg.passPowerAssistMaxFix5s ?? 0.85));
+  const minFactor1s = Math.max(0, Math.min(1, pCfg.passPowerAssistMinFactor1s ?? 0.40));
+  const minT = sCfg.minTechnique ?? 1;
+  const maxT = sCfg.maxTechnique ?? 5;
+  const clamped = Math.max(minT, Math.min(maxT, Number(techniqueRating) || 3));
+  const u = (clamped - minT) / Math.max(1, maxT - minT);
+  return maxFix5s * (minFactor1s + u * (1.0 - minFactor1s));
+}
+
+/**
+ * Solves by monotone bisection for the ideal pass launch speed (m/s) within [minSpeed, maxSpeed]
+ * to deliver the ball cleanly to a teammate at `targetDist` (m) with elevation `elevRad` and `loftFactor`:
+ *   - Low ground passes (loftFactor ~ 0): targets stopping distance ~1.12 * targetDist (arrives briskly).
+ *   - High lofted passes (loftFactor -> 1): blends toward firstBounceDist ~0.96 * targetDist (lands at feet/chest).
+ */
+export function solveIdealPassSpeed(targetDist, elevRad = 0, loftFactor = 0, minSpeed = 6.5, maxSpeed = 22.0) {
+  const d = Math.max(0.5, Number(targetDist) || 0.5);
+  const loBound = Math.max(1.0, Number(minSpeed) || 6.5);
+  const hiBound = Math.max(loBound, Number(maxSpeed) || 22.0);
+  const loft = Math.max(0, Math.min(1, Number(loftFactor) || 0));
+  const isAerial = elevRad > 0.06 && loft > 0.12;
+
+  const evalEffectiveDist = (spd) => {
+    const est = estimatePassDistance(spd, elevRad);
+    if (!isAerial || est.firstBounceDist <= 0.1) {
+      return est.totalDist;
+    }
+    const bounceWeight = Math.min(1, Math.max(0, (loft - 0.12) / 0.65));
+    return lerp(est.totalDist, est.firstBounceDist, bounceWeight);
+  };
+
+  const desiredDist = isAerial
+    ? lerp(d * 1.12, d * 0.96, Math.min(1, Math.max(0, (loft - 0.12) / 0.65)))
+    : d * 1.12;
+
+  if (evalEffectiveDist(loBound) >= desiredDist) return loBound;
+  if (evalEffectiveDist(hiBound) <= desiredDist) return hiBound;
+
+  let lo = loBound;
+  let hi = hiBound;
+  for (let i = 0; i < 10; i++) {
+    const mid = 0.5 * (lo + hi);
+    if (evalEffectiveDist(mid) < desiredDist) lo = mid;
+    else hi = mid;
+  }
+  return 0.5 * (lo + hi);
+}
+
+/**
+ * Computes deterministic Technique-assisted kick release heading (and pass power assist):
  *   - Pass (A): selects the best teammate inside `passAssistConeDeg` minimizing
  *     J = 0.65 * (|dTheta| / cone) + 0.35 * (|dist - estDist| / max(8, estDist)),
- *     and interpolates alpha_ball = alpha_stick + alpha_fix(T) * wrap(alpha_target - alpha_stick).
+ *     interpolates alpha_ball = alpha_stick + alpha_fix(T) * wrap(alpha_target - alpha_stick),
+ *     and interpolates v_ball = v_raw + beta_fix(T) * (v_ideal - v_raw) toward the teammate's distance.
  *   - Shoot (B): if raw stick direction is outside the inset opponent goal mouth by at most
  *     `shotAssistConeDeg`, pulls toward the nearest goal-mouth corner by alpha_fix(T).
  */
@@ -143,12 +205,16 @@ export function computeAssistedKickHeading({
   kickerPos,
   totalSpeed,
   elevRad = 0,
+  loftFactor = 0,
+  minSpeed = Config.player?.passMinSpeed ?? 6.5,
+  maxSpeed = Config.player?.passMaxSpeed ?? 22.0,
   technique = Config.sport?.defaultTechnique ?? 3,
   teammates = [],
   targetGoal = null
 }) {
   const pCfg = Config.player || {};
   const fix = computeAimAssistFixFactor(technique);
+  const powerFix = computePassPowerAssistFixFactor(technique);
   const maxAnatomicalRad = (55 * Math.PI) / 180;
   const clampAnatomical = (h) => {
     const rel = wrapPlayerAngle(h - lockedHeading);
@@ -156,20 +222,47 @@ export function computeAssistedKickHeading({
   };
 
   if (action === 'pass') {
-    const coneDeg = Math.max(0, pCfg.passAssistConeDeg ?? 25);
+    const coneDeg = Math.max(0, pCfg.passAssistConeDeg ?? 40);
     const coneRad = (coneDeg * Math.PI) / 180;
     const est = estimatePassDistance(totalSpeed, elevRad);
     const estDist = est.totalDist;
 
-    if (coneRad <= 1e-4 || fix <= 1e-4 || !teammates || teammates.length === 0) {
-      return { heading: rawHeading, angleRad: wrapPlayerAngle(rawHeading - lockedHeading), assisted: false, targetId: null, estDist };
+    if (coneRad <= 1e-4 || (fix <= 1e-4 && powerFix <= 1e-4) || !teammates || teammates.length === 0) {
+      return {
+        heading: rawHeading,
+        angleRad: wrapPlayerAngle(rawHeading - lockedHeading),
+        assisted: false,
+        powerAssisted: false,
+        speed: totalSpeed,
+        targetId: null,
+        targetDist: 0,
+        estDist
+      };
     }
 
     const dScale = Math.max(8.0, estDist);
     let best = null;
     for (const tm of teammates) {
-      const dx = (tm.x ?? tm.pos?.x ?? 0) - kickerPos.x;
-      const dz = (tm.z ?? tm.pos?.z ?? 0) - kickerPos.z;
+      const baseX = tm.x ?? tm.pos?.x ?? 0;
+      const baseZ = tm.z ?? tm.pos?.z ?? 0;
+      const rawDist = Math.hypot(baseX - kickerPos.x, baseZ - kickerPos.z);
+      if (rawDist <= 0.5) continue;
+
+      // Predict teammate's position on the run from observable velocity (vx, vz) so both aim and
+      // power assist place the pass into their stride (shared identically by human-gamer and cpu-gamer).
+      const tvx = tm.vx ?? 0;
+      const tvz = tm.vz ?? 0;
+      let tx = baseX;
+      let tz = baseZ;
+      if (Math.hypot(tvx, tvz) > 0.25) {
+        const estTravelT = rawDist / Math.max(7.5, totalSpeed * 0.80);
+        const leadT = Math.min(0.45, 0.10 + estTravelT * 0.50);
+        tx = baseX + tvx * leadT;
+        tz = baseZ + tvz * leadT;
+      }
+
+      const dx = tx - kickerPos.x;
+      const dz = tz - kickerPos.z;
       const dist = Math.hypot(dx, dz);
       if (dist <= 0.5) continue;
       const ang = Math.atan2(dx, dz);
@@ -180,30 +273,52 @@ export function computeAssistedKickHeading({
       const normDist = Math.abs(dist - estDist) / dScale;
       const cost = 0.65 * normAng + 0.35 * normDist;
       if (!best || cost < best.cost - 1e-6) {
-        best = { id: tm.id ?? null, ang, cost };
+        best = { id: tm.id ?? null, ang, dist, cost };
       }
     }
 
     if (!best) {
-      return { heading: rawHeading, angleRad: wrapPlayerAngle(rawHeading - lockedHeading), assisted: false, targetId: null, estDist };
+      return {
+        heading: rawHeading,
+        angleRad: wrapPlayerAngle(rawHeading - lockedHeading),
+        assisted: false,
+        powerAssisted: false,
+        speed: totalSpeed,
+        targetId: null,
+        targetDist: 0,
+        estDist
+      };
     }
 
     const blended = rawHeading + fix * wrapPlayerAngle(best.ang - rawHeading);
     const finalHeading = clampAnatomical(blended);
+
+    let finalSpeed = totalSpeed;
+    let powerAssisted = false;
+    if (powerFix > 1e-4) {
+      const hiSpeed = Math.max(maxSpeed, totalSpeed);
+      const idealSpeed = solveIdealPassSpeed(best.dist, elevRad, loftFactor, minSpeed, hiSpeed);
+      finalSpeed = Math.max(minSpeed, Math.min(hiSpeed, totalSpeed + powerFix * (idealSpeed - totalSpeed)));
+      powerAssisted = true;
+    }
+
     return {
       heading: finalHeading,
       angleRad: wrapPlayerAngle(finalHeading - lockedHeading),
-      assisted: true,
+      assisted: fix > 1e-4,
+      powerAssisted,
+      speed: finalSpeed,
       targetId: best.id,
+      targetDist: best.dist,
       estDist
     };
   }
 
   // Shoot (B) assist toward opponent goal mouth
-  const coneDeg = Math.max(0, pCfg.shotAssistConeDeg ?? 25);
+  const coneDeg = Math.max(0, pCfg.shotAssistConeDeg ?? 40);
   const coneRad = (coneDeg * Math.PI) / 180;
   if (coneRad <= 1e-4 || fix <= 1e-4 || !targetGoal) {
-    return { heading: rawHeading, angleRad: wrapPlayerAngle(rawHeading - lockedHeading), assisted: false, targetId: null, estDist: 0 };
+    return { heading: rawHeading, angleRad: wrapPlayerAngle(rawHeading - lockedHeading), assisted: false, powerAssisted: false, speed: totalSpeed, targetId: null, targetDist: 0, estDist: 0 };
   }
 
   const goalX = targetGoal.x;
@@ -217,12 +332,12 @@ export function computeAssistedKickHeading({
 
   // Already aimed cleanly inside the goal mouth -> preserve chosen corner
   if (Math.abs(offFromMid) <= halfSpan) {
-    return { heading: rawHeading, angleRad: wrapPlayerAngle(rawHeading - lockedHeading), assisted: true, targetId: 'goal', estDist: 0 };
+    return { heading: rawHeading, angleRad: wrapPlayerAngle(rawHeading - lockedHeading), assisted: true, powerAssisted: false, speed: totalSpeed, targetId: 'goal', targetDist: 0, estDist: 0 };
   }
 
   const outsideErr = Math.abs(offFromMid) - halfSpan;
   if (outsideErr > coneRad) {
-    return { heading: rawHeading, angleRad: wrapPlayerAngle(rawHeading - lockedHeading), assisted: false, targetId: null, estDist: 0 };
+    return { heading: rawHeading, angleRad: wrapPlayerAngle(rawHeading - lockedHeading), assisted: false, powerAssisted: false, speed: totalSpeed, targetId: null, targetDist: 0, estDist: 0 };
   }
 
   // Clamp ideal target to the nearest goal-mouth corner and interpolate deterministically by Technique
@@ -233,7 +348,10 @@ export function computeAssistedKickHeading({
     heading: finalHeading,
     angleRad: wrapPlayerAngle(finalHeading - lockedHeading),
     assisted: true,
+    powerAssisted: false,
+    speed: totalSpeed,
     targetId: 'goal',
+    targetDist: 0,
     estDist: 0
   };
 }
@@ -382,6 +500,120 @@ export function selectManualSwitchPlayer(
 }
 
 /**
+ * Computes the optimal meeting point { x, z } to receive a free ball along its decelerating
+ * trajectory (shared by both offball-agent state R and cpu-gamer state Rc):
+ *   - If the receiver is already near the incoming pass line ahead of the ball (perp <= 0.85 m),
+ *     steps slightly toward the approaching ball along the line so they meet it head-on inside
+ *     the frontal control cone rather than running away with their back to the pass.
+ *   - Otherwise finds the earliest reachable point in time along the trajectory accounting for
+ *     both travel distance and initial turning time.
+ */
+export function computeBallReceiveTarget({
+  playerPos,
+  playerHeading = null,
+  runnerSpeed = Config.poses?.jogging?.translationalSpeed ?? 4.0,
+  ballPos,
+  ballVel,
+  halfL = (Config.fullField?.length ?? 105) * 0.5,
+  halfW = (Config.fullField?.width ?? 68) * 0.5
+}) {
+  const bx = ballPos?.x || 0;
+  const bz = ballPos?.z || 0;
+  const vx = ballVel?.x || 0;
+  const vz = ballVel?.z || 0;
+  const speed = Math.hypot(vx, vz);
+  const margin = 0.8;
+  const clampX = (x) => Math.max(-halfL + margin, Math.min(halfL - margin, x));
+  const clampZ = (z) => Math.max(-halfW + margin, Math.min(halfW - margin, z));
+
+  if (speed < 0.45) {
+    return { x: clampX(bx), z: clampZ(bz) };
+  }
+
+  const dirX = vx / speed;
+  const dirZ = vz / speed;
+  const aRoll = Math.max(0.5, Config.ball?.freePhysics?.rollingFriction ?? 4.0);
+  const sStop = (speed * speed) / (2 * aRoll);
+
+  let sPitch = Infinity;
+  if (Math.abs(dirX) > 1e-6) {
+    const sx = ((dirX > 0 ? halfL - margin : -halfL + margin) - bx) / dirX;
+    if (sx >= 0 && sx < sPitch) sPitch = sx;
+  }
+  if (Math.abs(dirZ) > 1e-6) {
+    const sz = ((dirZ > 0 ? halfW - margin : -halfW + margin) - bz) / dirZ;
+    if (sz >= 0 && sz < sPitch) sPitch = sz;
+  }
+  const sMax = Math.max(0, Math.min(sStop, Number.isFinite(sPitch) ? sPitch : sStop));
+  const disc = Math.max(0, speed * speed - 2 * aRoll * sMax);
+  const tMax = sMax > 0 ? Math.max(0, (speed - Math.sqrt(disc)) / aRoll) : 0;
+
+  const px = playerPos?.x || 0;
+  const pz = playerPos?.z || 0;
+  const sProj = (px - bx) * dirX + (pz - bz) * dirZ;
+  const lineX = bx + sProj * dirX;
+  const lineZ = bz + sProj * dirZ;
+  const perp = Math.hypot(px - lineX, pz - lineZ);
+
+  // Already aligned near the incoming trajectory ahead of the ball -> step onto line facing the ball
+  if (sProj > 0.35 && sProj <= sMax + 1.2 && perp <= 0.85) {
+    const stepIn = Math.min(1.0, sProj * 0.28);
+    const meetS = Math.max(0.25, Math.min(sMax, sProj - stepIn));
+    return {
+      x: clampX(bx + meetS * dirX),
+      z: clampZ(bz + meetS * dirZ)
+    };
+  }
+
+  const runV = Math.max(2.0, runnerSpeed || 4.0);
+  const turnRateEst = 5.0;
+  const ballSAt = (t) => Math.min(sMax, speed * t - 0.5 * aRoll * t * t);
+  const reachMarginAt = (t) => {
+    const s = ballSAt(t);
+    const qx = bx + s * dirX;
+    const qz = bz + s * dirZ;
+    const d = Math.hypot(qx - px, qz - pz);
+    let turnT = 0;
+    if (typeof playerHeading === 'number' && d > 0.25) {
+      const ang = Math.atan2(qx - px, qz - pz);
+      turnT = Math.abs(wrapPlayerAngle(ang - playerHeading)) / turnRateEst;
+    }
+    return (d / runV) + turnT - t;
+  };
+
+  if (tMax > 1e-4) {
+    const samples = 24;
+    let tLo = 0;
+    let tHi = -1;
+    for (let i = 1; i <= samples; i++) {
+      const ti = (tMax * i) / samples;
+      if (reachMarginAt(ti) <= 0.05) {
+        tHi = ti;
+        tLo = (tMax * (i - 1)) / samples;
+        break;
+      }
+    }
+    if (tHi >= 0) {
+      for (let k = 0; k < 6; k++) {
+        const tm = 0.5 * (tLo + tHi);
+        if (reachMarginAt(tm) <= 0.05) tHi = tm;
+        else tLo = tm;
+      }
+      const meetS = ballSAt(tHi);
+      return {
+        x: clampX(bx + meetS * dirX),
+        z: clampZ(bz + meetS * dirZ)
+      };
+    }
+  }
+
+  return {
+    x: clampX(bx + sMax * dirX),
+    z: clampZ(bz + sMax * dirZ)
+  };
+}
+
+/**
  * Player gameplay controller wrapping a Mannequin:
  * translates an InputProvider state (direction + A Pass / B Shoot / C Sprint)
  * into locomotion, heading steering, stamina management, in-possession charge-and-aim kicks,
@@ -396,6 +628,7 @@ export class PlayerController {
     this.chargeAction = null;     // null | 'pass' | 'shoot'
     this.chargeMode = null;       // null | 'possession' | 'firstTouch'
     this.chargeLevel = 0.0;       // 0..1
+    this.firstTouchAimLocked = false;
     this.lockedHeading = 0;
     this.aimAngleRad = 0;
     this.loftFactor = 0;          // 0 = low (concorde), 0.5 = mid (neutral), 1 = high (discorde)
@@ -420,6 +653,7 @@ export class PlayerController {
     this.chargeAction = null;
     this.chargeMode = null;
     this.chargeLevel = 0.0;
+    this.firstTouchAimLocked = false;
     this.lockedHeading = this.mannequin.heading;
     this.aimAngleRad = 0;
     this.loftFactor = 0.25;
@@ -458,6 +692,7 @@ export class PlayerController {
       activePoseName === 'groundBack' ||
       activePoseName === 'groundFront';
     const isRunning = activePoseName === 'running' || activePoseName === 'runningBall';
+    const isJogging = activePoseName === 'jogging' || activePoseName === 'joggingBall';
     const isWalking = activePoseName === 'walking' || activePoseName === 'walkingBall';
     const isReleasing = ctrl.transition && (
       ctrl.transition.customCurve === 'releaseBall' ||
@@ -478,7 +713,7 @@ export class PlayerController {
       this.lastSprintTapAge += dt;
     }
 
-    // 1. Stamina update (drain during sprint R/Rb, recover during W/Wb or S/Sb)
+    // 1. Stamina update (drain during sprint R/Rb, neutral in J/Jb by default, recover during W/Wb or S/Sb)
     if (dt > 0) {
       if (isRunning) {
         const drainTable = pCfg.staminaDrainSeconds || [3.0, 4.5, 6.0, 8.0, 10.0];
@@ -487,6 +722,17 @@ export class PlayerController {
         if (this.stamina <= 0.0001) {
           this.stamina = 0;
           this.isExhausted = true;
+        }
+      } else if (isJogging) {
+        const jogRate = pCfg.staminaRecoverJogRate ?? 0.0;
+        if (jogRate !== 0) {
+          this.stamina = Math.max(0, Math.min(1.0, this.stamina + jogRate * dt));
+          if (this.stamina <= 0.0001) {
+            this.stamina = 0;
+            this.isExhausted = true;
+          } else if (this.isExhausted && this.stamina >= (pCfg.staminaExhaustedThreshold ?? 0.18)) {
+            this.isExhausted = false;
+          }
         }
       } else {
         const recRate = isWalking
@@ -590,21 +836,57 @@ export class PlayerController {
       }
     }
 
-    // Tick down any short first-touch release grace window
+    // Tick down any buffered first-touch kick released while the ball was still approaching
     const ballProx = !hasBall ? this.#getFreeBallProximity(ball) : null;
+    const ftChargeRange = pCfg.firstTouchChargeRange ?? 6.0;
+    const ftCancelRange = Math.max(ftChargeRange + 1.5, pCfg.firstTouchCancelRange ?? 7.5);
+    const ftAimLockRange = Math.min(ftChargeRange, pCfg.firstTouchAimLockRange ?? 2.2);
+    const ftStrikeRange = pCfg.firstTouchStrikeRange ?? 1.45;
+    const ftMaxHeight = pCfg.firstTouchMaxHeight ?? 1.35;
+    const canFirstTouchNow =
+      currentPose === 'standing' ||
+      currentPose === 'walking' ||
+      currentPose === 'jogging' ||
+      currentPose === 'running';
+
     if (this.pendingFirstTouch) {
-      this.pendingFirstTouch.remaining -= dt;
-      if (hasBall || isGrounded || isReleasing || !ballProx || this.pendingFirstTouch.remaining <= 0) {
-        this.pendingFirstTouch = null;
-      } else if (
-        !ctrl.isTransitioning() &&
-        ballProx.horizDist <= (pCfg.firstTouchStrikeRange ?? 1.45) &&
-        ballProx.height <= (pCfg.firstTouchMaxHeight ?? 1.35)
+      const pend = this.pendingFirstTouch;
+      pend.remaining -= dt;
+      if (
+        hasBall ||
+        isGrounded ||
+        isReleasing ||
+        !ballProx ||
+        ballProx.horizDist > ftCancelRange ||
+        pend.remaining <= 0
       ) {
-        const pend = this.pendingFirstTouch;
         this.pendingFirstTouch = null;
-        if (this.#executeFirstTouchKick(currentPose, ball, ballProx.worldPos, pend, kickContext)) {
-          return;
+      } else {
+        if (!pend.aimLocked) {
+          if (ballProx.horizDist <= ftAimLockRange) {
+            pend.aimLocked = true;
+            pend.lockedHeading = m.heading;
+          } else {
+            pend.lockedHeading = m.heading;
+          }
+        }
+        if (pend.aimLocked) {
+          const aim = this.#computeAimForHeading(input, pend.lockedHeading);
+          pend.aimAngleRad = aim.aimAngleRad;
+          pend.loftFactor = aim.loftFactor;
+          pend.loftLabel = aim.loftLabel;
+          m.heading = pend.lockedHeading;
+        }
+        if (
+          !ctrl.isTransitioning() &&
+          canFirstTouchNow &&
+          ballProx.horizDist <= ftStrikeRange &&
+          ballProx.height <= ftMaxHeight
+        ) {
+          this.pendingFirstTouch = null;
+          if (this.#executeFirstTouchKick(currentPose, ball, ballProx.worldPos, pend, kickContext)) {
+            return;
+          }
         }
       }
     }
@@ -614,8 +896,10 @@ export class PlayerController {
       this.chargeAction = null;
       this.chargeMode = null;
       this.chargeLevel = 0;
+      this.firstTouchAimLocked = false;
     } else if (hasBall) {
       this.pendingFirstTouch = null;
+      this.firstTouchAimLocked = false;
       // If we somehow gained possession mid-firstTouch charge, transition charge cleanly to possession mode
       if (this.chargeMode === 'firstTouch') {
         this.chargeMode = 'possession';
@@ -663,33 +947,37 @@ export class PlayerController {
         }
       }
     } else {
-      // Out of possession: check first-touch kick charge when free ball is within reach
+      // Out of possession: two-stage first-touch kick charge & aim
+      // Stage 1 (aimLockRange < dist <= chargeRange): charge builds while stick keeps steering the player to the ball.
+      // Stage 2 (dist <= aimLockRange): heading locks onto approach and stick aims the first-touch kick (with aim assist).
       if (this.chargeMode === 'possession') {
         this.chargeAction = null;
         this.chargeMode = null;
         this.chargeLevel = 0;
+        this.firstTouchAimLocked = false;
       }
 
       const wantsPass = Boolean(input.pass);
       const wantsShoot = Boolean(input.shoot);
-      const canFirstTouchPose = currentPose === 'standing' || currentPose === 'walking' || currentPose === 'running';
-      const chargeRange = pCfg.firstTouchChargeRange ?? 2.6;
-      const cancelRange = pCfg.firstTouchCancelRange ?? 3.4;
-      const strikeRange = pCfg.firstTouchStrikeRange ?? 1.45;
-      const autoFireRange = pCfg.firstTouchAutoFireRange ?? 0.68;
-      const maxHeight = pCfg.firstTouchMaxHeight ?? 1.35;
+      const canArmFirstTouchPose =
+        activePoseName === 'standing' ||
+        activePoseName === 'walking' ||
+        activePoseName === 'jogging' ||
+        activePoseName === 'running';
+      const autoFireRange = pCfg.firstTouchAutoFireRange ?? 0.75;
 
       if (!this.chargeAction && (wantsPass || wantsShoot)) {
         if (
-          canFirstTouchPose &&
-          !ctrl.isTransitioning() &&
+          canArmFirstTouchPose &&
           ballProx &&
-          ballProx.horizDist <= chargeRange &&
-          ballProx.height <= maxHeight + 0.35
+          ballProx.horizDist <= ftChargeRange &&
+          ballProx.height <= ftMaxHeight + 0.55
         ) {
+          this.pendingFirstTouch = null;
           this.chargeAction = wantsShoot ? 'shoot' : 'pass';
           this.chargeMode = 'firstTouch';
           this.chargeLevel = 0;
+          this.firstTouchAimLocked = ballProx.horizDist <= ftAimLockRange;
           this.lockedHeading = m.heading;
           this.aimAngleRad = 0;
           this.loftFactor = 0.0;
@@ -698,26 +986,40 @@ export class PlayerController {
       }
 
       if (this.chargeAction && this.chargeMode === 'firstTouch') {
-        if (!ballProx || ballProx.horizDist > cancelRange) {
+        if (!ballProx || ballProx.horizDist > ftCancelRange) {
           // Ball escaped out of reach while charging -> cancel cleanly
           this.chargeAction = null;
           this.chargeMode = null;
           this.chargeLevel = 0;
+          this.firstTouchAimLocked = false;
         } else {
+          if (!this.firstTouchAimLocked) {
+            if (ballProx.horizDist <= ftAimLockRange) {
+              this.firstTouchAimLocked = true;
+              this.lockedHeading = m.heading;
+            } else {
+              this.lockedHeading = m.heading;
+            }
+          }
+
           const stillHolding = this.chargeAction === 'pass' ? wantsPass : wantsShoot;
-          this.#updateChargeAim(input);
+          if (this.firstTouchAimLocked) {
+            this.#updateChargeAim(input);
+          }
 
           if (stillHolding) {
             const chargeDur = Math.max(0.15, pCfg.kickChargeDuration ?? 0.375);
             this.chargeLevel = Math.min(1.0, this.chargeLevel + dt / chargeDur);
-            m.heading = this.lockedHeading;
+            if (this.firstTouchAimLocked) {
+              m.heading = this.lockedHeading;
+            }
 
             // Auto-fire first-touch kick if the ball arrives right at the player's foot while still holding
             if (
               !ctrl.isTransitioning() &&
-              canFirstTouchPose &&
+              canFirstTouchNow &&
               ballProx.horizDist <= autoFireRange &&
-              ballProx.height <= maxHeight
+              ballProx.height <= ftMaxHeight
             ) {
               const snapshot = {
                 action: this.chargeAction,
@@ -730,37 +1032,41 @@ export class PlayerController {
               this.chargeAction = null;
               this.chargeMode = null;
               this.chargeLevel = 0;
+              this.firstTouchAimLocked = false;
               if (this.#executeFirstTouchKick(currentPose, ball, ballProx.worldPos, snapshot, kickContext)) {
                 return;
               }
             }
           } else {
+            const wasAimLocked = this.firstTouchAimLocked;
             const snapshot = {
               action: this.chargeAction,
               charge: Math.max(0.08, this.chargeLevel),
               lockedHeading: this.lockedHeading,
               aimAngleRad: this.aimAngleRad,
               loftFactor: this.loftFactor,
-              loftLabel: this.loftLabel
+              loftLabel: this.loftLabel,
+              aimLocked: wasAimLocked
             };
             this.chargeAction = null;
             this.chargeMode = null;
             this.chargeLevel = 0;
+            this.firstTouchAimLocked = false;
 
             if (
               !ctrl.isTransitioning() &&
-              canFirstTouchPose &&
-              ballProx.horizDist <= strikeRange &&
-              ballProx.height <= maxHeight
+              canFirstTouchNow &&
+              ballProx.horizDist <= ftStrikeRange &&
+              ballProx.height <= ftMaxHeight
             ) {
               if (this.#executeFirstTouchKick(currentPose, ball, ballProx.worldPos, snapshot, kickContext)) {
                 return;
               }
-            } else if (ballProx.horizDist <= chargeRange) {
-              // Released slightly early while ball is still approaching -> buffer briefly
+            } else if (ballProx.horizDist <= ftChargeRange) {
+              // Released early while ball is still approaching -> keep armed while allowing movement until aimLockRange
               this.pendingFirstTouch = {
                 ...snapshot,
-                remaining: pCfg.firstTouchReleaseBuffer ?? 0.28
+                remaining: pCfg.firstTouchReleaseBuffer ?? 0.75
               };
             }
           }
@@ -769,10 +1075,15 @@ export class PlayerController {
     }
 
     // 3. Locomotion & Steering
+    const jogThreshold = pCfg.stickJogThreshold ?? 0.80;
+    const moveMag = typeof input.moveMag === 'number'
+      ? input.moveMag
+      : (input.hasMove ? 1.0 : 0.0);
+
     if (isGrounded) {
       if (!ctrl.isTransitioning()) {
-        if (currentPose === 'groundFront' && input.sprint && !this.isExhausted && ctrl.canTransitionTo('running')) {
-          ctrl.requestPose('running');
+        if (currentPose === 'groundFront' && (input.sprint || moveMag > jogThreshold) && ctrl.canTransitionTo('jogging')) {
+          ctrl.requestPose('jogging');
         } else if (ctrl.canTransitionTo('standing')) {
           ctrl.requestPose('standing');
         }
@@ -780,10 +1091,14 @@ export class PlayerController {
       return;
     }
 
-    // While charging a kick, keep current heading & gait (do not turn mannequin with aim stick)
-    if (this.chargeAction) {
+    // Lock body steering during in-possession charge OR during the final first-touch aim window (dist <= aimLockRange);
+    // during early first-touch pre-charge (dist > aimLockRange), keep full movement & steering so the player reaches the ball!
+    const steeringLockedForKick =
+      (this.chargeAction && (this.chargeMode === 'possession' || this.firstTouchAimLocked)) ||
+      (this.pendingFirstTouch && this.pendingFirstTouch.aimLocked);
+    if (steeringLockedForKick) {
       if (this.isExhausted && isRunning && !ctrl.isTransitioning()) {
-        const fallback = hasBall ? 'walkingBall' : 'walking';
+        const fallback = hasBall ? 'joggingBall' : 'jogging';
         if (ctrl.canTransitionTo(fallback)) ctrl.requestPose(fallback);
       }
       return;
@@ -793,7 +1108,12 @@ export class PlayerController {
       if (maxTurnRate > 0) {
         const targetHeading = Math.atan2(input.moveX, input.moveZ);
         const diff = wrapPlayerAngle(targetHeading - m.heading);
-        const modeIndex = isRunning ? 2 : isWalking ? 1 : 0;
+        // During transitions, angular turn rate is governed by the ORIGIN pose (currentPose):
+        // e.g. S->J/R keeps standing pivot agility while R->J/W/S retains sprint turning inertia.
+        const originRunning = currentPose === 'running' || currentPose === 'runningBall';
+        const originJogging = currentPose === 'jogging' || currentPose === 'joggingBall';
+        const originWalking = currentPose === 'walking' || currentPose === 'walkingBall';
+        const modeIndex = originRunning ? 3 : originJogging ? 2 : originWalking ? 1 : 0;
         const turnRate = Math.min(computePlayerTurnRate(modeIndex, hasBall, m.agility), maxTurnRate);
         const turnStep = Math.sign(diff) * Math.min(Math.abs(diff), turnRate * dt);
         m.heading += turnStep;
@@ -802,7 +1122,9 @@ export class PlayerController {
       const canSprint = input.sprint && !this.isExhausted;
       const desiredPose = canSprint
         ? (hasBall ? 'runningBall' : 'running')
-        : (hasBall ? 'walkingBall' : 'walking');
+        : (moveMag > jogThreshold
+          ? (hasBall ? 'joggingBall' : 'jogging')
+          : (hasBall ? 'walkingBall' : 'walking'));
 
       if (!ctrl.isTransitioning() && currentPose !== desiredPose && ctrl.canTransitionTo(desiredPose)) {
         ctrl.requestPose(desiredPose);
@@ -815,39 +1137,35 @@ export class PlayerController {
     }
   }
 
-  #updateChargeAim(input) {
+  #computeAimForHeading(input, heading) {
     const pCfg = Config.player;
     const maxAimRad = ((pCfg.maxKickAimAngleDeg ?? 45) * Math.PI) / 180;
 
     if (!input.hasMove) {
-      this.aimAngleRad = 0;
-      this.loftFactor = 0.35;
-      this.loftLabel = 'MID';
-      return;
+      return { aimAngleRad: 0, loftFactor: 0.35, loftLabel: 'MID' };
     }
 
     // Decompose directional input into the locked mannequin heading frame:
     // forward = (sin h, cos h), left = (cos h, -sin h)
-    const h = this.lockedHeading;
-    const fwdX = Math.sin(h);
-    const fwdZ = Math.cos(h);
-    const leftX = Math.cos(h);
-    const leftZ = -Math.sin(h);
+    const fwdX = Math.sin(heading);
+    const fwdZ = Math.cos(heading);
+    const leftX = Math.cos(heading);
+    const leftZ = -Math.sin(heading);
 
     const uFwd = Math.max(-1, Math.min(1, input.moveX * fwdX + input.moveZ * fwdZ));
     const uLeft = Math.max(-1, Math.min(1, input.moveX * leftX + input.moveZ * leftZ));
 
-    this.aimAngleRad = uLeft * maxAimRad;
+    const aimAngleRad = uLeft * maxAimRad;
+    const loftFactor = Math.max(0, Math.min(1, (1 - uFwd) * 0.5));
+    const loftLabel = uFwd > 0.35 ? 'LOW' : uFwd < -0.35 ? 'HIGH' : 'MID';
+    return { aimAngleRad, loftFactor, loftLabel };
+  }
 
-    // Concorde (uFwd > 0): low driven; Neutral (uFwd ~ 0): medium; Discorde (uFwd < 0): high loft
-    this.loftFactor = Math.max(0, Math.min(1, (1 - uFwd) * 0.5));
-    if (uFwd > 0.35) {
-      this.loftLabel = 'LOW';
-    } else if (uFwd < -0.35) {
-      this.loftLabel = 'HIGH';
-    } else {
-      this.loftLabel = 'MID';
-    }
+  #updateChargeAim(input) {
+    const aim = this.#computeAimForHeading(input, this.lockedHeading);
+    this.aimAngleRad = aim.aimAngleRad;
+    this.loftFactor = aim.loftFactor;
+    this.loftLabel = aim.loftLabel;
   }
 
   #computeKickParams(action, charge, lockedHeading, aimAngleRad, loftFactor, loftLabel, kickContext = null) {
@@ -857,6 +1175,8 @@ export class PlayerController {
 
     let kickSpeedKey;
     let totalSpeed;
+    const minPassSpeed = pCfg.passMinSpeed ?? 6.5;
+    let maxPassSpeed = pCfg.passMaxSpeed ?? 22.0;
     if (isShoot) {
       kickSpeedKey = charge >= 0.45 ? 'H' : 'M';
       const maxTable = pCfg.shootMaxSpeedByStrength || [25.0, 27.5, 30.0, 32.5, 35.0];
@@ -866,8 +1186,8 @@ export class PlayerController {
       kickSpeedKey = charge >= 0.60 ? 'M' : 'L';
       const maxPassLow = pCfg.passMaxSpeed ?? 22.0;
       const maxPassHigh = pCfg.passMaxSpeedHigh ?? 44.0;
-      const maxPass = lerp(maxPassLow, maxPassHigh, Math.max(0, Math.min(1, loftFactor || 0)));
-      totalSpeed = lerp(pCfg.passMinSpeed ?? 6.5, maxPass, charge);
+      maxPassSpeed = lerp(maxPassLow, maxPassHigh, Math.max(0, Math.min(1, loftFactor || 0)));
+      totalSpeed = lerp(minPassSpeed, maxPassSpeed, charge);
     }
 
     const minElevDeg = isShoot ? 6 : 0;
@@ -877,6 +1197,7 @@ export class PlayerController {
 
     const rawHeading = lockedHeading + aimAngleRad;
     let launchHeading = rawHeading;
+    let launchSpeed = totalSpeed;
     let finalAimAngleRad = aimAngleRad;
     let assisted = false;
     let estDist = 0;
@@ -889,25 +1210,29 @@ export class PlayerController {
         kickerPos: m.rootPosition,
         totalSpeed,
         elevRad,
+        loftFactor,
+        minSpeed: minPassSpeed,
+        maxSpeed: maxPassSpeed,
         technique: m.technique,
         teammates: kickContext.teammates || [],
         targetGoal: kickContext.targetGoal || null
       });
       launchHeading = assist.heading;
+      launchSpeed = assist.speed ?? totalSpeed;
       finalAimAngleRad = assist.angleRad;
-      assisted = assist.assisted;
+      assisted = assist.assisted || assist.powerAssisted;
       estDist = assist.estDist;
     }
 
-    const horizSpeed = totalSpeed * Math.cos(elevRad);
-    const vy = totalSpeed * Math.sin(elevRad);
+    const horizSpeed = launchSpeed * Math.cos(elevRad);
+    const vy = launchSpeed * Math.sin(elevRad);
     const vx = Math.sin(launchHeading) * horizSpeed;
     const vz = Math.cos(launchHeading) * horizSpeed;
 
     return {
       isShoot,
       kickSpeedKey,
-      totalSpeed,
+      totalSpeed: launchSpeed,
       elevRad,
       finalAimAngleRad,
       assisted,
@@ -933,6 +1258,7 @@ export class PlayerController {
     const targetPoseMap = {
       standingBall: 'standing',
       walkingBall: 'walking',
+      joggingBall: 'jogging',
       runningBall: 'running'
     };
     const targetPose = targetPoseMap[currentPose];

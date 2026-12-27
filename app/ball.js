@@ -367,8 +367,9 @@ export class Ball {
         d.hipHeight + d.pelvisHeight * 0.65 + d.chestHeight * 0.68,
         d.torsoDepth * 0.5 + this.radius + 0.05
       );
-      const isRunningTarget = tr.toPose === 'runningBall';
-      const dropForward = isRunningTarget ? 0.48 : 0.24;
+      const dropForward =
+        tr.toPose === 'runningBall' ? 0.56 :
+        tr.toPose === 'joggingBall' ? 0.48 : 0.24;
       const dropPoint = new THREE.Vector3(
         footAnchorLocal.x * 0.85,
         this.radius,

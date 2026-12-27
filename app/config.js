@@ -206,6 +206,20 @@ const FALL_WALK_TO_GROUND_FRONT_TRANSITION = {
   }
 };
 
+const FALL_JOG_TO_GROUND_FRONT_TRANSITION = {
+  ...FALL_TO_GROUND_FRONT_TRANSITION,
+  duration: 0.98,
+  variants: {
+    pushBack: {
+      label: 'Push From Behind',
+      fallDuration: 0.60,
+      settleDuration: 0.38,
+      forwardImpulseDistance: 0.82,
+      speedCarryScale: 0.88
+    }
+  }
+};
+
 const FALL_RUN_TO_GROUND_FRONT_TRANSITION = {
   ...FALL_TO_GROUND_FRONT_TRANSITION,
   duration: 1.06,
@@ -281,9 +295,13 @@ export const Config = {
     staminaDrainSeconds: [6.0, 9.5, 13.0, 16.5, 20.0],
     staminaRecoverStandRate: 0.24,   // +24%/s while standing (~4.2s full recharge)
     staminaRecoverWalkRate: 0.14,    // +14%/s while walking (~7.1s full recharge)
+    staminaRecoverJogRate: 0.0,      // 0%/s while jogging (neither drains nor recovers at default)
     staminaExhaustedThreshold: 0.18, // Must recover to 18% after emptying before sprinting again
-    turnRateStandMax: 10.0,          // rad/s at 5★ Agility, standing without ball (S)
-    turnRateRunMax: 3.0,             // rad/s at 5★ Agility, sprinting without ball (R)
+    turnRateStandMax: 18.0,          // rad/s at 5★ Agility, standing without ball (S)
+    turnRateWalkMax: 8.5,            // rad/s at 5★ Agility, walking without ball (W)
+    turnRateJogMax: 3.6,             // rad/s at 5★ Agility, jogging without ball (J)
+    turnRateRunMax: 2.1,             // rad/s at 5★ Agility, sprinting without ball (R)
+    stickJogThreshold: 0.80,         // Stick tilt magnitude above which movement selects J/Jb instead of W/Wb
     agilityTurnMinFactor: 0.40,      // 1★ Agility turn-rate multiplier (linear 1★..5★ -> min..1.0)
     ballPossessionTurnFactor: 0.78,  // Turn-rate multiplier when in ball possession (Sb/SJb/Wb/Rb)
     juggleDoubleTapWindow: 0.38,     // Max seconds between two C taps in Sb to enter SJb
@@ -294,17 +312,20 @@ export const Config = {
     passMaxSpeedHigh: 44.0,          // m/s at full charge (high lofted aerial pass, blended by loftFactor)
     shootMinSpeed: 10.0,             // m/s at tap
     shootMaxSpeedByStrength: [25.0, 27.5, 30.0, 32.5, 35.0], // Max shot speed for Strength 1..5 stars
-    passAssistConeDeg: 25,           // Max angular cone (deg) around stick aim to snap a Pass (A) to a teammate
-    shotAssistConeDeg: 25,           // Max angular cone (deg) outside goal mouth to snap a Shot (B) on target
+    passAssistConeDeg: 40,           // Max angular cone (deg) around stick aim to snap a Pass (A) to a teammate
+    shotAssistConeDeg: 40,           // Max angular cone (deg) outside goal mouth to snap a Shot (B) on target
     aimAssistMaxFix5s: 0.95,         // Deterministic aim-fix interpolation weight at 5★ Technique (0..1)
     aimAssistMinFactor1s: 0.40,      // 1★ Technique multiplier relative to 5★ aim-fix (linear 1★..5★ -> min..1.0)
+    passPowerAssistMaxFix5s: 0.85,   // Deterministic pass-power fix interpolation weight at 5★ Technique (0..1)
+    passPowerAssistMinFactor1s: 0.40,// 1★ Technique multiplier relative to 5★ pass-power fix (linear 1★..5★ -> min..1.0)
     kickIgnoreSeconds: 0.28,         // Post-kick self-collision immunity (s)
-    firstTouchChargeRange: 2.6,      // Max horizontal distance (m) to start charging a first-touch kick
-    firstTouchCancelRange: 3.4,      // Cancel out-of-possession charge if ball moves farther than this (m)
+    firstTouchChargeRange: 6.0,      // Max horizontal distance (m) to start charging a first-touch kick
+    firstTouchCancelRange: 7.5,      // Cancel out-of-possession charge if ball moves farther than this (m)
+    firstTouchAimLockRange: 2.2,     // Distance (m) below which stick switches from player steering to kick aiming
     firstTouchStrikeRange: 1.45,     // Max horizontal distance (m) to trigger first-touch kick on release
-    firstTouchAutoFireRange: 0.68,   // Auto-fire armed first-touch kick if ball reaches foot while still holding
+    firstTouchAutoFireRange: 0.75,   // Auto-fire armed first-touch kick if ball reaches foot while still holding
     firstTouchMaxHeight: 1.35,       // Max playable ball height (m) for first-touch kicks
-    firstTouchReleaseBuffer: 0.28    // Short grace window (s) if player releases A/B just before ball enters strike range
+    firstTouchReleaseBuffer: 0.75    // Grace window (s) if player releases A/B before ball enters strike range
   },
   collisions: {
     pairCooldown: 0.42,            // Seconds before the same mannequin pair triggers another impact event
@@ -322,7 +343,7 @@ export const Config = {
     clearanceMaxSpeed: 2.6,        // Max smooth separation speed (m/s)
     clearanceMargin: 0.04,         // Extra steady-state air gap (m) beyond live limb extents
     ballPairCooldown: 0.25,        // Cooldown (s) after a ball-mannequin rebound before re-triggering
-    ballControlReachExtra: 0.42,   // Extra foot-reach radius (m) when taking control of a free ball
+    ballControlReachExtra: 0.80,   // Extra foot-reach radius (m) when taking control of a free ball
     ballFrontalConeDeg: 65,        // Arrival angle <= 65 deg: always controlled by upright mannequin
     ballRearBlockDeg: 150,         // Arrival angle > 150 deg + high ball: never controlled
     ballReboundRestitution: 0.30,  // Damped restitution for ball rebound off mannequin capsule
@@ -337,8 +358,9 @@ export const Config = {
     moverFreqHz: 15.0,            // Offball-agent-mover motor-tracking cadence (Hz, ZOH between ticks)
     arriveStopRadius: 0.45,       // Distance (m) within which mover stops in S upon reaching target
     arriveResumeRadius: 0.95,     // Hysteresis distance (m) beyond which a stopped mover resumes
-    sprintDistanceThreshold: 2.0, // Min target distance (m) to request sprint (C) when planner urgent == false
-    sprintMaxTurnAngleDeg: 45,    // Heading error (deg) above which mover walks (W) while turning (even when urgent)
+    walkDistanceThreshold: 3.0,   // Target distance (m) below which non-urgent mover walks (W)
+    reverseStopAngleDeg: 120,     // Heading error (deg) above which a moving player brakes to S before pivoting rapidly
+    sprintMaxTurnAngleDeg: 30,    // Narrow heading cone (deg) required for urgent mover to sprint (R)
     blockPressCount: 1,           // Number of closest non-GK teammates (n) entering Block (B); exit hysteresis n+1
     interceptReceiverRadius: 2.0, // Receiver circle radius (m) truncating estimated ball trajectory in Intercept (I)
     markDistance: 2.0,            // Distance (m) below which an opponent is considered marked by another teammate
@@ -347,7 +369,7 @@ export const Config = {
     markGoalOffsetRatio: 0.55,    // Goal-side target offset as a fraction of markDistance (clamped 0.65..1.50 m)
     receiveCorridorRadius: 5.0,   // Max lateral distance (m) from forward free-ball ray to trigger Receive (R)
     laneSupportCount: 2,          // Closest non-GK teammates (n) to ball carrier entering Passing Lane (L); exit n+1
-    laneRingRadii: [5.0, 9.0, 12.0], // Concentric support circle radii (m) by rank (1st=5m, 2nd=9m, 3rd=12m, +3m beyond)
+    laneRingRadii: [9.0, 14.0, 20.0], // Concentric support circle radii (m) by rank (1st=9m, 2nd=14m, 3rd=20m, +6m beyond)
     laneRadialMargin: 3.0,        // Extra radial margin (m) beyond ring R to include angular obstacles around carrier
     laneMinAngleDeg: 25,          // Min angular clearance (deg) on each side (P'-C-P* and P*-C-P'') in L (Option 1)
     freeMarkedDistance: 2.5,      // Max distance (m) to nearest opponent A1 to enter Free (F) (stay hysteresis 1.6x)
@@ -361,8 +383,16 @@ export const Config = {
     actuatorFreqMaxHz: 6.0,       // cpu-gamer-actuator FSM frequency (Hz) at 5★ skill
     actuatorFreqMinFactor: 0.25,  // 1★ skill frequency factor (linear 1★..5★ -> min..1.0)
     holdPassPressureDist: 8.5,    // Nearest opponent distance (m) triggering proactive pass in HOLD
-    holdPassMaxDist: 26.0,        // Max teammate distance (m) considered for a possession pass in HOLD
-    holdPassLaneClearance: 1.8,   // Min perpendicular opponent clearance (m) from pass segment in HOLD
+    holdPassMinDist: 5.0,         // Min teammate distance (m) considered for a low ground pass in HOLD
+    holdPassMaxDist: 30.0,        // Max teammate distance (m) considered for a low ground pass in HOLD
+    holdPassSafeMarginSec: 1.0,   // Interception time margin (s) yielding full s_lane = 1.0 in HOLD
+    holdPassMinScore: 0.55,       // Minimum unified score (0..1 + bias) required to execute a pass (Pa) in HOLD
+    holdFirstTouchBias: -0.20,    // Score bias for open-space first-touch passes (0 penalty when pressured at meeting point)
+    holdLowPassBias: 0.00,        // Fixed style bonus/malus added to low ground pass scores in HOLD
+    holdHighPassBias: -0.10,      // Fixed style bonus/malus added to high lofted pass scores in HOLD
+    holdLoftMinDist: 22.0,        // Min teammate distance (m) considered for a high lofted pass in HOLD
+    holdLoftMaxDist: 75.0,        // Max teammate distance (m) considered for a high lofted pass in HOLD
+    holdLoftMinOppDist: 2.2,      // Minimum nearest opponent distance (m) required to attempt a high lofted pass
     holdPassCooldown: 0.45,       // Min time (s) after receiving/passing before starting a new pass in HOLD
     holdEvadeMinDist: 9.0,        // Opponent distance (m) below which carrier actively evades in HOLD
     pressSwitchMargin: 2.5,       // Distance advantage (m) required to tap D and switch defender in PRESS
@@ -449,10 +479,19 @@ export const Config = {
         pushSharpness: 2.6,  // Gentler initial impulse in walking
         returnSharpness: 1.05
       },
+      joggingBall: {
+        minGap: 0.015,       // Crisp close contact ahead of peak forward toe reach (m)
+        maxGap: 0.62,        // Realistic jog push ahead of jogging stride (m)
+        peakHeight: 0.20,    // Peak height (m) during outbound parabola only
+        touchesPerCycle: 1,  // Elastic push-and-return cycles per stride period
+        pushSplit: 0.20,     // Crisp forward kick phase before long elastic return
+        pushSharpness: 4.0,  // Sharp initial burst followed by rapid deceleration
+        returnSharpness: 1.15
+      },
       runningBall: {
         minGap: 0.015,       // Crisp close contact ahead of peak forward toe reach (m)
-        maxGap: 0.62,        // Realistic sprint push ahead of running stride (m)
-        peakHeight: 0.20,    // Peak height (m) during outbound parabola only
+        maxGap: 0.80,        // Extended sprint push ahead of longer running stride (m)
+        peakHeight: 0.24,    // Peak height (m) during outbound parabola only
         touchesPerCycle: 1,  // Elastic push-and-return cycles per stride period
         pushSplit: 0.20,     // Crisp forward kick phase before long elastic return
         pushSharpness: 4.0,  // Sharp initial burst followed by rapid deceleration
@@ -611,29 +650,53 @@ export const Config = {
       elbowSwingAmplitude: 0.14,
       headPitchCompensation: -0.05
     },
+    jogging: {
+      type: 'periodic',
+      label: 'J',
+      title: 'Jogging (no ball)',
+      translationalSpeed: 4.0,
+      stepFrequency: 1.65,
+      thighSwingAmplitude: 0.82,
+      thighForwardBias: 0.14,
+      kneeSwingFlexion: 1.55,
+      kneeStanceFlexion: 0.18,
+      anklePushOffAmplitude: 0.36,
+      pelvisBobAmplitude: 0.065,
+      pelvisBounceFrequencyMultiplier: 2,
+      pelvisLean: 0.21,
+      pelvisSwayAmplitude: 0.045,
+      pelvisYawAmplitude: 0.11,
+      chestLean: 0.21,
+      chestYawAmplitude: 0.15,
+      shoulderSwingAmplitude: 0.72,
+      shoulderAbduction: 0.18,
+      elbowBaseFlexion: 1.38,
+      elbowSwingAmplitude: 0.22,
+      headPitchCompensation: -0.26
+    },
     running: {
       type: 'periodic',
       label: 'R',
       title: 'Running (no ball)',
-      translationalSpeed: 5.25,
+      translationalSpeed: 6.8,
       stepFrequency: 1.85,
-      thighSwingAmplitude: 1.04,
-      thighForwardBias: 0.20,
-      kneeSwingFlexion: 1.78,
+      thighSwingAmplitude: 1.20,
+      thighForwardBias: 0.24,
+      kneeSwingFlexion: 1.86,
       kneeStanceFlexion: 0.18,
-      anklePushOffAmplitude: 0.46,
-      pelvisBobAmplitude: 0.075,
+      anklePushOffAmplitude: 0.50,
+      pelvisBobAmplitude: 0.082,
       pelvisBounceFrequencyMultiplier: 2,
-      pelvisLean: 0.30,
-      pelvisSwayAmplitude: 0.050,
-      pelvisYawAmplitude: 0.15,
-      chestLean: 0.30,
-      chestYawAmplitude: 0.22,
-      shoulderSwingAmplitude: 1.05,
-      shoulderAbduction: 0.22,
-      elbowBaseFlexion: 1.48,
-      elbowSwingAmplitude: 0.32,
-      headPitchCompensation: -0.44
+      pelvisLean: 0.36,
+      pelvisSwayAmplitude: 0.052,
+      pelvisYawAmplitude: 0.17,
+      chestLean: 0.38,
+      chestYawAmplitude: 0.25,
+      shoulderSwingAmplitude: 1.18,
+      shoulderAbduction: 0.23,
+      elbowBaseFlexion: 1.52,
+      elbowSwingAmplitude: 0.36,
+      headPitchCompensation: -0.54
     },
     standingBall: {
       type: 'periodic',
@@ -723,12 +786,12 @@ export const Config = {
       elbowSwingAmplitude: 0.14,
       headPitchCompensation: -0.05
     },
-    runningBall: {
+    joggingBall: {
       type: 'periodic',
-      label: 'Rb',
-      title: 'Running with Ball',
+      label: 'Jb',
+      title: 'Jogging with Ball',
       hasBall: true,
-      translationalSpeed: 4.15,
+      translationalSpeed: 4.0,
       stepFrequency: 1.65,
       thighSwingAmplitude: 0.82,
       thighForwardBias: 0.14,
@@ -747,6 +810,31 @@ export const Config = {
       elbowBaseFlexion: 1.38,
       elbowSwingAmplitude: 0.22,
       headPitchCompensation: -0.26
+    },
+    runningBall: {
+      type: 'periodic',
+      label: 'Rb',
+      title: 'Running with Ball',
+      hasBall: true,
+      translationalSpeed: 5.5,
+      stepFrequency: 1.75,
+      thighSwingAmplitude: 1.02,
+      thighForwardBias: 0.18,
+      kneeSwingFlexion: 1.72,
+      kneeStanceFlexion: 0.18,
+      anklePushOffAmplitude: 0.44,
+      pelvisBobAmplitude: 0.074,
+      pelvisBounceFrequencyMultiplier: 2,
+      pelvisLean: 0.31,
+      pelvisSwayAmplitude: 0.048,
+      pelvisYawAmplitude: 0.14,
+      chestLean: 0.32,
+      chestYawAmplitude: 0.20,
+      shoulderSwingAmplitude: 0.96,
+      shoulderAbduction: 0.20,
+      elbowBaseFlexion: 1.46,
+      elbowSwingAmplitude: 0.28,
+      headPitchCompensation: -0.44
     },
     groundBack: {
       type: 'periodic',
@@ -791,40 +879,58 @@ export const Config = {
     'standingWide->standing': { duration: 0.52, arcDip: 0.0, customCurve: 'stepWideStance' },
     'standing->standingKneeling': { duration: 0.78, arcDip: 0.0, customCurve: 'kneelFromStanding', maxTurnRate: 0.0 },
     'standingKneeling->standing': { duration: 0.72, arcDip: 0.0, customCurve: 'standUpFromKneeling', maxTurnRate: 0.0 },
+    'standing->jogging': { duration: 0.38, arcDip: 0.0, customCurve: 'launchStandToMove' },
+    'jogging->standing': { duration: 0.50, arcDip: 0.0, customCurve: 'brakeRunToStand' },
+    'walking->jogging':  { duration: 0.34, arcDip: 0.0, customCurve: 'shiftGait' },
+    'jogging->walking':  { duration: 0.38, arcDip: 0.0, customCurve: 'shiftGait' },
+    'jogging->running':  { duration: 0.32, arcDip: 0.0, customCurve: 'shiftGait' },
+    'running->jogging':  { duration: 0.38, arcDip: 0.0, customCurve: 'shiftGait' },
     'walking->running':  { duration: 0.36, arcDip: 0.0, customCurve: 'shiftGait' },
-    'running->walking':  { duration: 0.38, arcDip: 0.030 },
+    'running->walking':  { duration: 0.44, arcDip: 0.0, customCurve: 'shiftGait' },
     'standing->running': { duration: 0.42, arcDip: 0.0, customCurve: 'launchStandToMove' },
     'running->standing': { duration: 0.58, arcDip: 0.0, customCurve: 'brakeRunToStand' },
 
     'standingBall->walkingBall': { duration: 0.36, arcDip: 0.0, customCurve: 'launchStandToMove' },
     'walkingBall->standingBall': { duration: 0.42, arcDip: 0.030 },
+    'standingBall->joggingBall': { duration: 0.38, arcDip: 0.0, customCurve: 'launchStandToMove' },
+    'joggingBall->standingBall': { duration: 0.48, arcDip: 0.042 },
+    'walkingBall->joggingBall':  { duration: 0.34, arcDip: 0.0, customCurve: 'shiftGait' },
+    'joggingBall->walkingBall':  { duration: 0.38, arcDip: 0.0, customCurve: 'shiftGait' },
+    'joggingBall->runningBall':  { duration: 0.32, arcDip: 0.0, customCurve: 'shiftGait' },
+    'runningBall->joggingBall':  { duration: 0.38, arcDip: 0.0, customCurve: 'shiftGait' },
     'standingBall->runningBall': { duration: 0.42, arcDip: 0.0, customCurve: 'launchStandToMove' },
     'runningBall->standingBall': { duration: 0.52, arcDip: 0.050 },
     'walkingBall->runningBall':  { duration: 0.36, arcDip: 0.0, customCurve: 'shiftGait' },
-    'runningBall->walkingBall':  { duration: 0.38, arcDip: 0.030 },
+    'runningBall->walkingBall':  { duration: 0.44, arcDip: 0.0, customCurve: 'shiftGait' },
 
     'standing->groundBack': FALL_TO_GROUND_BACK_TRANSITION,
     'walking->groundBack':  FALL_TO_GROUND_BACK_TRANSITION,
+    'jogging->groundBack':  FALL_TO_GROUND_BACK_TRANSITION,
     'running->groundBack':  FALL_TO_GROUND_BACK_TRANSITION,
     'standing->groundFront': FALL_TO_GROUND_FRONT_TRANSITION,
     'walking->groundFront':  FALL_WALK_TO_GROUND_FRONT_TRANSITION,
+    'jogging->groundFront':  FALL_JOG_TO_GROUND_FRONT_TRANSITION,
     'running->groundFront':  FALL_RUN_TO_GROUND_FRONT_TRANSITION,
 
     'standingBall->groundBack':  FALL_TO_GROUND_BACK_TRANSITION,
     'walkingBall->groundBack':   FALL_TO_GROUND_BACK_TRANSITION,
+    'joggingBall->groundBack':   FALL_TO_GROUND_BACK_TRANSITION,
     'runningBall->groundBack':   FALL_TO_GROUND_BACK_TRANSITION,
     'standingControlBall->groundBack':   FALL_TO_GROUND_BACK_TRANSITION,
     'standingJugglingBall->groundBack':  FALL_TO_GROUND_BACK_TRANSITION,
     'standingBall->groundFront': FALL_TO_GROUND_FRONT_TRANSITION,
     'walkingBall->groundFront':  FALL_WALK_TO_GROUND_FRONT_TRANSITION,
+    'joggingBall->groundFront':  FALL_JOG_TO_GROUND_FRONT_TRANSITION,
     'runningBall->groundFront':  FALL_RUN_TO_GROUND_FRONT_TRANSITION,
     'standingControlBall->groundFront':  FALL_TO_GROUND_FRONT_TRANSITION,
     'standingJugglingBall->groundFront': FALL_TO_GROUND_FRONT_TRANSITION,
 
     'standing->standingBall': TRAP_TO_STANDING_BALL_TRANSITION,
     'walking->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,
+    'jogging->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,
     'running->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,
     'walking->walkingBall':   TRAP_IN_MOTION_TRANSITION,
+    'jogging->joggingBall':   TRAP_IN_MOTION_TRANSITION,
     'running->runningBall':   TRAP_IN_MOTION_TRANSITION,
 
     'standingBall->standingControlBall': { duration: 0.42, arcDip: 0.0, customCurve: 'stepBallControl' },
@@ -834,18 +940,23 @@ export const Config = {
 
     'standing->standing':     FIRST_TOUCH_KICK_TRANSITION,
     'walking->walking':       FIRST_TOUCH_KICK_TRANSITION,
+    'jogging->jogging':       FIRST_TOUCH_KICK_TRANSITION,
     'running->running':       FIRST_TOUCH_RUN_KICK_TRANSITION,
 
     'standingBall->standing': RELEASE_BALL_TRANSITION,
     'walkingBall->walking':   RELEASE_BALL_TRANSITION,
     'walkingBall->standing':  RELEASE_BALL_TRANSITION,
+    'joggingBall->jogging':   RELEASE_BALL_TRANSITION,
+    'joggingBall->walking':   RELEASE_BALL_TRANSITION,
+    'joggingBall->standing':  RELEASE_BALL_TRANSITION,
     'runningBall->running':   RELEASE_BALL_TRANSITION,
+    'runningBall->jogging':   RELEASE_BALL_TRANSITION,
     'runningBall->walking':   RELEASE_BALL_TRANSITION,
     'runningBall->standing':  RELEASE_BALL_TRANSITION,
 
     'groundBack->standing': { duration: 1.15, arcDip: 0.0, customCurve: 'standUpFromBack', maxTurnRate: 0.0 },
     'groundFront->standing': { duration: 1.55, arcDip: 0.0, customCurve: 'standUpFromFront', maxTurnRate: 0.0 },
-    'groundFront->running': { duration: 1.18, arcDip: 0.0, customCurve: 'standUpFromFrontToRun', maxTurnRate: 0.0 }
+    'groundFront->jogging': { duration: 1.18, arcDip: 0.0, customCurve: 'standUpFromFrontToJog', maxTurnRate: 0.0 }
   },
   // Single mannequin spawn configuration
   mannequins: [

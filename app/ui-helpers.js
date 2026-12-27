@@ -1,4 +1,11 @@
 import { Config } from './config.js';
+import { KEYMAP_PRESETS } from './input.js';
+
+export const HUMAN_INPUT_MODE_OPTIONS = [
+  { key: 'wasd',     label: 'WASD' },
+  { key: 'arrows',   label: 'Arrows' },
+  { key: 'gamepad1', label: 'Gamepad 1' }
+];
 
 export function createControlSection(title) {
   const section = document.createElement('section');
@@ -488,4 +495,220 @@ export function buildRandomizeUniformSection(scopeLabel, { onRandomize, onUnifor
   btnRow.appendChild(uniformBtn);
   section.appendChild(btnRow);
   return { section, randomizeBtn, uniformBtn };
+}
+
+/**
+ * Reusable human-gamer Controls selector + live Keyboard / Gamepad 1 diagram widget
+ * shared between the Play and Tactics tabs (supports disabling modes occupied by another team).
+ */
+export function buildHumanControlsWidget({ onSelectMode, showHint = true, compact = false } = {}) {
+  const wrapper = document.createElement('div');
+  wrapper.className = compact ? 'space-y-1.5' : 'space-y-2';
+
+  const presetRow = document.createElement('div');
+  presetRow.className = 'flex gap-1';
+  const modeButtons = {};
+  HUMAN_INPUT_MODE_OPTIONS.forEach((opt) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = opt.label;
+    btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      onSelectMode?.(opt.key);
+    });
+    presetRow.appendChild(btn);
+    modeButtons[opt.key] = btn;
+  });
+  wrapper.appendChild(presetRow);
+
+  // 1A. Visual Keyboard D-pad + Action keycaps diagram
+  const keyboardDiagramEl = document.createElement('div');
+  keyboardDiagramEl.className = 'p-2 rounded-md bg-white border border-slate-200/80 flex items-center justify-between gap-2';
+
+  const dpadGrid = document.createElement('div');
+  dpadGrid.className = 'grid grid-cols-3 gap-1 w-24 shrink-0';
+  const keycapEls = {};
+  [null, 'up', null, 'left', 'down', 'right'].forEach((slot) => {
+    if (!slot) {
+      dpadGrid.appendChild(document.createElement('div'));
+      return;
+    }
+    const cap = document.createElement('div');
+    cap.className = 'h-6 rounded border border-slate-300 bg-slate-100 text-[10px] font-bold text-slate-700 flex items-center justify-center shadow-[0_1px_0_#cbd5e1] transition-colors';
+    dpadGrid.appendChild(cap);
+    keycapEls[slot] = cap;
+  });
+
+  const actionsCol = document.createElement('div');
+  actionsCol.className = 'flex-1 space-y-1';
+  [
+    { key: 'pass',         badge: 'A', label: 'Pass' },
+    { key: 'shoot',        badge: 'B', label: 'Shoot' },
+    { key: 'sprint',       badge: 'C', label: 'Sprint' },
+    { key: 'switchPlayer', badge: 'D', label: 'Switch' }
+  ].forEach((act) => {
+    const row = document.createElement('div');
+    row.className = 'flex items-center justify-between gap-1.5';
+    const desc = document.createElement('span');
+    desc.className = 'text-[10px] font-medium text-slate-500';
+    desc.textContent = `${act.badge} · ${act.label}`;
+    const cap = document.createElement('div');
+    cap.className = 'min-w-[38px] h-5 px-1.5 rounded border border-slate-300 bg-slate-100 text-[10px] font-bold text-slate-700 flex items-center justify-center shadow-[0_1px_0_#cbd5e1] transition-colors';
+    keycapEls[act.key] = cap;
+    row.appendChild(desc);
+    row.appendChild(cap);
+    actionsCol.appendChild(row);
+  });
+
+  keyboardDiagramEl.appendChild(dpadGrid);
+  keyboardDiagramEl.appendChild(actionsCol);
+  wrapper.appendChild(keyboardDiagramEl);
+
+  // 1B. Visual Gamepad 1 L-Stick + B0 / B2 / B7 / B4 diagram
+  const gamepadDiagramEl = document.createElement('div');
+  gamepadDiagramEl.className = 'p-2 rounded-md bg-white border border-slate-200/80 space-y-1.5 hidden';
+
+  const padStatusRow = document.createElement('div');
+  padStatusRow.className = 'flex items-center gap-1.5 text-[10px] text-slate-500 truncate';
+  const padStatusDotEl = document.createElement('span');
+  padStatusDotEl.className = 'w-2 h-2 rounded-full bg-amber-400 shrink-0';
+  const padStatusTextEl = document.createElement('span');
+  padStatusTextEl.className = 'truncate';
+  padStatusTextEl.textContent = 'Press any button on Gamepad 1...';
+  padStatusRow.appendChild(padStatusDotEl);
+  padStatusRow.appendChild(padStatusTextEl);
+  gamepadDiagramEl.appendChild(padStatusRow);
+
+  const padMainRow = document.createElement('div');
+  padMainRow.className = 'flex items-center justify-between gap-3';
+
+  const stickCol = document.createElement('div');
+  stickCol.className = 'flex flex-col items-center gap-0.5 shrink-0 pl-1';
+  const stickWell = document.createElement('div');
+  stickWell.className = 'relative w-14 h-14 rounded-full border border-slate-300 bg-slate-100/90 flex items-center justify-center';
+  const crossH = document.createElement('div');
+  crossH.className = 'absolute inset-x-2 h-px bg-slate-200';
+  const crossV = document.createElement('div');
+  crossV.className = 'absolute inset-y-2 w-px bg-slate-200';
+  const padStickDotEl = document.createElement('div');
+  padStickDotEl.className = 'w-4 h-4 rounded-full bg-slate-400 border border-white shadow-xs transition-colors';
+  stickWell.appendChild(crossH);
+  stickWell.appendChild(crossV);
+  stickWell.appendChild(padStickDotEl);
+  const stickLbl = document.createElement('span');
+  stickLbl.className = 'text-[9px] font-semibold uppercase tracking-wider text-slate-400';
+  stickLbl.textContent = 'L-Stick';
+  stickCol.appendChild(stickWell);
+  stickCol.appendChild(stickLbl);
+
+  const padBtnsCol = document.createElement('div');
+  padBtnsCol.className = 'flex-1 space-y-1';
+  const padButtonEls = {};
+  [
+    { key: 'pass',         badge: 'A · Pass',   cap: 'B0', shape: 'rounded-full w-7' },
+    { key: 'shoot',        badge: 'B · Shoot',  cap: 'B2', shape: 'rounded-full w-7' },
+    { key: 'sprint',       badge: 'C · Sprint', cap: 'B7', shape: 'rounded-md px-2' },
+    { key: 'switchPlayer', badge: 'D · Switch', cap: 'B4', shape: 'rounded-md px-2' }
+  ].forEach((act) => {
+    const row = document.createElement('div');
+    row.className = 'flex items-center justify-between gap-1.5';
+    const desc = document.createElement('span');
+    desc.className = 'text-[10px] font-medium text-slate-500';
+    desc.textContent = act.badge;
+    const cap = document.createElement('div');
+    cap.textContent = act.cap;
+    cap.dataset.shape = act.shape;
+    cap.className = `${act.shape} h-5 border border-slate-300 bg-slate-100 text-[10px] font-bold text-slate-700 flex items-center justify-center shadow-[0_1px_0_#cbd5e1] transition-colors`;
+    padButtonEls[act.key] = cap;
+    row.appendChild(desc);
+    row.appendChild(cap);
+    padBtnsCol.appendChild(row);
+  });
+
+  padMainRow.appendChild(stickCol);
+  padMainRow.appendChild(padBtnsCol);
+  gamepadDiagramEl.appendChild(padMainRow);
+  wrapper.appendChild(gamepadDiagramEl);
+
+  if (showHint) {
+    const hint = document.createElement('p');
+    hint.className = 'text-[10px] leading-snug text-slate-500';
+    hint.textContent = 'Hold A/B to charge (or near free ball for 1st-touch) · Steer L/R · Pull back to loft · D: Switch · 2×C in Sb: Juggle.';
+    wrapper.appendChild(hint);
+  }
+
+  const updateGamepadBadge = (gamepadProvider) => {
+    if (!gamepadProvider) return;
+    if (gamepadProvider.connected) {
+      padStatusDotEl.className = 'w-2 h-2 rounded-full bg-emerald-500 shrink-0';
+      const shortName = (gamepadProvider.gamepadId || '').replace(/\s*\(.*?\)\s*/g, ' ').trim() || 'Gamepad 1';
+      padStatusTextEl.textContent = shortName;
+      padStatusTextEl.title = gamepadProvider.gamepadId || 'Gamepad 1';
+    } else {
+      padStatusDotEl.className = 'w-2 h-2 rounded-full bg-amber-400 shrink-0';
+      padStatusTextEl.textContent = 'Press any button on Gamepad 1...';
+      padStatusTextEl.title = 'No active gamepad detected yet';
+    }
+  };
+
+  const sync = (selectedMode, { disabledModes = null, disabledReason = 'In use by the other team', gamepadProvider = null } = {}) => {
+    for (const opt of HUMAN_INPUT_MODE_OPTIONS) {
+      const btn = modeButtons[opt.key];
+      const isDisabled = Boolean(disabledModes && disabledModes.has(opt.key) && opt.key !== selectedMode);
+      btn.disabled = isDisabled;
+      if (isDisabled) {
+        btn.title = `${opt.label} (${disabledReason})`;
+        btn.className = 'flex-1 py-1 text-[11px] font-medium rounded border border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed';
+      } else {
+        btn.title = `Control with ${opt.label}`;
+        styleToggleButton(btn, opt.key === selectedMode, 'flex-1 py-1');
+      }
+    }
+
+    const isGamepad = selectedMode === 'gamepad1';
+    keyboardDiagramEl.classList.toggle('hidden', isGamepad);
+    gamepadDiagramEl.classList.toggle('hidden', !isGamepad);
+
+    if (!isGamepad) {
+      const preset = KEYMAP_PRESETS[selectedMode] || KEYMAP_PRESETS.wasd;
+      for (const [key, el] of Object.entries(keycapEls)) {
+        el.textContent = preset.keys[key]?.cap || '';
+      }
+    } else {
+      updateGamepadBadge(gamepadProvider);
+    }
+  };
+
+  const updateLive = (selectedMode, input, gamepadProvider = null) => {
+    const active = input?.activeActions || {};
+    if (selectedMode === 'gamepad1') {
+      updateGamepadBadge(gamepadProvider);
+      const sx = (input?.stickX || 0) * 18;
+      const sy = (input?.stickY || 0) * 18;
+      padStickDotEl.style.transform = `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px)`;
+      padStickDotEl.className = input?.hasMove
+        ? 'w-4 h-4 rounded-full bg-slate-900 border border-white shadow-xs transition-colors'
+        : 'w-4 h-4 rounded-full bg-slate-400 border border-white shadow-xs transition-colors';
+      for (const [key, el] of Object.entries(padButtonEls)) {
+        const pressed = Boolean(active[key]);
+        const shape = el.dataset.shape || 'rounded-full w-7';
+        el.className = pressed
+          ? `${shape} h-5 border border-slate-900 bg-slate-900 text-[10px] font-bold text-white flex items-center justify-center transition-colors`
+          : `${shape} h-5 border border-slate-300 bg-slate-100 text-[10px] font-bold text-slate-700 flex items-center justify-center shadow-[0_1px_0_#cbd5e1] transition-colors`;
+      }
+    } else {
+      for (const [key, el] of Object.entries(keycapEls)) {
+        const pressed = Boolean(active[key]);
+        el.className = key === 'pass' || key === 'shoot' || key === 'sprint' || key === 'switchPlayer'
+          ? (pressed
+              ? 'min-w-[38px] h-5 px-1.5 rounded border border-slate-900 bg-slate-900 text-[10px] font-bold text-white flex items-center justify-center transition-colors'
+              : 'min-w-[38px] h-5 px-1.5 rounded border border-slate-300 bg-slate-100 text-[10px] font-bold text-slate-700 flex items-center justify-center shadow-[0_1px_0_#cbd5e1] transition-colors')
+          : (pressed
+              ? 'h-6 rounded border border-slate-900 bg-slate-900 text-[10px] font-bold text-white flex items-center justify-center transition-colors'
+              : 'h-6 rounded border border-slate-300 bg-slate-100 text-[10px] font-bold text-slate-700 flex items-center justify-center shadow-[0_1px_0_#cbd5e1] transition-colors');
+      }
+    }
+  };
+
+  return { element: wrapper, modeButtons, sync, updateLive, updateGamepadBadge };
 }

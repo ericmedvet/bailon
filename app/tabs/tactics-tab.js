@@ -4,6 +4,7 @@ import { Mannequin } from '../mannequin.js';
 import { Ball } from '../ball.js';
 import { createActivePlayerRing, createHeightScaledBallRing } from '../renderer.js';
 import { CollisionEngine } from '../collisions.js';
+import { KeyboardInputProvider, GamepadInputProvider } from '../input.js';
 import { PlayerController, selectProbableReceiver, selectManualSwitchPlayer } from '../player.js';
 import { SOUND_EVENTS } from '../sound.js';
 import {
@@ -18,7 +19,9 @@ import {
   createControlSection,
   styleToggleButton,
   buildRandomMannequinProfile,
-  buildRandomizeUniformSection
+  buildRandomizeUniformSection,
+  HUMAN_INPUT_MODE_OPTIONS,
+  buildHumanControlsWidget
 } from '../ui-helpers.js';
 
 const TACTICS_SVG_NS = 'http://www.w3.org/2000/svg';
@@ -112,22 +115,48 @@ export class TacticsTab {
       B: DEFAULT_FORMATION_ID
     };
     this.teamGamerModes = {
-      A: 'off', // 'off' | 'cpu' | 'human' (human reserved for later)
+      A: 'off', // 'off' | 'cpu' | 'human'
       B: 'off'
     };
     this.teamCpuSkills = {
       A: Config.cpuGamer?.defaultSkill ?? 3,
       B: Config.cpuGamer?.defaultSkill ?? 3
     };
+    this.teamCpuPassBiases = {
+      A: {
+        low: Config.cpuGamer?.holdLowPassBias ?? 0.00,
+        high: Config.cpuGamer?.holdHighPassBias ?? -0.10
+      },
+      B: {
+        low: Config.cpuGamer?.holdLowPassBias ?? 0.00,
+        high: Config.cpuGamer?.holdHighPassBias ?? -0.10
+      }
+    };
+    this.teamHumanInputModes = {
+      A: 'gamepad1', // 'wasd' | 'arrows' | 'gamepad1'
+      B: 'wasd'
+    };
     this.cpuGamers = {
       A: new CpuGamer(this.teamCpuSkills.A),
       B: new CpuGamer(this.teamCpuSkills.B)
+    };
+    this.humanProviders = {
+      wasd: new KeyboardInputProvider('wasd'),
+      arrows: new KeyboardInputProvider('arrows'),
+      gamepad1: new GamepadInputProvider(0, {
+        onConnectionChange: () => this.#syncHumanGamepadBadges()
+      })
+    };
+    this.teamHumanState = {
+      A: this.#createHumanTeamState(),
+      B: this.#createHumanTeamState()
     };
     this.teamActiveActors = { A: null, B: null };
 
     this.possessionTeam = 'A'; // 'A' | 'B'
     this.ballWorldPos = { x: 0, z: 0 };
     this.ballCarrierActor = null;
+    this._firstTouchKickerActor = null;
     this.passTrajectory = null; // { startX, startZ, endX, endZ } | null
     this.hoveredRoleCode = null;
     this.showTargetLines = true;
@@ -146,10 +175,15 @@ export class TacticsTab {
 
     this.rootEl = null;
     this.overlayRoot = null;
+    this.humanHudRoot = null;
+    this.humanFloatingMeters = { A: null, B: null };
     this.formationButtons = { A: {}, B: {} };
     this.gamerModeButtons = { A: {}, B: {} };
     this.cpuSkillRows = { A: null, B: null };
     this.cpuSkillButtons = { A: {}, B: {} };
+    this.cpuBiasControls = { A: {}, B: {} };
+    this.humanControlsWraps = { A: null, B: null };
+    this.humanControlsWidgets = { A: null, B: null };
     this.possessionButtons = {};
     this.overlayToggleButtons = {};
     this.miniSvg = null;
@@ -167,6 +201,82 @@ export class TacticsTab {
     this._lastClickMeta = null;
   }
 
+  #createHumanTeamState() {
+    return {
+      prevSwitchPressed: false,
+      autoSwitchPending: false,
+      autoSwitchTimer: 0,
+      autoSwitchKickerId: null,
+      stickLatch: null,
+      lastRawInput: null
+    };
+  }
+
+  #getOtherTeamId(teamId) {
+    return teamId === 'A' ? 'B' : 'A';
+  }
+
+  #ensureExclusiveHumanInputMode(teamId) {
+    const other = this.#getOtherTeamId(teamId);
+    if (this.teamGamerModes[teamId] !== 'human' || this.teamGamerModes[other] !== 'human') return;
+    if (this.teamHumanInputModes[teamId] !== this.teamHumanInputModes[other]) return;
+    const free = HUMAN_INPUT_MODE_OPTIONS.find((opt) => opt.key !== this.teamHumanInputModes[other]);
+    if (free) {
+      this.teamHumanInputModes[teamId] = free.key;
+    }
+  }
+
+  #syncHumanInputProviders() {
+    const activeModes = new Set();
+    if (this.isActive) {
+      for (const tid of ['A', 'B']) {
+        if (this.teamGamerModes[tid] === 'human') {
+          activeModes.add(this.teamHumanInputModes[tid]);
+        }
+      }
+    }
+    for (const [mode, provider] of Object.entries(this.humanProviders)) {
+      provider.setEnabled(activeModes.has(mode));
+    }
+  }
+
+  #syncHumanGamepadBadges() {
+    for (const tid of ['A', 'B']) {
+      this.humanControlsWidgets[tid]?.updateGamepadBadge(this.humanProviders.gamepad1);
+    }
+  }
+
+  #buildHumanHudOverlay() {
+    this.humanHudRoot = document.createElement('div');
+    this.humanHudRoot.className = 'pointer-events-none absolute inset-0 overflow-hidden select-none z-20 hidden';
+
+    for (const teamId of ['A', 'B']) {
+      const box = document.createElement('div');
+      box.className = 'absolute flex flex-col gap-0.5 w-14 -translate-x-1/2 -translate-y-full hidden';
+
+      const makeMiniBar = (fillClass) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'p-0.5 rounded bg-slate-900/75 border border-white/25 shadow-xs';
+        const track = document.createElement('div');
+        track.className = 'w-full h-1 rounded-full bg-white/25 overflow-hidden';
+        const fill = document.createElement('div');
+        fill.className = `h-full rounded-full ${fillClass}`;
+        fill.style.width = '0%';
+        track.appendChild(fill);
+        wrap.appendChild(track);
+        return { wrap, fill };
+      };
+
+      const powerBar = makeMiniBar('bg-sky-400');
+      const staminaBar = makeMiniBar('bg-emerald-500');
+      powerBar.wrap.classList.add('hidden');
+      box.appendChild(powerBar.wrap);
+      box.appendChild(staminaBar.wrap);
+      this.humanHudRoot.appendChild(box);
+      this.humanFloatingMeters[teamId] = { box, powerBar, staminaBar };
+    }
+  }
+
   mount(container) {
     if (!this.rootEl) {
       this.rootEl = document.createElement('div');
@@ -177,10 +287,25 @@ export class TacticsTab {
       this.overlayRoot = document.createElement('div');
       this.overlayRoot.className = 'pointer-events-none absolute inset-0 overflow-hidden select-none z-10 hidden';
     }
+    if (!this.humanHudRoot) {
+      this.#buildHumanHudOverlay();
+    }
     if (!this.unsubscribeParams && this.paramRegistry) {
       this.unsubscribeParams = this.paramRegistry.subscribe((id) => {
         if (id === '*' || id.startsWith('formations.')) {
           this.#syncMiniPitch();
+        }
+        if (id === '*' || id === 'cpuGamer.holdLowPassBias' || id === 'cpuGamer.holdHighPassBias') {
+          for (const tid of ['A', 'B']) {
+            if (id === '*' || id === 'cpuGamer.holdLowPassBias') {
+              this.teamCpuPassBiases[tid].low = Config.cpuGamer?.holdLowPassBias ?? 0.00;
+            }
+            if (id === '*' || id === 'cpuGamer.holdHighPassBias') {
+              this.teamCpuPassBiases[tid].high = Config.cpuGamer?.holdHighPassBias ?? -0.10;
+            }
+            this.cpuGamers[tid].setPassBiases(this.teamCpuPassBiases[tid]);
+          }
+          this.syncUI();
         }
       });
     }
@@ -213,8 +338,12 @@ export class TacticsTab {
     if (viewport && this.overlayRoot && !this.overlayRoot.parentNode) {
       viewport.appendChild(this.overlayRoot);
     }
+    if (viewport && this.humanHudRoot && !this.humanHudRoot.parentNode) {
+      viewport.appendChild(this.humanHudRoot);
+    }
 
     this.isActive = true;
+    this.#syncHumanInputProviders();
     this.#setSceneObjectsVisible(true);
     this.onReset();
     this.syncUI();
@@ -222,6 +351,7 @@ export class TacticsTab {
 
   onDeactivate() {
     this.isActive = false;
+    this.#syncHumanInputProviders();
     this.#setSceneObjectsVisible(false);
     this.sceneRenderer.setFieldDimensions(Config.field.length, Config.field.width);
 
@@ -236,6 +366,7 @@ export class TacticsTab {
     this.collisionEngine.reset();
     this.collisionCount = 0;
     this.ballCarrierActor = null;
+    this._firstTouchKickerActor = null;
     this.passTrajectory = null;
     this._lastClickMeta = null;
 
@@ -285,8 +416,10 @@ export class TacticsTab {
     this.teamActiveActors = { A: null, B: null };
     for (const teamId of ['A', 'B']) {
       this.cpuGamers[teamId].setSkill(this.teamCpuSkills[teamId]);
+      this.cpuGamers[teamId].setPassBiases(this.teamCpuPassBiases[teamId]);
       this.cpuGamers[teamId].reset(teamId === this.possessionTeam);
-      if (this.teamGamerModes[teamId] === 'cpu') {
+      this.teamHumanState[teamId] = this.#createHumanTeamState();
+      if (this.teamGamerModes[teamId] === 'cpu' || this.teamGamerModes[teamId] === 'human') {
         this.teamActiveActors[teamId] = this.#pickInitialCpuActor(teamId);
       }
     }
@@ -336,6 +469,53 @@ export class TacticsTab {
     if (nextActor) this.#syncActorBadge(nextActor);
   }
 
+  #schedulePostReleaseReceiverSwitch(kickerActor) {
+    if (!kickerActor) return;
+    const teamId = kickerActor.teamId;
+    const mode = this.teamGamerModes[teamId];
+    if (mode !== 'cpu' && mode !== 'human') return;
+
+    const pose = kickerActor.mannequin.poseController.currentPose;
+    const nextPose = kickerActor.mannequin.poseController.transition?.toPose || pose;
+    const fell =
+      pose === 'groundBack' || pose === 'groundFront' ||
+      nextPose === 'groundBack' || nextPose === 'groundFront';
+
+    if (mode === 'human') {
+      const hState = this.teamHumanState[teamId];
+      if (!fell && this.tacticsBall) {
+        hState.autoSwitchPending = true;
+        hState.autoSwitchTimer = 0.22;
+        hState.autoSwitchKickerId = kickerActor.id;
+      } else {
+        hState.autoSwitchPending = false;
+        const nextDef = this.#pickInitialCpuActor(teamId);
+        if (nextDef) this.#setTeamActiveActor(teamId, nextDef);
+      }
+    } else if (!fell && this.tacticsBall) {
+      const tmSnaps = this.actors
+        .filter((a) => a.teamId === teamId)
+        .map((a) => ({
+          id: a.id,
+          actor: a,
+          x: a.mannequin.rootPosition.x,
+          z: a.mannequin.rootPosition.z
+        }));
+      const receiver = selectProbableReceiver(
+        this.tacticsBall.freePosition,
+        this.tacticsBall.freeVelocity,
+        tmSnaps,
+        { kickerId: kickerActor.id }
+      );
+      if (receiver?.actor) {
+        this.#setTeamActiveActor(teamId, receiver.actor);
+      }
+    } else {
+      const nextDef = this.#pickInitialCpuActor(teamId);
+      if (nextDef) this.#setTeamActiveActor(teamId, nextDef);
+    }
+  }
+
   #handleCarrierReleasedBall() {
     if (!this.ballCarrierActor) return;
     const dropped = this.ballCarrierActor;
@@ -347,38 +527,7 @@ export class TacticsTab {
       fieldWidth: this.fieldWidth
     });
 
-    const teamId = dropped.teamId;
-    if (this.teamGamerModes[teamId] === 'cpu') {
-      const pose = dropped.mannequin.poseController.currentPose;
-      const nextPose = dropped.mannequin.poseController.transition?.toPose || pose;
-      const fell =
-        pose === 'groundBack' || pose === 'groundFront' ||
-        nextPose === 'groundBack' || nextPose === 'groundFront';
-
-      if (!fell && this.tacticsBall) {
-        const tmSnaps = this.actors
-          .filter((a) => a.teamId === teamId && a.role.line !== 'gk')
-          .map((a) => ({
-            id: a.id,
-            actor: a,
-            x: a.mannequin.rootPosition.x,
-            z: a.mannequin.rootPosition.z
-          }));
-        const receiver = selectProbableReceiver(
-          this.tacticsBall.freePosition,
-          this.tacticsBall.freeVelocity,
-          tmSnaps,
-          { kickerId: dropped.id }
-        );
-        if (receiver?.actor) {
-          this.#setTeamActiveActor(teamId, receiver.actor);
-        }
-      } else {
-        const nextDef = this.#pickInitialCpuActor(teamId);
-        if (nextDef) this.#setTeamActiveActor(teamId, nextDef);
-      }
-    }
-
+    this.#schedulePostReleaseReceiverSwitch(dropped);
     this.#syncActorBadge(dropped);
   }
 
@@ -421,12 +570,16 @@ export class TacticsTab {
     const halfL = this.fieldLength * 0.5 - 0.5;
     const halfW = this.fieldWidth * 0.5 - 0.5;
 
-    // 1. Step ball (free physics during virtual/CPU pass, or attached to ballCarrierActor)
+    // 1. Step ball (free physics during virtual/CPU/Human pass, or attached to ballCarrierActor / first-touch kicker)
     if (this.tacticsBall) {
       this.tacticsBall.update(dt);
       if (this.tacticsBall.mode === 'free') {
         if (this.ballCarrierActor) {
           this.#handleCarrierReleasedBall();
+        } else if (this._firstTouchKickerActor) {
+          const ftKicker = this._firstTouchKickerActor;
+          this._firstTouchKickerActor = null;
+          this.#schedulePostReleaseReceiverSwitch(ftKicker);
         }
         this.ballWorldPos.x = this.tacticsBall.freePosition.x;
         this.ballWorldPos.z = this.tacticsBall.freePosition.z;
@@ -437,12 +590,21 @@ export class TacticsTab {
       } else if (this.ballCarrierActor) {
         this.ballWorldPos.x = this.ballCarrierActor.mannequin.rootPosition.x;
         this.ballWorldPos.z = this.ballCarrierActor.mannequin.rootPosition.z;
+      } else if (this.tacticsBall.owner) {
+        const ftActor = this.actors.find((a) => a.mannequin === this.tacticsBall.owner);
+        if (ftActor) {
+          this._firstTouchKickerActor = ftActor;
+          this.possessionTeam = ftActor.teamId;
+          this.ballWorldPos.x = ftActor.mannequin.rootPosition.x;
+          this.ballWorldPos.z = ftActor.mannequin.rootPosition.z;
+        }
       }
     }
 
-    // Ensure every CPU-controlled team always has a valid active actor (carrier if in control)
+    // Ensure every active gamer team (CPU or Human) always has a valid active actor (carrier if in control)
     for (const teamId of ['A', 'B']) {
-      if (this.teamGamerModes[teamId] !== 'cpu') {
+      const mode = this.teamGamerModes[teamId];
+      if (mode !== 'cpu' && mode !== 'human') {
         this.teamActiveActors[teamId] = null;
         continue;
       }
@@ -480,56 +642,144 @@ export class TacticsTab {
       ? this.ballCarrierActor.mannequin.rootPosition
       : null;
 
-    // 2b. Step active cpu-gamer(s) and resolve any manual switch (D) requests
-    const cpuInputsByTeam = { A: null, B: null };
+    // 2b. Step active team gamer(s) (CPU or Human) and resolve manual (D) / auto player switching
+    const gamerInputsByTeam = { A: null, B: null };
     for (const teamId of ['A', 'B']) {
-      if (this.teamGamerModes[teamId] !== 'cpu') continue;
+      const mode = this.teamGamerModes[teamId];
+      if (mode !== 'cpu' && mode !== 'human') continue;
       const activeActor = this.teamActiveActors[teamId];
       if (!activeActor) continue;
 
       const oppTeamId = teamId === 'A' ? 'B' : 'A';
       const teamHasBallControl = Boolean(this.ballCarrierActor && this.ballCarrierActor.teamId === teamId);
       const activeHasBall = activeActor === this.ballCarrierActor;
-      const obs = {
-        teamSide: activeActor.teamSide,
-        hasTeamPossession: teamId === this.possessionTeam,
-        teamHasBallControl,
-        activeHasBall,
-        ballPos: { x: this.ballWorldPos.x, z: this.ballWorldPos.z },
-        ballVel: ballVelWorld,
-        ballCarrierPos: ballCarrierWorldPos
-          ? { x: ballCarrierWorldPos.x, z: ballCarrierWorldPos.z }
-          : null,
-        activePlayer: {
-          id: activeActor.id,
-          x: activeActor.mannequin.rootPosition.x,
-          z: activeActor.mannequin.rootPosition.z,
-          heading: activeActor.mannequin.heading,
-          speed: Math.abs(activeActor.mannequin.lastTranslationalSpeed || 0),
-          isGk: activeActor.role.line === 'gk',
-          sprintSpeed: getMannequinSprintSpeed(activeActor.mannequin)
-        },
-        teammates: teamSnapshots[teamId],
-        opponents: teamSnapshots[oppTeamId],
-        fieldLength: this.fieldLength,
-        fieldWidth: this.fieldWidth
-      };
 
-      const cpuInput = this.cpuGamers[teamId].step(dt, obs);
-      if (cpuInput.switchPlayer && !teamHasBallControl) {
-        const controllable = teamSnapshots[teamId].filter((tm) => !tm.isGk);
-        const switched = selectManualSwitchPlayer(this.ballWorldPos, controllable, {
-          activePlayerId: activeActor.id,
-          teamHasBallControl
-        });
-        if (switched?.actor && switched.actor !== activeActor) {
-          this.#setTeamActiveActor(teamId, switched.actor);
+      if (mode === 'cpu') {
+        const obs = {
+          teamSide: activeActor.teamSide,
+          hasTeamPossession: teamId === this.possessionTeam,
+          teamHasBallControl,
+          activeHasBall,
+          ballPos: {
+            x: this.ballWorldPos.x,
+            y: this.tacticsBall?.mode === 'free' ? (this.tacticsBall.freePosition.y || 0) : 0,
+            z: this.ballWorldPos.z
+          },
+          ballVel: ballVelWorld,
+          ballCarrierPos: ballCarrierWorldPos
+            ? { x: ballCarrierWorldPos.x, z: ballCarrierWorldPos.z }
+            : null,
+          activePlayer: {
+            id: activeActor.id,
+            x: activeActor.mannequin.rootPosition.x,
+            z: activeActor.mannequin.rootPosition.z,
+            heading: activeActor.mannequin.heading,
+            speed: Math.abs(activeActor.mannequin.lastTranslationalSpeed || 0),
+            technique: activeActor.mannequin.technique,
+            isGk: activeActor.role.line === 'gk',
+            sprintSpeed: getMannequinSprintSpeed(activeActor.mannequin)
+          },
+          teammates: teamSnapshots[teamId],
+          opponents: teamSnapshots[oppTeamId],
+          fieldLength: this.fieldLength,
+          fieldWidth: this.fieldWidth
+        };
+
+        const cpuInput = this.cpuGamers[teamId].step(dt, obs);
+        if (cpuInput.switchPlayer && !teamHasBallControl) {
+          const controllable = teamSnapshots[teamId].filter((tm) => !tm.isGk);
+          const switched = selectManualSwitchPlayer(this.ballWorldPos, controllable, {
+            activePlayerId: activeActor.id,
+            teamHasBallControl
+          });
+          if (switched?.actor && switched.actor !== activeActor) {
+            this.#setTeamActiveActor(teamId, switched.actor);
+          }
         }
+        gamerInputsByTeam[teamId] = cpuInput;
+      } else {
+        // Human gamer mode: shared Keyboard/Gamepad provider + live Controls diagram + D switch + auto-switch latch
+        const inputMode = this.teamHumanInputModes[teamId];
+        const provider = this.humanProviders[inputMode];
+        const rawInput = provider ? provider.getState() : IDLE_CARRIER_INPUT;
+        const hState = this.teamHumanState[teamId];
+        hState.lastRawInput = rawInput;
+
+        if (rawInput.pass || rawInput.shoot || rawInput.sprint || rawInput.switchPlayer) {
+          this.soundEngine?.unlock();
+        }
+        this.humanControlsWidgets[teamId]?.updateLive(inputMode, rawInput, this.humanProviders.gamepad1);
+
+        // Manual switch (D rising edge) when ball is free or controlled by opponent
+        const switchEdge = Boolean(rawInput.switchPlayer) && !hState.prevSwitchPressed;
+        hState.prevSwitchPressed = Boolean(rawInput.switchPlayer);
+        if (switchEdge && !teamHasBallControl) {
+          const controllable = teamSnapshots[teamId].filter((tm) => !tm.isGk);
+          const switched = selectManualSwitchPlayer(this.ballWorldPos, controllable, {
+            activePlayerId: activeActor.id,
+            teamHasBallControl
+          });
+          if (switched?.actor && switched.actor !== activeActor) {
+            hState.autoSwitchPending = false;
+            hState.stickLatch = null;
+            this.#setTeamActiveActor(teamId, switched.actor);
+          }
+        }
+
+        // Delayed automatic switch after releasing a pass in possession (0.22s delay + 0.55s residual stick latch)
+        if (hState.autoSwitchPending && this.tacticsBall?.mode === 'free') {
+          hState.autoSwitchTimer -= dt;
+          if (hState.autoSwitchTimer <= 0) {
+            hState.autoSwitchPending = false;
+            const receiver = selectProbableReceiver(
+              this.tacticsBall.freePosition,
+              this.tacticsBall.freeVelocity,
+              teamSnapshots[teamId],
+              { kickerId: hState.autoSwitchKickerId }
+            );
+            if (receiver?.actor && receiver.actor !== this.teamActiveActors[teamId]) {
+              this.#setTeamActiveActor(teamId, receiver.actor);
+              if (rawInput.hasMove) {
+                const len = Math.hypot(rawInput.moveX, rawInput.moveZ);
+                if (len > 1e-4) {
+                  hState.stickLatch = {
+                    dirX: rawInput.moveX / len,
+                    dirZ: rawInput.moveZ / len,
+                    remaining: 0.55
+                  };
+                }
+              }
+            }
+          }
+        } else if (teamHasBallControl) {
+          hState.autoSwitchPending = false;
+          hState.stickLatch = null;
+        }
+
+        let humanInput = rawInput;
+        if (hState.stickLatch) {
+          hState.stickLatch.remaining -= dt;
+          if (hState.stickLatch.remaining <= 0 || activeHasBall || !rawInput.hasMove) {
+            hState.stickLatch = null;
+          } else {
+            const len = Math.hypot(rawInput.moveX, rawInput.moveZ);
+            const dot = len > 1e-4
+              ? (rawInput.moveX / len) * hState.stickLatch.dirX +
+                (rawInput.moveZ / len) * hState.stickLatch.dirZ
+              : 0;
+            if (dot < Math.cos((35 * Math.PI) / 180)) {
+              hState.stickLatch = null;
+            } else {
+              humanInput = { ...rawInput, moveX: 0, moveZ: 0, moveMag: 0, hasMove: false };
+            }
+          }
+        }
+
+        gamerInputsByTeam[teamId] = humanInput;
       }
-      cpuInputsByTeam[teamId] = cpuInput;
     }
 
-    // 3. Step all 22 players (active cpu-gamer player via PlayerController, idle off-mode carrier, or offball-agent)
+    // 3. Step all 22 players (active CPU/Human gamer via PlayerController, idle off-mode carrier, or offball-agent)
     let movingCount = 0;
     let sprintingCount = 0;
     let blockCount = 0;
@@ -540,12 +790,13 @@ export class TacticsTab {
     let freeCount = 0;
 
     for (const actor of this.actors) {
-      const isCpuActive =
-        this.teamGamerModes[actor.teamId] === 'cpu' &&
+      const teamMode = this.teamGamerModes[actor.teamId];
+      const isGamerActive =
+        (teamMode === 'cpu' || teamMode === 'human') &&
         actor === this.teamActiveActors[actor.teamId];
 
-      if (isCpuActive) {
-        const cpuInput = cpuInputsByTeam[actor.teamId] || IDLE_CARRIER_INPUT;
+      if (isGamerActive) {
+        const gamerInput = gamerInputsByTeam[actor.teamId] || IDLE_CARRIER_INPUT;
         const hasBall = actor === this.ballCarrierActor;
         const kickContext = {
           teammates: teamSnapshots[actor.teamId].filter((tm) => tm.id !== actor.id),
@@ -554,9 +805,9 @@ export class TacticsTab {
             innerWidth: Config.goals?.innerWidth ?? 7.32
           }
         };
-        if (cpuInput.hasMove) movingCount++;
-        if (cpuInput.sprint) sprintingCount++;
-        actor.controller.update(dt, cpuInput, hasBall, this.tacticsBall, kickContext);
+        if (gamerInput.hasMove) movingCount++;
+        if (gamerInput.sprint) sprintingCount++;
+        actor.controller.update(dt, gamerInput, hasBall, this.tacticsBall, kickContext);
         actor.mannequin.update(dt);
       } else if (actor === this.ballCarrierActor) {
         actor.controller.update(dt, IDLE_CARRIER_INPUT, true, this.tacticsBall);
@@ -567,6 +818,7 @@ export class TacticsTab {
         const input = actor.agent.stepWorld(dt, {
           worldPos: actor.mannequin.rootPosition,
           worldHeading: actor.mannequin.heading,
+          selfSpeed: Math.abs(actor.mannequin.lastTranslationalSpeed || 0),
           ballWorldPos: this.ballWorldPos,
           ballVelWorld,
           ballCarrierWorldPos,
@@ -615,10 +867,18 @@ export class TacticsTab {
     }
 
     // 5. Resolve free-ball -> in-control & damped rebounds identically to PlayTab
+    //    (suppress auto-pickup on any active gamer player currently armed for a first-touch kick)
     if (this.tacticsBall && this.tacticsBall.mode === 'free') {
+      const eligibleBallMannequins = this.actors
+        .filter((a) => {
+          const mode = this.teamGamerModes[a.teamId];
+          const isActive = (mode === 'cpu' || mode === 'human') && a === this.teamActiveActors[a.teamId];
+          return !(isActive && a.controller.suppressBallAutoControl);
+        })
+        .map((a) => a.mannequin);
       const bEvents = this.collisionEngine.resolveBallMannequinCollisions(
         this.tacticsBall,
-        allMannequins,
+        eligibleBallMannequins,
         dt
       );
       if (bEvents.length > 0) {
@@ -631,24 +891,28 @@ export class TacticsTab {
     this.#updatePassTrajectoryVisual();
     this.#updateTargetVisuals();
     this.#updateOverheadBadges();
+    this.#updateHumanFloatingMeters();
     this.#syncMiniPitch();
 
     if (this.statusReadoutEl) {
       const carrierLabel = this.ballCarrierActor
         ? `${this.ballCarrierActor.teamId === 'A' ? 'Blue' : 'Red'} ${this.ballCarrierActor.role.code}`
         : 'Free ball';
-      const cpuLines = [];
+      const gamerLines = [];
       for (const tid of ['A', 'B']) {
+        const actRole = this.teamActiveActors[tid]?.role?.code || '-';
         if (this.teamGamerModes[tid] === 'cpu') {
-          const actRole = this.teamActiveActors[tid]?.role?.code || '-';
-          cpuLines.push(`CPU ${tid}(${this.teamCpuSkills[tid]}★): ${actRole} ${this.cpuGamers[tid].statusCode}`);
+          gamerLines.push(`CPU ${tid}(${this.teamCpuSkills[tid]}★): ${actRole} ${this.cpuGamers[tid].statusCode}`);
+        } else if (this.teamGamerModes[tid] === 'human') {
+          const modeLbl = HUMAN_INPUT_MODE_OPTIONS.find((o) => o.key === this.teamHumanInputModes[tid])?.label || this.teamHumanInputModes[tid];
+          gamerLines.push(`HUM ${tid}(${modeLbl}): ${actRole}`);
         }
       }
-      const cpuSuffix = cpuLines.length > 0 ? `\n${cpuLines.join('  |  ')}` : '';
+      const gamerSuffix = gamerLines.length > 0 ? `\n${gamerLines.join('  |  ')}` : '';
       this.statusReadoutEl.textContent =
         `Ball: ${carrierLabel} (${this.ballWorldPos.x.toFixed(1)}m, ${this.ballWorldPos.z.toFixed(1)}m)\n` +
         `States: B=${blockCount} I=${interceptCount} M=${markCount} R=${receiveCount} L=${laneCount} F=${freeCount}\n` +
-        `Moving: ${movingCount}/22  |  Collisions: ${this.collisionCount}${cpuSuffix}`;
+        `Moving: ${movingCount}/22  |  Collisions: ${this.collisionCount}${gamerSuffix}`;
     }
   }
 
@@ -675,8 +939,13 @@ export class TacticsTab {
           this.ballCarrierActor = catcher;
           this.possessionTeam = catcher.teamId;
           this.passTrajectory = null;
-          if (this.teamGamerModes[catcher.teamId] === 'cpu') {
+          const mode = this.teamGamerModes[catcher.teamId];
+          if (mode === 'cpu' || mode === 'human') {
             this.#setTeamActiveActor(catcher.teamId, catcher);
+            if (mode === 'human') {
+              this.teamHumanState[catcher.teamId].autoSwitchPending = false;
+              this.teamHumanState[catcher.teamId].stickLatch = null;
+            }
           }
           this.#syncBallRingColor();
           this.#syncActorBadge(catcher);
@@ -724,6 +993,10 @@ export class TacticsTab {
     if (this.overlayRoot) {
       this.overlayRoot.classList.toggle('hidden', !visible || !this.showBadges);
     }
+    if (this.humanHudRoot) {
+      const anyHuman = this.teamGamerModes.A === 'human' || this.teamGamerModes.B === 'human';
+      this.humanHudRoot.classList.toggle('hidden', !visible || !anyHuman);
+    }
   }
 
   #applyTeamKit(mannequin, teamId, isGk) {
@@ -738,20 +1011,22 @@ export class TacticsTab {
 
   #syncActorBadge(actor) {
     const isCarrier = actor === this.ballCarrierActor;
-    const isCpuActive =
-      this.teamGamerModes[actor.teamId] === 'cpu' &&
-      actor === this.teamActiveActors[actor.teamId];
+    const mode = this.teamGamerModes[actor.teamId];
+    const isCpuActive = mode === 'cpu' && actor === this.teamActiveActors[actor.teamId];
+    const isHumanActive = mode === 'human' && actor === this.teamActiveActors[actor.teamId];
 
     let stateCode;
     if (isCpuActive) {
       const cpuTag = this.cpuGamers[actor.teamId].statusCode;
       stateCode = isCarrier ? `★ ${cpuTag}` : cpuTag;
+    } else if (isHumanActive) {
+      stateCode = isCarrier ? '★ HUM' : 'HUM';
     } else {
       stateCode = isCarrier ? '★' : actor.agent.stateCode;
     }
 
     const baseBg = actor.teamId === 'A' ? 'bg-blue-700/90' : 'bg-red-700/90';
-    const borderClass = (isCarrier || isCpuActive)
+    const borderClass = (isCarrier || isCpuActive || isHumanActive)
       ? 'border-yellow-300 ring-1 ring-yellow-300/80'
       : (actor.teamId === 'A' ? 'border-blue-200/70' : 'border-red-200/70');
 
@@ -953,7 +1228,7 @@ export class TacticsTab {
       const ring = this.teamActiveRings?.[teamId];
       if (!ring) continue;
       let targetActor = null;
-      if (this.teamGamerModes[teamId] === 'cpu') {
+      if (this.teamGamerModes[teamId] === 'cpu' || this.teamGamerModes[teamId] === 'human') {
         targetActor = this.teamActiveActors[teamId];
       } else if (this.ballCarrierActor?.teamId === teamId) {
         targetActor = this.ballCarrierActor;
@@ -1078,9 +1353,10 @@ export class TacticsTab {
     const lineY = 0.05;
 
     this.actors.forEach((actor, idx) => {
+      const mode = this.teamGamerModes[actor.teamId];
       const isGamerControlled =
         actor === this.ballCarrierActor ||
-        (this.teamGamerModes[actor.teamId] === 'cpu' && actor === this.teamActiveActors[actor.teamId]);
+        ((mode === 'cpu' || mode === 'human') && actor === this.teamActiveActors[actor.teamId]);
       const buf = this.teamLineBuffers[actor.teamId];
       if (buf) {
         const o = offsets[actor.teamId];
@@ -1127,6 +1403,54 @@ export class TacticsTab {
         actor.badgeEl.style.left = `${pt.x.toFixed(1)}px`;
         actor.badgeEl.style.top = `${pt.y.toFixed(1)}px`;
       }
+    }
+  }
+
+  #updateHumanFloatingMeters() {
+    if (!this.humanHudRoot) return;
+    const anyHuman = this.isActive && (this.teamGamerModes.A === 'human' || this.teamGamerModes.B === 'human');
+    this.humanHudRoot.classList.toggle('hidden', !anyHuman);
+    if (!anyHuman) return;
+
+    for (const teamId of ['A', 'B']) {
+      const meter = this.humanFloatingMeters[teamId];
+      if (!meter) continue;
+      const actor = this.teamGamerModes[teamId] === 'human' ? this.teamActiveActors[teamId] : null;
+      if (!actor) {
+        meter.box.classList.add('hidden');
+        continue;
+      }
+
+      const pc = actor.controller;
+      const m = actor.mannequin;
+      const yOffset = this.showBadges ? (m.dimensions.totalHeight + 0.82) : (m.dimensions.totalHeight + 0.36);
+      const pt = this.sceneRenderer.projectWorldToViewport({
+        x: m.rootPosition.x,
+        y: yOffset,
+        z: m.rootPosition.z
+      });
+      meter.box.classList.toggle('hidden', !pt.visible);
+      if (!pt.visible) continue;
+
+      meter.box.style.left = `${pt.x.toFixed(1)}px`;
+      meter.box.style.top = `${pt.y.toFixed(1)}px`;
+
+      const isCharging = Boolean(pc.chargeAction);
+      meter.powerBar.wrap.classList.toggle('hidden', !isCharging);
+      if (isCharging) {
+        meter.powerBar.fill.style.width = `${Math.round(pc.chargeLevel * 100)}%`;
+        meter.powerBar.fill.className = pc.chargeAction === 'shoot'
+          ? 'h-full rounded-full bg-rose-500'
+          : 'h-full rounded-full bg-sky-400';
+      }
+
+      const stamPct = Math.round(pc.stamina * 100);
+      meter.staminaBar.fill.style.width = `${stamPct}%`;
+      meter.staminaBar.fill.className = pc.isExhausted
+        ? 'h-full rounded-full bg-rose-500'
+        : pc.stamina < 0.35
+          ? 'h-full rounded-full bg-amber-400'
+          : 'h-full rounded-full bg-emerald-500';
     }
   }
 
@@ -1177,14 +1501,14 @@ export class TacticsTab {
     });
     container.appendChild(formSec);
 
-    // 1b. Per-Team Gamer Mode Selector (Off / CPU / Human[soon]) + CPU Skill (1-5★)
+    // 1b. Per-Team Gamer Mode Selector (Off / CPU / Human) + CPU Skill (1-5★) / Human Controls
     const gamerSec = createControlSection('Team Gamers');
     [
       { teamId: 'A', label: 'Team A', dotClass: 'bg-blue-600' },
       { teamId: 'B', label: 'Team B', dotClass: 'bg-red-600' }
     ].forEach((team) => {
       const wrap = document.createElement('div');
-      wrap.className = 'space-y-1';
+      wrap.className = 'space-y-1.5';
 
       const row = document.createElement('div');
       row.className = 'flex items-center justify-between gap-2';
@@ -1201,33 +1525,35 @@ export class TacticsTab {
       const group = document.createElement('div');
       group.className = 'flex gap-1';
       [
-        { key: 'off',   label: 'Off',   disabled: false, title: 'No active gamer (manual clicks only)' },
-        { key: 'cpu',   label: 'CPU',   disabled: false, title: 'Enable cpu-gamer (HOLD / PRESS)' },
-        { key: 'human', label: 'Human', disabled: true,  title: 'Human gamer in Tactics (coming later)' }
+        { key: 'off',   label: 'Off',   title: 'No active gamer (manual clicks only)' },
+        { key: 'cpu',   label: 'CPU',   title: 'Enable cpu-gamer (HOLD / PRESS)' },
+        { key: 'human', label: 'Human', title: 'Control this team as human-gamer (exclusive input mode)' }
       ].forEach((opt) => {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.textContent = opt.label;
         btn.title = opt.title;
-        if (opt.disabled) {
-          btn.disabled = true;
-          btn.className = 'px-1.5 py-0.5 text-[11px] font-medium rounded border border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed';
-        } else {
-          btn.addEventListener('click', () => {
-            if (this.teamGamerModes[team.teamId] === opt.key) return;
-            this.teamGamerModes[team.teamId] = opt.key;
-            if (opt.key === 'cpu') {
-              this.cpuGamers[team.teamId].setSkill(this.teamCpuSkills[team.teamId]);
-              this.cpuGamers[team.teamId].reset(team.teamId === this.possessionTeam);
-              this.#setTeamActiveActor(team.teamId, this.#pickInitialCpuActor(team.teamId));
-            } else {
-              this.#setTeamActiveActor(team.teamId, null);
-            }
-            this.#updateGroundMarkers();
-            this.#updateTargetVisuals();
-            this.syncUI();
-          });
-        }
+        btn.addEventListener('click', () => {
+          if (this.teamGamerModes[team.teamId] === opt.key) return;
+          this.teamGamerModes[team.teamId] = opt.key;
+          if (opt.key === 'cpu') {
+            this.cpuGamers[team.teamId].setSkill(this.teamCpuSkills[team.teamId]);
+            this.cpuGamers[team.teamId].setPassBiases(this.teamCpuPassBiases[team.teamId]);
+            this.cpuGamers[team.teamId].reset(team.teamId === this.possessionTeam);
+            this.#setTeamActiveActor(team.teamId, this.#pickInitialCpuActor(team.teamId));
+          } else if (opt.key === 'human') {
+            this.#ensureExclusiveHumanInputMode(team.teamId);
+            this.teamHumanState[team.teamId] = this.#createHumanTeamState();
+            this.#setTeamActiveActor(team.teamId, this.#pickInitialCpuActor(team.teamId));
+          } else {
+            this.#setTeamActiveActor(team.teamId, null);
+          }
+          this.#syncHumanInputProviders();
+          this.#updateGroundMarkers();
+          this.#updateTargetVisuals();
+          this.#updateHumanFloatingMeters();
+          this.syncUI();
+        });
         group.appendChild(btn);
         this.gamerModeButtons[team.teamId][opt.key] = btn;
       });
@@ -1236,9 +1562,14 @@ export class TacticsTab {
       row.appendChild(group);
       wrap.appendChild(row);
 
-      // Compact 1★..5★ CPU skill row (visible only when CPU is active for this team)
+      // Compact CPU settings block (visible only when CPU is active for this team):
+      //   - 1★..5★ CPU Level
+      //   - Two pass-style bias sliders (Low Pass Bias & High Pass Bias; lowering both favors Evade)
+      const cpuBlock = document.createElement('div');
+      cpuBlock.className = 'space-y-1 pl-3.5 hidden';
+
       const skillRow = document.createElement('div');
-      skillRow.className = 'flex items-center justify-between gap-2 pl-3.5 hidden';
+      skillRow.className = 'flex items-center justify-between gap-2';
       const skillLbl = document.createElement('span');
       skillLbl.className = 'text-[10px] text-slate-500';
       skillLbl.textContent = 'CPU Level';
@@ -1258,8 +1589,68 @@ export class TacticsTab {
       }
       skillRow.appendChild(skillLbl);
       skillRow.appendChild(skillGroup);
-      wrap.appendChild(skillRow);
-      this.cpuSkillRows[team.teamId] = skillRow;
+      cpuBlock.appendChild(skillRow);
+
+      [
+        { key: 'low',  label: 'Low Pass',  title: 'Bonus/malus on low ground pass score (lowering both favors Evade)' },
+        { key: 'high', label: 'High Pass', title: 'Bonus/malus on high lofted pass score (lowering both favors Evade)' }
+      ].forEach((biasCfg) => {
+        const bRow = document.createElement('div');
+        bRow.className = 'flex items-center justify-between gap-1.5 min-w-0';
+        bRow.title = biasCfg.title;
+
+        const bLbl = document.createElement('span');
+        bLbl.className = 'text-[10px] text-slate-500 w-12 shrink-0';
+        bLbl.textContent = biasCfg.label;
+
+        const slider = document.createElement('input');
+        slider.type = 'range';
+        slider.min = '-0.50';
+        slider.max = '0.30';
+        slider.step = '0.05';
+        slider.value = String(this.teamCpuPassBiases[team.teamId][biasCfg.key]);
+        slider.className = 'flex-1 min-w-0 w-full h-1.5 accent-slate-800 cursor-pointer';
+
+        const valEl = document.createElement('span');
+        valEl.className = 'text-[10px] font-mono text-slate-600 w-8 text-right shrink-0';
+
+        slider.addEventListener('input', () => {
+          const v = Math.round(Number(slider.value) * 100) / 100;
+          this.teamCpuPassBiases[team.teamId][biasCfg.key] = v;
+          this.cpuGamers[team.teamId].setPassBiases(this.teamCpuPassBiases[team.teamId]);
+          valEl.textContent = `${v >= 0 ? '+' : ''}${v.toFixed(2)}`;
+        });
+
+        bRow.appendChild(bLbl);
+        bRow.appendChild(slider);
+        bRow.appendChild(valEl);
+        cpuBlock.appendChild(bRow);
+        this.cpuBiasControls[team.teamId][biasCfg.key] = { slider, valEl };
+      });
+
+      wrap.appendChild(cpuBlock);
+      this.cpuSkillRows[team.teamId] = cpuBlock;
+
+      // Reused Human Controls widget (visible only when Human is active for this team)
+      const humanWrap = document.createElement('div');
+      humanWrap.className = 'pl-2 pt-0.5 hidden';
+      const ctrlWidget = buildHumanControlsWidget({
+        compact: true,
+        showHint: false,
+        onSelectMode: (inputMode) => {
+          const other = this.#getOtherTeamId(team.teamId);
+          if (this.teamGamerModes[other] === 'human' && this.teamHumanInputModes[other] === inputMode) {
+            return;
+          }
+          this.teamHumanInputModes[team.teamId] = inputMode;
+          this.#syncHumanInputProviders();
+          this.syncUI();
+        }
+      });
+      humanWrap.appendChild(ctrlWidget.element);
+      wrap.appendChild(humanWrap);
+      this.humanControlsWraps[team.teamId] = humanWrap;
+      this.humanControlsWidgets[team.teamId] = ctrlWidget;
 
       gamerSec.appendChild(wrap);
     });
@@ -1825,7 +2216,6 @@ export class TacticsTab {
         styleToggleButton(btn, id === this.teamFormations[teamId], 'px-2 py-0.5');
       }
       for (const [mode, btn] of Object.entries(this.gamerModeButtons[teamId])) {
-        if (mode === 'human') continue;
         styleToggleButton(btn, mode === this.teamGamerModes[teamId], 'px-1.5 py-0.5');
       }
       if (this.cpuSkillRows[teamId]) {
@@ -1836,6 +2226,29 @@ export class TacticsTab {
         if (sBtn) {
           styleToggleButton(sBtn, s === this.teamCpuSkills[teamId], 'px-1.5 py-0.5 text-[10px]');
         }
+      }
+      for (const biasKey of ['low', 'high']) {
+        const ctrl = this.cpuBiasControls[teamId]?.[biasKey];
+        if (ctrl) {
+          const v = this.teamCpuPassBiases[teamId][biasKey];
+          ctrl.slider.value = String(v);
+          ctrl.valEl.textContent = `${v >= 0 ? '+' : ''}${v.toFixed(2)}`;
+        }
+      }
+      const isHuman = this.teamGamerModes[teamId] === 'human';
+      if (this.humanControlsWraps[teamId]) {
+        this.humanControlsWraps[teamId].classList.toggle('hidden', !isHuman);
+      }
+      if (this.humanControlsWidgets[teamId]) {
+        const other = this.#getOtherTeamId(teamId);
+        const disabledModes = this.teamGamerModes[other] === 'human'
+          ? new Set([this.teamHumanInputModes[other]])
+          : null;
+        this.humanControlsWidgets[teamId].sync(this.teamHumanInputModes[teamId], {
+          disabledModes,
+          disabledReason: `In use by Team ${other}`,
+          gamepadProvider: this.humanProviders.gamepad1
+        });
       }
     }
     for (const [teamKey, btn] of Object.entries(this.possessionButtons)) {
