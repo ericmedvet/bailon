@@ -245,6 +245,8 @@ export const Config = {
     groundPenetrationTolerance: 0.02
   },
   audio: {
+    ballGain: 1.30,        // Output volume multiplier for all ball sounds (kicks, bounces, traps, rebounds, dribble, post, net)
+    voiceGain: 0.70,       // Output volume multiplier for all mannequin vocalizations (bumps, falls, max-power shots)
     distanceAttenuationMode: 'on', // 'on' | 'off' — toggle 3D camera-distance attenuation
     refDistance: 15.0,     // Medium camera distance (m) where distance gain equals 1.0
     distanceScale: 8.5,    // Smoothness scale (m) inside tanh((refDistance - dist) / distanceScale)

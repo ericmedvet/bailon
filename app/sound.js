@@ -199,11 +199,21 @@ export class SoundEngine {
     return midGain + halfSpan * Math.tanh((refDist - dist) / scaleDist);
   }
 
-  #createOutputNode(worldX = 0, worldY = 0.5, worldZ = 0) {
+  #getChannelGain(channel = 'ball') {
+    const aCfg = Config.audio || {};
+    if (channel === 'voice') {
+      return Math.max(0, Number.isFinite(aCfg.voiceGain) ? aCfg.voiceGain : 0.70);
+    }
+    return Math.max(0, Number.isFinite(aCfg.ballGain) ? aCfg.ballGain : 1.30);
+  }
+
+  #createOutputNode(worldX = 0, worldY = 0.5, worldZ = 0, channel = 'ball') {
     if (!this.ctx || !this.masterGain) return null;
+    const channelGain = this.#getChannelGain(channel);
+    if (channelGain <= 1e-4) return null;
 
     const distGainNode = this.ctx.createGain();
-    distGainNode.gain.value = this.computeDistanceGain(worldX, worldY, worldZ);
+    distGainNode.gain.value = this.computeDistanceGain(worldX, worldY, worldZ) * channelGain;
 
     if (typeof this.ctx.createStereoPanner === 'function') {
       const panner = this.ctx.createStereoPanner();
@@ -242,7 +252,7 @@ export class SoundEngine {
     if (!this.ctx || this.ctx.state !== 'running') return;
 
     const now = this.ctx.currentTime;
-    const out = this.#createOutputNode(worldX, worldY, worldZ);
+    const out = this.#createOutputNode(worldX, worldY, worldZ, 'ball');
     if (!out) return;
 
     const startHz = this.#jitter(thumpStartHz, 0.07);
@@ -468,7 +478,7 @@ export class SoundEngine {
       : this.#clamp01(energy);
     if (linAmp <= 0.03) return;
 
-    const out = this.#createOutputNode(x, y, z);
+    const out = this.#createOutputNode(x, y, z, 'ball');
     if (!out) return;
 
     // Layer 1: Hollow aluminum/steel cylindrical tube inharmonic modes (short resonant clang)
@@ -552,7 +562,7 @@ export class SoundEngine {
       : this.#clamp01(energy);
     if (linAmp <= 0.05) return;
 
-    const out = this.#createOutputNode(x, y, z);
+    const out = this.#createOutputNode(x, y, z, 'ball');
     if (!out) return;
 
     // Variable organic duration (less sharp/fixed than a percussive hit)
@@ -642,7 +652,7 @@ export class SoundEngine {
     if (!this.ctx || this.ctx.state !== 'running') return;
 
     const now = this.ctx.currentTime + Math.max(0, delaySec);
-    const out = this.#createOutputNode(x, y, z);
+    const out = this.#createOutputNode(x, y, z, 'voice');
     if (!out) return;
 
     const inten = this.#clamp01(intensity);
@@ -802,7 +812,7 @@ export class SoundEngine {
     if (!this.ctx || this.ctx.state !== 'running') return;
 
     const now = this.ctx.currentTime + Math.max(0, delaySec);
-    const out = this.#createOutputNode(x, y, z);
+    const out = this.#createOutputNode(x, y, z, 'voice');
     if (!out) return;
 
     const sizeProfile = SHOULDER_VOICE_PROFILES[shoulderWidth] || SHOULDER_VOICE_PROFILES.M;

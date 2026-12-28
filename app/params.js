@@ -1498,6 +1498,34 @@ export const CONFIGURABLE_PARAMS = [
   // 7. AUDIO
   // ===========================================================================
 
+  // Output volume multiplier for all ball sounds (kicks, bounces, traps, rebounds, dribble, post, net).
+  {
+    id: 'audio.ballGain',
+    category: 'audio',
+    label: 'Ball Sounds Level',
+    description: 'Volume multiplier for all ball sounds (kicks, turf bounces, traps, rebounds, dribble, goal post & net).',
+    type: 'number',
+    default: 1.30,
+    min: 0.00,
+    max: 2.00,
+    step: 0.05,
+    unit: '×',
+    apply(v) { Config.audio.ballGain = v; }
+  },
+  // Output volume multiplier for all mannequin vocalizations (collision bumps, falls, and max-power shot shouts).
+  {
+    id: 'audio.voiceGain',
+    category: 'audio',
+    label: 'Vocalizations Level',
+    description: 'Volume multiplier for all player vocalizations (collision bumps, falls, and max-power shot efforts).',
+    type: 'number',
+    default: 0.70,
+    min: 0.00,
+    max: 2.00,
+    step: 0.05,
+    unit: '×',
+    apply(v) { Config.audio.voiceGain = v; }
+  },
   // Enables or bypasses 3D camera-distance tanh attenuation on field sound events.
   {
     id: 'audio.distanceAttenuationMode',
