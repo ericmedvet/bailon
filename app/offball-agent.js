@@ -307,11 +307,12 @@ export class OffballAgentPlanner {
     };
   }
 
-  #evaluateReceive(selfId, outfieldTeammates, opponents, ballNorm, ballVelNorm, halfL, halfW, oCfg) {
+  #evaluateReceive(selfId, outfieldTeammates, opponents, ballNorm, ballVelNorm, halfL, halfW, oCfg, { ballPosY = 0.11, selfHeight = 1.80 } = {}) {
     const b0u = ballNorm.u * halfL;
     const b0v = ballNorm.v * halfW;
     const vU = ballVelNorm?.u || 0;
     const vV = ballVelNorm?.v || 0;
+    const vY = Number.isFinite(ballVelNorm?.y) ? ballVelNorm.y : 0;
     const vMag = Math.hypot(vU, vV);
 
     const oppMetrics = (opponents || []).map((opp) => ({
@@ -382,22 +383,23 @@ export class OffballAgentPlanner {
     if (!winner || winner.id !== selfId) return null;
 
     // Shared optimal receive meeting point (same helper as cpu-gamer state Rc):
-    // steps onto the incoming line facing the ball if already aligned, or meets earliest reachable point in time.
+    // respects receiver height on airborne balls so short (XS/S) players target the real drop window.
     const jogSpeed = Config.poses?.jogging?.translationalSpeed ?? 4.0;
     const meet = computeBallReceiveTarget({
       playerPos: { x: winner.pu, z: winner.pv },
       playerHeading: null,
+      playerHeight: selfHeight,
       runnerSpeed: jogSpeed,
-      ballPos: { x: b0u, z: b0v },
-      ballVel: { x: vU, z: vV },
+      ballPos: { x: b0u, y: ballPosY, z: b0v },
+      ballVel: { x: vU, y: vY, z: vV },
       halfL,
       halfW
     });
     const urgent = isReceiveTargetContested({
       selfPos: { x: winner.pu, z: winner.pv },
       meetPos: meet,
-      ballPos: { x: b0u, z: b0v },
-      ballVel: { x: vU, z: vV },
+      ballPos: { x: b0u, y: ballPosY, z: b0v },
+      ballVel: { x: vU, y: vY, z: vV },
       opponents: oppMetrics
     });
     return {
@@ -633,13 +635,15 @@ export class OffballAgentPlanner {
   observeAndPlan(
     {
       ballNorm,
-      ballVelNorm = { u: 0, v: 0 },
+      ballPosY = 0.11,
+      ballVelNorm = { u: 0, v: 0, y: 0 },
       hasTeamPossession = false,
       ballCarrierNorm = null,
       formationId,
       roleCode,
       isGk = false,
       selfId = '',
+      selfHeight = 1.80,
       selfNorm = null,
       teammates = [],
       opponents = []
@@ -680,7 +684,8 @@ export class OffballAgentPlanner {
           ballVelNorm,
           halfL,
           halfW,
-          oCfg
+          oCfg,
+          { ballPosY, selfHeight }
         );
         if (recPlan) {
           this.state = OFFBALL_PLANNER_STATES.RECEIVE.id;
@@ -1057,12 +1062,15 @@ export class OffballAgent {
     ballVelWorld = { x: 0, z: 0 },
     ballCarrierWorldPos = null,
     fixedTargetWorld = null,
+    fixedTargetUrgent = false,
+    targetPostProcess = null,
     teamSide = 1,
     hasTeamPossession = false,
     formationId,
     roleCode,
     isGk = false,
     selfId = '',
+    selfHeight = 1.80,
     teammatesWorld = [],
     opponentsWorld = [],
     intelligence = Config.sport?.defaultIntelligence ?? 3,
@@ -1082,16 +1090,18 @@ export class OffballAgent {
     // 1. Planner tick (lower frequency f_plan(I); ZOH holds targetNorm between ticks)
     if (fixedTargetWorld) {
       this.planner.state = OFFBALL_PLANNER_STATES.TARGET.id;
-      this.targetUrgent = false;
+      this.targetUrgent = Boolean(fixedTargetUrgent);
       this.targetWorld.x = fixedTargetWorld.x;
       this.targetWorld.z = fixedTargetWorld.z;
       this.targetNorm = worldToTeamNormalized(fixedTargetWorld, teamSide, fieldLength, fieldWidth);
     } else if (!this._initialized || this._plannerAccum >= plannerPeriod) {
       this._plannerAccum = this._initialized ? (this._plannerAccum % plannerPeriod) : 0;
       const ballNorm = worldToTeamNormalized(ballWorldPos, teamSide, fieldLength, fieldWidth);
+      const ballPosY = Number.isFinite(ballWorldPos?.y) ? ballWorldPos.y : (Config.ball?.radius ?? 0.11);
       const ballVelNorm = {
         u: teamSide * (ballVelWorld?.x || 0),
-        v: teamSide * (ballVelWorld?.z || 0)
+        v: teamSide * (ballVelWorld?.z || 0),
+        y: Number.isFinite(ballVelWorld?.y) ? ballVelWorld.y : 0
       };
       const ballCarrierNorm = ballCarrierWorldPos
         ? worldToTeamNormalized(ballCarrierWorldPos, teamSide, fieldLength, fieldWidth)
@@ -1114,6 +1124,7 @@ export class OffballAgent {
       const plan = this.planner.observeAndPlan(
         {
           ballNorm,
+          ballPosY,
           ballVelNorm,
           hasTeamPossession,
           ballCarrierNorm,
@@ -1121,6 +1132,7 @@ export class OffballAgent {
           roleCode,
           isGk,
           selfId,
+          selfHeight,
           selfNorm,
           teammates,
           opponents
@@ -1132,6 +1144,27 @@ export class OffballAgent {
       const tw = teamNormalizedToWorld(this.targetNorm, teamSide, fieldLength, fieldWidth);
       this.targetWorld.x = tw.x;
       this.targetWorld.z = tw.z;
+    }
+
+    // Optional Match Rules R4 target projection (planner keeps running normally; target is projected into R4)
+    let effectiveTargetNorm = this.targetNorm;
+    let effectiveUrgent = this.targetUrgent;
+    if (typeof targetPostProcess === 'function') {
+      const projected = targetPostProcess({
+        x: this.targetWorld.x,
+        z: this.targetWorld.z,
+        urgent: this.targetUrgent
+      });
+      if (projected) {
+        this.targetWorld.x = projected.x;
+        this.targetWorld.z = projected.z;
+        effectiveTargetNorm = worldToTeamNormalized(this.targetWorld, teamSide, fieldLength, fieldWidth);
+        this.targetNorm = effectiveTargetNorm;
+        if (typeof projected.urgent === 'boolean') {
+          effectiveUrgent = projected.urgent;
+          this.targetUrgent = effectiveUrgent;
+        }
+      }
     }
 
     // 2. Mover tick (higher frequency f_move; ZOH holds heldAction between ticks)
@@ -1146,8 +1179,8 @@ export class OffballAgent {
         : wrapOffballAngle(worldHeading + Math.PI);
       this.heldAction = this.mover.observeAndMove(
         {
-          targetNorm: this.targetNorm,
-          urgent: this.targetUrgent,
+          targetNorm: effectiveTargetNorm,
+          urgent: effectiveUrgent,
           selfNorm,
           selfHeadingNorm,
           ballNorm

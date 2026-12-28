@@ -435,6 +435,7 @@ export class PlayTab {
           z: p.mannequin.rootPosition.z,
           vx: Math.sin(h) * spd,
           vz: Math.cos(h) * spd,
+          height: p.mannequin.dimensions.totalHeight,
           isBraking: trTo === 'standing' || trTo === 'standingBall'
         };
       });

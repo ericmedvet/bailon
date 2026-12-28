@@ -61,13 +61,14 @@ export function getActiveMaxTurnRate(poseController) {
 export function estimatePassDistance(
   totalSpeed,
   elevRad = 0,
-  fp = Config.ball?.freePhysics || {}
+  fp = Config.ball?.freePhysics || {},
+  targetCatchY = null
 ) {
   const speed = Math.max(0, Number(totalSpeed) || 0);
-  if (speed <= 0.05) {
-    return { totalDist: 0, firstBounceDist: 0, firstBounceTime: 0, maxHeight: Config.ball?.radius ?? 0.11 };
-  }
   const r = Config.ball?.radius ?? 0.11;
+  if (speed <= 0.05) {
+    return { totalDist: 0, firstBounceDist: 0, firstBounceTime: 0, descendCatchDist: 0, descendCatchTime: 0, maxHeight: r };
+  }
   const g = Math.abs(Config.physics?.gravity ?? 9.81);
   const airDrag = Math.max(0, fp.airDrag ?? 0.40);
   const rollFric = Math.max(0.2, fp.rollingFriction ?? 8.0);
@@ -77,23 +78,34 @@ export function estimatePassDistance(
   const stopSpeed = fp.stopSpeed ?? 0.08;
 
   const clampedElev = Math.max(0, Math.min(Math.PI * 0.48, Number(elevRad) || 0));
+  const catchY = Number.isFinite(targetCatchY) ? Math.max(r + 0.05, targetCatchY) : null;
   let x = 0;
   let y = r;
   let vx = speed * Math.cos(clampedElev);
   let vy = speed * Math.sin(clampedElev);
   let firstBounceDist = 0;
   let firstBounceTime = 0;
+  let descendCatchDist = 0;
+  let descendCatchTime = 0;
   let maxHeight = r;
   const dt = 1 / 60;
   const dragStep = Math.exp(-airDrag * dt);
 
   for (let i = 0; i < 600; i++) {
+    const prevX = x;
+    const prevY = y;
     vx *= dragStep;
     vy *= dragStep;
     vy -= g * dt;
     x += vx * dt;
     y += vy * dt;
     if (y > maxHeight) maxHeight = y;
+    if (catchY !== null && firstBounceDist === 0 && descendCatchDist === 0 && vy < 0 && prevY >= catchY && y <= catchY) {
+      const denom = Math.max(1e-5, prevY - y);
+      const frac = Math.max(0, Math.min(1, (prevY - catchY) / denom));
+      descendCatchDist = prevX + (x - prevX) * frac;
+      descendCatchTime = (i + frac) * dt;
+    }
     if (y <= r) {
       y = r;
       if (firstBounceDist === 0 && clampedElev > 0.02) {
@@ -115,7 +127,14 @@ export function estimatePassDistance(
     }
   }
 
-  return { totalDist: x, firstBounceDist, firstBounceTime, maxHeight };
+  return {
+    totalDist: x,
+    firstBounceDist,
+    firstBounceTime,
+    descendCatchDist: descendCatchDist > 0 ? descendCatchDist : firstBounceDist,
+    descendCatchTime: descendCatchTime > 0 ? descendCatchTime : firstBounceTime,
+    maxHeight
+  };
 }
 
 /**
@@ -152,28 +171,39 @@ export function computePassPowerAssistFixFactor(techniqueRating = Config.sport?.
 
 /**
  * Solves by monotone bisection for the ideal pass launch speed (m/s) within [minSpeed, maxSpeed]
- * to deliver the ball cleanly to a teammate at `targetDist` (m) with elevation `elevRad` and `loftFactor`:
+ * to deliver the ball cleanly to a teammate at `targetDist` (m) with elevation `elevRad`, `loftFactor`,
+ * and receiver height `targetHeight` (m):
  *   - Low ground passes (loftFactor ~ 0): targets stopping distance ~1.12 * targetDist (arrives briskly).
- *   - High lofted passes (loftFactor -> 1): blends toward firstBounceDist ~0.96 * targetDist (lands at feet/chest).
+ *   - High lofted passes (loftFactor -> 1): targets the descending first-arc intercept at mid-body height
+ *     (~48% of `targetHeight`, before bounce) so short (XS/S) receivers catch cleanly without the ball
+ *     sailing or bouncing over their head.
  */
-export function solveIdealPassSpeed(targetDist, elevRad = 0, loftFactor = 0, minSpeed = 6.5, maxSpeed = 22.0) {
+export function solveIdealPassSpeed(
+  targetDist,
+  elevRad = 0,
+  loftFactor = 0,
+  minSpeed = 6.5,
+  maxSpeed = 22.0,
+  targetHeight = 1.80
+) {
   const d = Math.max(0.5, Number(targetDist) || 0.5);
   const loBound = Math.max(1.0, Number(minSpeed) || 6.5);
   const hiBound = Math.max(loBound, Number(maxSpeed) || 22.0);
   const loft = Math.max(0, Math.min(1, Number(loftFactor) || 0));
   const isAerial = elevRad > 0.06 && loft > 0.12;
+  const catchY = Math.max(0.45, Math.min(1.15, (Number(targetHeight) || 1.80) * 0.48));
+  const aerialWeight = isAerial ? Math.min(1, Math.max(0, (loft - 0.12) / 0.65)) : 0;
 
   const evalEffectiveDist = (spd) => {
-    const est = estimatePassDistance(spd, elevRad);
-    if (!isAerial || est.firstBounceDist <= 0.1) {
+    const est = estimatePassDistance(spd, elevRad, Config.ball?.freePhysics || {}, isAerial ? catchY : null);
+    if (!isAerial || est.descendCatchDist <= 0.1) {
       return est.totalDist;
     }
-    const bounceWeight = Math.min(1, Math.max(0, (loft - 0.12) / 0.65));
-    return lerp(est.totalDist, est.firstBounceDist, bounceWeight);
+    return lerp(est.totalDist, est.descendCatchDist, aerialWeight);
   };
 
   const desiredDist = isAerial
-    ? lerp(d * 1.12, d * 0.96, Math.min(1, Math.max(0, (loft - 0.12) / 0.65)))
+    ? lerp(d * 1.12, d * 1.00, aerialWeight)
     : d * 1.12;
 
   if (evalEffectiveDist(loBound) >= desiredDist) return loBound;
@@ -361,7 +391,13 @@ export function computeAssistedKickHeading({
       const normDist = Math.abs(dist - estDist) / dScale;
       const cost = 0.65 * normAng + 0.35 * normDist;
       if (!best || cost < best.cost - 1e-6) {
-        best = { id: tm.id ?? null, ang, dist, cost };
+        best = {
+          id: tm.id ?? null,
+          ang,
+          dist,
+          cost,
+          height: Number.isFinite(tm.height) ? tm.height : (Number.isFinite(tm.totalHeight) ? tm.totalHeight : 1.80)
+        };
       }
     }
 
@@ -387,7 +423,7 @@ export function computeAssistedKickHeading({
     let powerAssisted = false;
     if (powerFix > 1e-4) {
       const hiSpeed = Math.max(maxSpeed, totalSpeed);
-      const idealSpeed = solveIdealPassSpeed(best.dist, elevRad, loftFactor, minSpeed, hiSpeed);
+      const idealSpeed = solveIdealPassSpeed(best.dist, elevRad, loftFactor, minSpeed, hiSpeed, best.height);
       finalSpeed = Math.max(minSpeed, Math.min(hiSpeed, totalSpeed + powerFix * (idealSpeed - totalSpeed)));
       powerAssisted = true;
     }
@@ -659,17 +695,18 @@ export function selectManualSwitchPlayer(
 }
 
 /**
- * Computes the optimal meeting point { x, z } to receive a free ball along its decelerating
- * trajectory (shared by both offball-agent state R and cpu-gamer state Rc):
- *   - If the receiver is already near the incoming pass line ahead of the ball (perp <= 0.85 m),
- *     steps slightly toward the approaching ball along the line so they meet it head-on inside
- *     the frontal control cone rather than running away with their back to the pass.
- *   - Otherwise finds the earliest reachable point in time along the trajectory accounting for
- *     both travel distance and initial turning time.
+ * Computes the optimal meeting point { x, z } to receive a free ball along its trajectory
+ * (shared by both offball-agent state R and cpu-gamer state Rc):
+ *   - For airborne balls (ballPos.y > r + 0.22 or ballVel.y > 0.6), simulates the exact 3D
+ *     ballistic + bounce trajectory and ONLY targets points where ball height y(t) <= playerHeight - 0.08
+ *     so short (XS/S) receivers move to the real landing/drop window instead of running underneath a high arc.
+ *   - For ground rolling balls, steps slightly toward the approaching ball if already aligned on the line,
+ *     or meets the earliest reachable point in time along the decelerating rolling path.
  */
 export function computeBallReceiveTarget({
   playerPos,
   playerHeading = null,
+  playerHeight = 1.80,
   runnerSpeed = Config.poses?.jogging?.translationalSpeed ?? 4.0,
   ballPos,
   ballVel,
@@ -677,16 +714,104 @@ export function computeBallReceiveTarget({
   halfW = (Config.fullField?.width ?? 68) * 0.5
 }) {
   const bx = ballPos?.x || 0;
+  const r = Config.ball?.radius ?? 0.11;
+  const by = Number.isFinite(ballPos?.y) ? ballPos.y : r;
   const bz = ballPos?.z || 0;
   const vx = ballVel?.x || 0;
+  const vy = Number.isFinite(ballVel?.y) ? ballVel.y : 0;
   const vz = ballVel?.z || 0;
   const speed = Math.hypot(vx, vz);
   const margin = 0.8;
   const clampX = (x) => Math.max(-halfL + margin, Math.min(halfL - margin, x));
   const clampZ = (z) => Math.max(-halfW + margin, Math.min(halfW - margin, z));
 
-  if (speed < 0.45) {
+  if (speed < 0.45 && by <= r + 0.22 && vy <= 0.6) {
     return { x: clampX(bx), z: clampZ(bz) };
+  }
+
+  const px = playerPos?.x || 0;
+  const pz = playerPos?.z || 0;
+  const runV = Math.max(2.0, runnerSpeed || 4.0);
+  const turnRateEst = 5.0;
+
+  // 3D airborne trajectory branch: strictly enforce receiver height reach ceiling (y <= playerHeight - 0.08)
+  if (by > r + 0.22 || vy > 0.6) {
+    const dirX = speed > 1e-4 ? (vx / speed) : 0;
+    const dirZ = speed > 1e-4 ? (vz / speed) : 0;
+    const fp = Config.ball?.freePhysics || {};
+    const g = Math.abs(Config.physics?.gravity ?? 9.81);
+    const airDrag = Math.max(0, fp.airDrag ?? 0.40);
+    const rollFric = Math.max(0.2, fp.rollingFriction ?? 8.0);
+    const rest = Math.max(0, Math.min(0.95, fp.groundRestitution ?? 0.62));
+    const bounceFric = Math.max(0.2, Math.min(1.0, fp.groundBounceFriction ?? 0.84));
+    const stopVy = fp.bounceStopVy ?? 0.38;
+    const stopSpeed = fp.stopSpeed ?? 0.08;
+    const maxCatchY = Math.max(0.85, (Number(playerHeight) || 1.80) - 0.08);
+
+    const dt = 1 / 30;
+    const dragStep = Math.exp(-airDrag * dt);
+    let sx = bx;
+    let sy = Math.max(r, by);
+    let sz = bz;
+    let svh = speed;
+    let svy = vy;
+
+    let bestCatchable = null; // minimum arrival deficit fallback
+    for (let i = 1; i <= 135; i++) {
+      const t = i * dt;
+      const groundedRolling = sy <= r + 0.002 && Math.abs(svy) <= 0.001;
+      if (!groundedRolling) {
+        svh *= dragStep;
+        svy *= dragStep;
+        svy -= g * dt;
+      }
+      sx += dirX * svh * dt;
+      sz += dirZ * svh * dt;
+      sy += svy * dt;
+
+      if (sy <= r) {
+        sy = r;
+        if (svy < -stopVy) {
+          svy = -svy * rest;
+          svh *= bounceFric;
+        } else {
+          svy = 0;
+          const dv = rollFric * dt;
+          if (svh <= dv + stopSpeed) svh = 0;
+          else svh -= dv;
+        }
+      }
+
+      const outOfPitch = Math.abs(sx) > halfL - margin || Math.abs(sz) > halfW - margin;
+      const cx = clampX(sx);
+      const cz = clampZ(sz);
+
+      if (sy <= maxCatchY) {
+        const d = Math.hypot(cx - px, cz - pz);
+        let turnT = 0;
+        if (typeof playerHeading === 'number' && d > 0.25) {
+          const ang = Math.atan2(cx - px, cz - pz);
+          turnT = Math.abs(wrapPlayerAngle(ang - playerHeading)) / turnRateEst;
+        }
+        const arrivalDeficit = (d / runV) + turnT - t;
+        // First catchable point in time the player can reach cleanly!
+        if (arrivalDeficit <= 0.08) {
+          return { x: cx, z: cz };
+        }
+        if (!bestCatchable || arrivalDeficit < bestCatchable.deficit) {
+          bestCatchable = { x: cx, z: cz, deficit: arrivalDeficit };
+        }
+      }
+
+      if (outOfPitch || (sy <= r + 0.002 && svh <= stopSpeed && Math.abs(svy) <= 0.001)) {
+        break;
+      }
+    }
+
+    if (bestCatchable) {
+      return { x: bestCatchable.x, z: bestCatchable.z };
+    }
+    return { x: clampX(sx), z: clampZ(sz) };
   }
 
   const dirX = vx / speed;
@@ -707,8 +832,6 @@ export function computeBallReceiveTarget({
   const disc = Math.max(0, speed * speed - 2 * aRoll * sMax);
   const tMax = sMax > 0 ? Math.max(0, (speed - Math.sqrt(disc)) / aRoll) : 0;
 
-  const px = playerPos?.x || 0;
-  const pz = playerPos?.z || 0;
   const sProj = (px - bx) * dirX + (pz - bz) * dirZ;
   const lineX = bx + sProj * dirX;
   const lineZ = bz + sProj * dirZ;
@@ -724,8 +847,6 @@ export function computeBallReceiveTarget({
     };
   }
 
-  const runV = Math.max(2.0, runnerSpeed || 4.0);
-  const turnRateEst = 5.0;
   const ballSAt = (t) => Math.min(sMax, speed * t - 0.5 * aRoll * t * t);
   const reachMarginAt = (t) => {
     const s = ballSAt(t);
@@ -895,10 +1016,11 @@ export class PlayerController {
     return { horizDist, height: bp.y, worldPos: { x: bp.x, y: bp.y, z: bp.z } };
   }
 
-  update(dt, input, hasBall, ball = null, kickContext = null) {
+  update(dt, input, hasBall, ball = null, kickContext = null, options = null) {
     const m = this.mannequin;
     const ctrl = m.poseController;
     const pCfg = Config.player;
+    const lockedInSb = Boolean(options?.lockedInSb);
 
     const currentPose = ctrl.currentPose;
     const activePoseName = ctrl.transition ? ctrl.transition.toPose : currentPose;
@@ -1016,6 +1138,7 @@ export class PlayerController {
         return;
       }
     } else if (
+      !lockedInSb &&
       currentPose === 'standingBall' &&
       !ctrl.isTransitioning() &&
       !this.chargeAction &&
@@ -1316,6 +1439,32 @@ export class PlayerController {
       if (this.isExhausted && isRunning && !ctrl.isTransitioning()) {
         const fallback = hasBall ? 'joggingBall' : 'jogging';
         if (ctrl.canTransitionTo(fallback)) ctrl.requestPose(fallback);
+      }
+      return;
+    }
+
+    // Restart-ready stationarity lock: taker remains planted in Sb, orbiting cleanly around the
+    // stationary ball pinned at `options.ballAnchor` when rotating to aim, and kicking (A/B) without walking away.
+    if (lockedInSb && hasBall) {
+      if (input.hasMove && dt > 0 && maxTurnRate > 0) {
+        const targetHeading = Math.atan2(input.moveX, input.moveZ);
+        const diff = wrapPlayerAngle(targetHeading - m.heading);
+        const turnRate = Math.min(computePlayerTurnRate(0, true, m.agility), maxTurnRate);
+        m.heading += Math.sign(diff) * Math.min(Math.abs(diff), turnRate * dt);
+      }
+      if (options?.ballAnchor && typeof m.getPreferredFootLocalAnchor === 'function') {
+        const footAnchor = m.getPreferredFootLocalAnchor();
+        const ballR = ball?.radius ?? Config.ball?.radius ?? 0.11;
+        const sbGap = Config.ball?.dribble?.standingBall?.gap ?? 0.04;
+        const lx = footAnchor.x;
+        const lz = footAnchor.z + ballR + sbGap;
+        const cosH = Math.cos(m.heading);
+        const sinH = Math.sin(m.heading);
+        m.rootPosition.x = options.ballAnchor.x - (lx * cosH + lz * sinH);
+        m.rootPosition.z = options.ballAnchor.z - (-lx * sinH + lz * cosH);
+      }
+      if (!ctrl.isTransitioning() && currentPose !== 'standingBall' && ctrl.canTransitionTo('standingBall')) {
+        ctrl.requestPose('standingBall');
       }
       return;
     }

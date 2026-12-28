@@ -11,6 +11,7 @@ export const PARAM_CATEGORIES = [
   { id: 'offballAgent', label: 'Offball Agent',           description: 'Offball-agent-mover arrival hysteresis, sprint distance, and turn thresholds.' },
   { id: 'cpuGamer',     label: 'CPU Gamer',               description: 'CPU gamer intent/actuator frequencies, HOLD passing/evasion, and PRESS switching.' },
   { id: 'formations',   label: 'Formations',              description: 'Elastic tactical shape rules shared across all team formations.' },
+  { id: 'matchRules',   label: 'Match Rules',             description: 'Stoppage drift delays and restart rules for goals, out-of-bounds, and fouls.' },
   { id: 'audio',               label: 'Audio',                   description: '3D camera-distance attenuation curve and spatial loudness bounds.' },
   { id: 'hud',                 label: 'HUD',                     description: 'On-screen and player-anchored placement for gameplay meters.' },
   { id: 'mannequinGeometrics', label: 'Mannequin Geometrics',    description: 'Parametric mannequin proportion rules shared across all actors.' },
@@ -1492,6 +1493,39 @@ export const CONFIGURABLE_PARAMS = [
     step: 0.02,
     unit: '×',
     apply(v) { Config.formations.attackFlankNearSupport = v; }
+  },
+
+  // ===========================================================================
+  // 6b. MATCH RULES
+  // ===========================================================================
+
+  // Post-goal natural ball drift duration before moving the ball to center for kickoff.
+  {
+    id: 'matchRules.goalStoppageSec',
+    category: 'matchRules',
+    label: 'Goal Stoppage Delay',
+    description: 'Natural ball drift duration after a goal whistle before setting up the center kickoff.',
+    type: 'number',
+    default: 5.0,
+    min: 0.5,
+    max: 12.0,
+    step: 0.5,
+    unit: 's',
+    apply(v) { Config.matchRules.goalStoppageSec = v; }
+  },
+  // Post-out-of-bounds / foul natural ball drift duration before setting up the restart.
+  {
+    id: 'matchRules.outStoppageSec',
+    category: 'matchRules',
+    label: 'Out / Foul Stoppage Delay',
+    description: 'Natural ball drift duration after out-of-bounds or foul whistle before setting up the restart.',
+    type: 'number',
+    default: 2.5,
+    min: 0.5,
+    max: 10.0,
+    step: 0.5,
+    unit: 's',
+    apply(v) { Config.matchRules.outStoppageSec = v; }
   },
 
   // ===========================================================================

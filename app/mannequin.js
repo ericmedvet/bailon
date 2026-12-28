@@ -223,6 +223,7 @@ export class Mannequin {
     this.autoTurnAtBounds = spawnConfig.autoTurnAtBounds !== false;
     this.fieldLength = spawnConfig.fieldLength ?? Config.field.length;
     this.fieldWidth = spawnConfig.fieldWidth ?? Config.field.width;
+    this.apronMargin = Number.isFinite(spawnConfig.apronMargin) ? spawnConfig.apronMargin : -0.35;
     this.visible = true;
     this.poseController = new DynamicPoseController(spawnConfig.pose || 'standing', onPoseStateChange);
     this.poseController.setBodyDimensions(this.dimensions);
@@ -1413,8 +1414,8 @@ export class Mannequin {
       this.rootPosition.z += Math.cos(this.heading) * translationalSpeed * dt;
     }
 
-    const hardLimitX = this.fieldLength * 0.5 - 0.35;
-    const hardLimitZ = this.fieldWidth * 0.5 - 0.35;
+    const hardLimitX = this.fieldLength * 0.5 + this.apronMargin;
+    const hardLimitZ = this.fieldWidth * 0.5 + this.apronMargin;
     this.rootPosition.x = Math.max(-hardLimitX, Math.min(hardLimitX, this.rootPosition.x));
     this.rootPosition.z = Math.max(-hardLimitZ, Math.min(hardLimitZ, this.rootPosition.z));
   }

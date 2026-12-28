@@ -63,6 +63,7 @@ function estimateBallMeetingPoint(playerPos, ballPos, ballVel, runnerSpeed, half
   return computeBallReceiveTarget({
     playerPos,
     playerHeading: typeof playerPos?.heading === 'number' ? playerPos.heading : null,
+    playerHeight: Number.isFinite(playerPos?.height) ? playerPos.height : 1.80,
     runnerSpeed: runnerSpeed || (Config.poses?.jogging?.translationalSpeed ?? 4.0),
     ballPos,
     ballVel,
@@ -115,9 +116,9 @@ function selectQuantizedPassLevel(targetDist) {
 
 /**
  * Selects the best of 5 quantized charge levels for a high lofted pass (loftFactor = 1.0)
- * matching `firstBounceDist` to `targetDist` (m).
+ * matching the descending first-arc intercept at mid-body height (~48% of `targetHeight`) to `targetDist` (m).
  */
-function selectQuantizedLoftPassLevel(targetDist) {
+function selectQuantizedLoftPassLevel(targetDist, targetHeight = 1.80) {
   const cCfg = Config.cpuGamer || {};
   const pCfg = Config.player || {};
   const levels = cCfg.passChargeLevels || {
@@ -129,7 +130,8 @@ function selectQuantizedLoftPassLevel(targetDist) {
   };
   const minSpeed = pCfg.passMinSpeed ?? 6.5;
   const maxHighSpeed = pCfg.passMaxSpeedHigh ?? 44.0;
-  const desiredBounce = Math.max(10.0, targetDist * 0.96);
+  const catchY = Math.max(0.45, Math.min(1.15, (Number(targetHeight) || 1.80) * 0.48));
+  const desiredDist = Math.max(10.0, targetDist);
 
   let bestKey = 'long';
   let bestCharge = levels.long ?? 0.56;
@@ -139,9 +141,9 @@ function selectQuantizedLoftPassLevel(targetDist) {
     const speed = minSpeed + charge * (maxHighSpeed - minSpeed);
     const elevDeg = 34 * (0.35 + 0.65 * charge);
     const elevRad = (elevDeg * Math.PI) / 180;
-    const est = estimatePassDistance(speed, elevRad);
-    const effDist = est.firstBounceDist > 0.5 ? est.firstBounceDist : est.totalDist;
-    const err = Math.abs(effDist - desiredBounce);
+    const est = estimatePassDistance(speed, elevRad, Config.ball?.freePhysics || {}, catchY);
+    const effDist = est.descendCatchDist > 0.5 ? est.descendCatchDist : (est.firstBounceDist > 0.5 ? est.firstBounceDist : est.totalDist);
+    const err = Math.abs(effDist - desiredDist);
     if (err < bestErr) {
       bestErr = err;
       bestKey = key;
@@ -491,6 +493,7 @@ export class CpuGamerActuator {
     this.passCooldownRemaining = 0;
     this.switchCooldownRemaining = 0;
     this.possessionHoldElapsed = 0;
+    this.restartWaitElapsed = 0;
     this._wasCarrier = false;
   }
 
@@ -504,16 +507,22 @@ export class CpuGamerActuator {
     this.passCooldownRemaining = 0;
     this.switchCooldownRemaining = 0;
     this.possessionHoldElapsed = 0;
+    this.restartWaitElapsed = 0;
     this._wasCarrier = false;
   }
 
-  tickTimers(dt, activeHasBall) {
+  tickTimers(dt, activeHasBall, restartLocked = false) {
     if (dt <= 0) return;
     if (this.passCooldownRemaining > 0) {
       this.passCooldownRemaining = Math.max(0, this.passCooldownRemaining - dt);
     }
     if (this.switchCooldownRemaining > 0) {
       this.switchCooldownRemaining = Math.max(0, this.switchCooldownRemaining - dt);
+    }
+    if (restartLocked && activeHasBall) {
+      this.restartWaitElapsed += dt;
+    } else {
+      this.restartWaitElapsed = 0;
     }
     if (activeHasBall) {
       if (!this._wasCarrier) {
@@ -695,7 +704,7 @@ export class CpuGamerActuator {
         const dist = Math.hypot(dx, dz);
         if (dist >= highMinDist && dist <= highMaxDist + 4.0) {
           const aimAngle = Math.atan2(dx, dz);
-          const quant = selectQuantizedLoftPassLevel(dist);
+          const quant = selectQuantizedLoftPassLevel(dist, tm.height ?? 1.80);
           const rawSpeed = minPassSpeed + quant.charge * (maxHighPassSpeed - minPassSpeed);
           const elevDeg = 34 * (0.35 + 0.65 * quant.charge);
           const elevRad = (elevDeg * Math.PI) / 180;
@@ -1050,6 +1059,135 @@ export class CpuGamerActuator {
     // While presser is physically holding A/B, keep current pass/shoot state undisturbed
     if (presserBusy) {
       return null;
+    }
+
+    // =========================================================================
+    // SET-PIECE RESTART EXECUTION (locked in Sb — never dribble/stall!)
+    // Rotates in place toward best available teammate and fires A cleanly.
+    // =========================================================================
+    if (obs.restartLocked && obs.activeHasBall) {
+      this.passCooldownRemaining = 0;
+      const isGoalKickOrCorner = obs.restartType === 'GOAL_KICK' || obs.restartType === 'CORNER';
+      const progressCfg = isGoalKickOrCorner
+        ? { fwdBonus: 0.25, backPenalty: 0.35 }
+        : null;
+
+      let bestTarget = this.#findBestPassTarget(
+        obs,
+        halfL,
+        halfW,
+        Infinity,
+        biasOverrides,
+        {
+          minScoreOverride: 0.32,
+          minLaneScore: 0.12,
+          progress: progressCfg
+        }
+      );
+
+      // Guaranteed anti-deadlock fallback after 0.9 s (or immediately if no clean pass scored):
+      // pick the safest available teammate regardless of score threshold so set pieces always execute.
+      if (!bestTarget && this.restartWaitElapsed >= 0.75) {
+        const others = (obs.teammates || []).filter((tm) => tm.id !== active.id);
+        let fallbackBest = null;
+        for (const tm of others) {
+          const dx = tm.x - active.x;
+          const dz = tm.z - active.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < 3.5) continue;
+          const sOpen = computeReceiverOpennessScore(tm.x, tm.z, obs.opponents);
+          const fwdPref = isGoalKickOrCorner ? Math.max(0, ((dx * (obs.teamSide || 1)) / 30.0)) * 0.45 : 0;
+          const distPref = dist <= 32.0 ? 0.25 : 0.10;
+          const sc = sOpen + fwdPref + distPref;
+          if (!fallbackBest || sc > fallbackBest.sc) {
+            const useHigh = dist > 26.0 && !tm.isGk;
+            fallbackBest = {
+              sc,
+              type: useHigh ? 'high' : 'low',
+              tm,
+              dx,
+              dz,
+              dist,
+              aimAngle: Math.atan2(dx, dz),
+              quant: useHigh ? selectQuantizedLoftPassLevel(dist, tm.height ?? 1.80) : selectQuantizedPassLevel(dist)
+            };
+          }
+        }
+        bestTarget = fallbackBest;
+      }
+
+      if (bestTarget) {
+        this.state = CPU_GAMER_ACTUATOR_STATES.PASS.id;
+        this.passTargetId = bestTarget.tm.id;
+        const rawLen = Math.max(1e-4, Math.hypot(bestTarget.dx, bestTarget.dz));
+        const dirX = bestTarget.dx / rawLen;
+        const dirZ = bestTarget.dz / rawLen;
+        const aimDiff = wrapCpuAngle(bestTarget.aimAngle - active.heading);
+        const maxPreTurnRad = (18 * Math.PI) / 180;
+
+        // Rotate in place in locked Sb until aligned within ±18 deg
+        if (Math.abs(aimDiff) > maxPreTurnRad) {
+          return {
+            moveX: dirX,
+            moveZ: dirZ,
+            hasMove: true,
+            sprint: false,
+            switchTap: false,
+            press: null
+          };
+        }
+
+        const quant = bestTarget.quant || selectQuantizedPassLevel(bestTarget.dist);
+        if (bestTarget.type === 'high') {
+          const maxAimRad = ((Config.player?.maxKickAimAngleDeg ?? 45) * Math.PI) / 180;
+          const uLeft = Math.max(-0.45, Math.min(0.45, aimDiff / maxAimRad));
+          const uFwd = -Math.sqrt(Math.max(0.1, 1.0 - uLeft * uLeft));
+          const fwdX = Math.sin(active.heading);
+          const fwdZ = Math.cos(active.heading);
+          const leftX = Math.cos(active.heading);
+          const leftZ = -Math.sin(active.heading);
+          return {
+            moveX: dirX,
+            moveZ: dirZ,
+            hasMove: false,
+            sprint: false,
+            switchTap: false,
+            press: {
+              button: 'pass',
+              level: quant.level,
+              durationSec: quant.durationSec,
+              aimX: uFwd * fwdX + uLeft * leftX,
+              aimZ: uFwd * fwdZ + uLeft * leftZ
+            }
+          };
+        }
+
+        return {
+          moveX: dirX,
+          moveZ: dirZ,
+          hasMove: false,
+          sprint: false,
+          switchTap: false,
+          press: {
+            button: 'pass',
+            level: quant.level,
+            durationSec: quant.durationSec,
+            aimX: dirX,
+            aimZ: dirZ
+          }
+        };
+      }
+
+      // Wait briefly in place facing pitch center until fallback timer triggers
+      const toCenterLen = Math.max(1e-4, Math.hypot(-active.x, -active.z));
+      return {
+        moveX: -active.x / toCenterLen,
+        moveZ: -active.z / toCenterLen,
+        hasMove: true,
+        sprint: false,
+        switchTap: false,
+        press: null
+      };
     }
 
     // =========================================================================
@@ -1715,7 +1853,7 @@ export class CpuGamer {
     }
 
     this.intent.tickTimers(dt);
-    this.actuator.tickTimers(dt, Boolean(obs.activeHasBall));
+    this.actuator.tickTimers(dt, Boolean(obs.activeHasBall), Boolean(obs.restartLocked));
 
     // 1. Update cpu-gamer-intent at f_intent <= f_act
     this._intentAccum += dt;

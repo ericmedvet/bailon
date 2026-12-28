@@ -912,7 +912,9 @@ export class Ball {
         }
       }
 
-      // Soft invisible perimeter wall rebounds in test mode (goal mouth stays open on sides with a goal)
+      // Soft invisible perimeter wall rebounds in test mode (goal mouth stays open on sides with a goal);
+      // when bounceAtFieldBounds is false (Match Rules active), keep soft containment at the outer turf apron
+      // (~3.2 m outside the white lines) so balls cross the pitch lines cleanly without flying off into the void.
       if (this.bounceAtFieldBounds) {
         const inMouthYZ =
           Math.abs(this.freePosition.z) < goalHalfW - 0.01 &&
@@ -933,6 +935,23 @@ export class Ball {
         } else if (this.freePosition.z < -limZ) {
           this.freePosition.z = -limZ;
           this.freeVelocity.z = Math.abs(this.freeVelocity.z) * wallRestitution;
+        }
+      } else {
+        const apronLimX = halfL + 3.2 - r;
+        const apronLimZ = this.fieldWidth * 0.5 + 3.2 - r;
+        if (this.freePosition.x > apronLimX) {
+          this.freePosition.x = apronLimX;
+          this.freeVelocity.x = -Math.abs(this.freeVelocity.x) * 0.35;
+        } else if (this.freePosition.x < -apronLimX) {
+          this.freePosition.x = -apronLimX;
+          this.freeVelocity.x = Math.abs(this.freeVelocity.x) * 0.35;
+        }
+        if (this.freePosition.z > apronLimZ) {
+          this.freePosition.z = apronLimZ;
+          this.freeVelocity.z = -Math.abs(this.freeVelocity.z) * 0.35;
+        } else if (this.freePosition.z < -apronLimZ) {
+          this.freePosition.z = -apronLimZ;
+          this.freeVelocity.z = Math.abs(this.freeVelocity.z) * 0.35;
         }
       }
     }

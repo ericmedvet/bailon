@@ -4,6 +4,7 @@ import { ParamRegistry, CONFIGURABLE_PARAMS } from '../app/params.js';
 import { resolveBallGoalCollisions } from '../app/collisions.js';
 import { OffballAgent, OffballAgentPlanner, OffballAgentMover } from '../app/offball-agent.js';
 import { CpuGamer, computeCpuGamerActuatorFreqHz } from '../app/cpu-gamer.js';
+import { MatchRulesEngine, MATCH_PHASES, RESTART_TYPES, projectTargetForR4 } from '../app/match-rules.js';
 import {
   computePlayerTurnRate,
   getActiveMaxTurnRate,
@@ -1433,4 +1434,193 @@ const halfW = 34.0;
   assert.equal(setupBlockInp.hasMove, true);
 }
 
-console.log('[PASS] Gameplay, ParamRegistry, goal physics & OffballAgent/CpuGamer AI unit tests OK');
+// 10. MatchRulesEngine (full-ball line crossing, R1..R4 setup/ready lifecycle, whistles & CPU set-piece execution)
+{
+  const mr = new MatchRulesEngine({ fieldLength: 105, fieldWidth: 68 });
+  assert.equal(mr.phase, MATCH_PHASES.LIVE);
+
+  // (a) Partial sideline crossing (center inside +34.05, ball radius 0.11 -> NOT wholly out!) must stay LIVE
+  const partialOut = mr.step(0.02, {
+    ballPos: { x: 10, y: 0.11, z: 34.05 },
+    ballMode: 'free',
+    players: []
+  });
+  assert.equal(mr.phase, MATCH_PHASES.LIVE, 'Ball only partially over touchline must stay LIVE');
+  assert.equal(partialOut.whistle, null);
+
+  // (b) Full sideline crossing (z = 34.15 > 34 + 0.11) by Team A -> THROW_IN for Team B + stoppage whistle
+  mr.recordTouch('A');
+  const throwStep = mr.step(0.02, {
+    ballPos: { x: 12.0, y: 0.11, z: 34.15 },
+    ballMode: 'free',
+    players: []
+  });
+  assert.equal(mr.phase, MATCH_PHASES.STOPPAGE_DRIFT);
+  assert.equal(mr.restartType, RESTART_TYPES.THROW_IN);
+  assert.equal(mr.restartTeam, 'B');
+  assert.equal(throwStep.whistle?.kind, 'stoppage');
+
+  // After outStoppageSec elapses -> RESTART_SETUP, ball teleports to touchline, closest outfield B player picked
+  const samplePlayers = [
+    { id: 'A_GK', teamId: 'A', teamSide:  1, isGk: true,  x: -50, z: 0,  hasBall: false, currentPose: 'standing', isTransitioning: false },
+    { id: 'A_1',  teamId: 'A', teamSide:  1, isGk: false, x:  12, z: 33, hasBall: false, currentPose: 'standing', isTransitioning: false },
+    { id: 'B_GK', teamId: 'B', teamSide: -1, isGk: true,  x:  50, z: 0,  hasBall: false, currentPose: 'standing', isTransitioning: false },
+    { id: 'B_1',  teamId: 'B', teamSide: -1, isGk: false, x:  13, z: 30, hasBall: false, currentPose: 'standing', isTransitioning: false }
+  ];
+  const setupStep = mr.step(3.0, { ballPos: { x: 12, y: 0.11, z: 35 }, ballMode: 'free', players: samplePlayers });
+  assert.equal(mr.phase, MATCH_PHASES.RESTART_SETUP);
+  assert.ok(setupStep.teleportBallTo && Math.abs(setupStep.teleportBallTo.z - 33.93) < 0.02);
+  assert.equal(mr.takerId, 'B_1');
+
+  // R4 projection for Throw-In pushes opponent A_1 >= 5.0m away from touchline spot
+  const throwCtx = mr.getRestartContext();
+  const projOppThrow = projectTargetForR4(
+    { x: 12, z: 33.5 },
+    { id: 'A_1', teamId: 'A', teamSide: 1, isTaker: false },
+    throwCtx
+  );
+  assert.ok(
+    Math.hypot(projOppThrow.x - throwCtx.restartPos.x, projOppThrow.z - throwCtx.restartPos.z) >= 5.0,
+    'Throw-in R4 projection must hold opponent >= 5.0m from ball'
+  );
+
+  // Taker arrives on spot -> assignTakerBall; once settled in Sb -> RESTART_READY + ready whistle!
+  samplePlayers[3].x = throwCtx.restartPos.x;
+  samplePlayers[3].z = throwCtx.restartPos.z;
+  const assignStep = mr.step(0.02, { ballPos: throwCtx.restartPos, ballMode: 'free', players: samplePlayers });
+  assert.equal(assignStep.assignTakerBall, 'B_1');
+
+  samplePlayers[3].hasBall = true;
+  samplePlayers[3].currentPose = 'standingBall';
+  const readyStep = mr.step(0.02, { ballPos: throwCtx.restartPos, ballMode: 'in-control', players: samplePlayers });
+  assert.equal(mr.phase, MATCH_PHASES.RESTART_READY);
+  assert.equal(readyStep.whistle?.kind, 'ready', 'R3 satisfaction must emit ready whistle');
+
+  // Once taker releases ball (ballMode === 'free') -> immediately returns to LIVE!
+  const resumeStep = mr.step(0.02, { ballPos: throwCtx.restartPos, ballMode: 'free', players: samplePlayers });
+  assert.equal(mr.phase, MATCH_PHASES.LIVE);
+  assert.equal(resumeStep.resumedLive, true);
+
+  // (c) Endline crossing by attacking Team A -> GOAL_KICK for defending Team B (GK taker, R4 outside penalty box)
+  mr.reset({ fieldLength: 105, fieldWidth: 68 });
+  mr.recordTouch('A');
+  mr.step(0.02, { ballPos: { x: 52.7, y: 0.11, z: 12.0 }, ballMode: 'free', players: samplePlayers });
+  assert.equal(mr.restartType, RESTART_TYPES.GOAL_KICK);
+  assert.equal(mr.restartTeam, 'B');
+  mr.step(3.0, { ballPos: { x: 53, y: 0.11, z: 12 }, ballMode: 'free', players: samplePlayers });
+  assert.equal(mr.takerId, 'B_GK', 'Goal kick must assign team GK as taker');
+  const gkCtx = mr.getRestartContext();
+  assert.ok(Math.abs(gkCtx.restartPos.x - (52.5 - 5.5)) < 0.05 && Math.abs(gkCtx.restartPos.z - 9.16) < 0.05,
+    'Goal kick R1 must clamp to closest point on front edge of 6-yard box');
+  const projOppGk = projectTargetForR4(
+    { x: 46, z: 5 },
+    { id: 'A_1', teamId: 'A', teamSide: 1, isTaker: false },
+    gkCtx
+  );
+  assert.ok(projOppGk.x <= (52.5 - 16.5) + 0.01, `Goal kick R4 must push opponent outside penalty box, got x=${projOppGk.x}`);
+
+  // (d) Endline crossing last touched by defending Team B -> CORNER for Team A (R4 >= 9.15m)
+  mr.reset({ fieldLength: 105, fieldWidth: 68 });
+  mr.recordTouch('B');
+  mr.step(0.02, { ballPos: { x: 52.7, y: 0.11, z: -15.0 }, ballMode: 'free', players: samplePlayers });
+  assert.equal(mr.restartType, RESTART_TYPES.CORNER);
+  assert.equal(mr.restartTeam, 'A');
+  mr.step(3.0, { ballPos: { x: 53, y: 0.11, z: -15 }, ballMode: 'free', players: samplePlayers });
+  const cornerCtx = mr.getRestartContext();
+  const projOppCorner = projectTargetForR4(
+    { x: 51, z: -32 },
+    { id: 'B_1', teamId: 'B', teamSide: -1, isTaker: false },
+    cornerCtx
+  );
+  assert.ok(
+    Math.hypot(projOppCorner.x - cornerCtx.restartPos.x, projOppCorner.z - cornerCtx.restartPos.z) >= 9.15,
+    'Corner R4 must keep opponents >= 9.15m from corner arc while staying inside pitch'
+  );
+
+  // (e) Goal scored in +X goal -> score A increments, KICKOFF for B, R3 blocks READY until own-half & 9.15m satisfied
+  mr.reset({ fieldLength: 105, fieldWidth: 68 });
+  mr.step(0.02, { ballPos: { x: 52.7, y: 1.0, z: 0.5 }, ballMode: 'free', players: samplePlayers });
+  assert.equal(mr.score.A, 1);
+  assert.equal(mr.restartType, RESTART_TYPES.KICKOFF);
+  assert.equal(mr.restartTeam, 'B');
+  mr.step(6.0, { ballPos: { x: 53, y: 0.11, z: 0.5 }, ballMode: 'free', players: samplePlayers });
+  assert.equal(mr.phase, MATCH_PHASES.RESTART_SETUP);
+
+  // Taker B_1 on center spot in Sb, BUT opponent A_1 still in wrong half (x = +12) -> must NOT enter RESTART_READY!
+  const koPlayers = [
+    { id: 'A_1', teamId: 'A', teamSide:  1, isGk: false, x:  12, z: 0, hasBall: false, currentPose: 'standing', isTransitioning: false },
+    { id: 'B_1', teamId: 'B', teamSide: -1, isGk: false, x:   0, z: 0, hasBall: true,  currentPose: 'standingBall', isTransitioning: false }
+  ];
+  mr.step(0.02, { ballPos: { x: 0, y: 0.11, z: 0 }, ballMode: 'in-control', players: koPlayers });
+  assert.equal(mr.phase, MATCH_PHASES.RESTART_SETUP, 'Kickoff R3 must block READY while opponent is in wrong half');
+  assert.equal(mr.isPlayerViolatingR3(koPlayers[0]), true);
+
+  // Move A_1 to own half (-5, 0) — still inside 9.15m circle -> must STILL block!
+  koPlayers[0].x = -5.0;
+  mr.step(0.02, { ballPos: { x: 0, y: 0.11, z: 0 }, ballMode: 'in-control', players: koPlayers });
+  assert.equal(mr.phase, MATCH_PHASES.RESTART_SETUP, 'Kickoff R3 must block READY while defending opponent is inside 9.15m circle');
+
+  // Move A_1 outside 9.15m circle in own half (-10.0, 0) -> READY + ready whistle!
+  koPlayers[0].x = -10.0;
+  const koReady = mr.step(0.02, { ballPos: { x: 0, y: 0.11, z: 0 }, ballMode: 'in-control', players: koPlayers });
+  assert.equal(mr.phase, MATCH_PHASES.RESTART_READY);
+  assert.equal(koReady.whistle?.kind, 'ready');
+
+  // (f) CpuGamer in restartLocked (locked Sb): must rotate & press A (never stall/dribble in Ev/Ad)!
+  const cpuSetPiece = new CpuGamer(5);
+  cpuSetPiece.reset(true);
+  let setPiecePassFired = false;
+  for (let i = 0; i < 60; i++) {
+    const inp = cpuSetPiece.step(0.05, {
+      teamSide: 1,
+      hasTeamPossession: true,
+      teamHasBallControl: true,
+      activeHasBall: true,
+      restartLocked: true,
+      restartType: RESTART_TYPES.KICKOFF,
+      ballPos: { x: 0, y: 0.11, z: 0 },
+      ballVel: { x: 0, z: 0 },
+      ballCarrierPos: { x: 0, z: 0 },
+      activePlayer: { id: 'A1', x: 0, z: 0, heading: -Math.PI * 0.5, speed: 0, technique: 4, isGk: false, sprintSpeed: 6.8 },
+      teammates: [
+        { id: 'A1', x: 0, z: 0, vx: 0, vz: 0, heading: -Math.PI * 0.5, isGk: false },
+        { id: 'A2', x: -12, z: 2, vx: 0, vz: 0, heading: Math.PI * 0.5, isGk: false }
+      ],
+      opponents: [{ id: 'B1', x: 10, z: 0, vx: 0, vz: 0, heading: -Math.PI * 0.5, isGk: false }],
+      fieldLength: 105,
+      fieldWidth: 68
+    });
+    if (inp.pass) {
+      setPiecePassFired = true;
+      break;
+    }
+  }
+  assert.equal(setPiecePassFired, true, 'CpuGamer in restartLocked Sb must pass (A) without stalling in dribble');
+
+  // (g) Height-aware high lofted passes (both passer speed & 3D airborne receiver positioning):
+  // Ball launched at 28 m/s, 26 deg from (0, 0.11, 0) along +X:
+  // XS (1.48m) receiver cannot intercept while ball is at 1.9m -> must position further along descent than XL (2.15m)!
+  const loftElev = (26 * Math.PI) / 180;
+  const loftVx = 28 * Math.cos(loftElev);
+  const loftVy = 28 * Math.sin(loftElev);
+  const meetXS = computeBallReceiveTarget({
+    playerPos: { x: 28, z: 0 },
+    playerHeight: 1.48,
+    runnerSpeed: 5.5,
+    ballPos: { x: 0, y: 0.11, z: 0 },
+    ballVel: { x: loftVx, y: loftVy, z: 0 }
+  });
+  const meetXL = computeBallReceiveTarget({
+    playerPos: { x: 28, z: 0 },
+    playerHeight: 2.15,
+    runnerSpeed: 5.5,
+    ballPos: { x: 0, y: 0.11, z: 0 },
+    ballVel: { x: loftVx, y: loftVy, z: 0 }
+  });
+  assert.ok(meetXS.x > meetXL.x, `XS receiver must wait further along descent than XL receiver (XS=${meetXS.x.toFixed(2)}, XL=${meetXL.x.toFixed(2)})`);
+  const speedXS = solveIdealPassSpeed(34.0, loftElev, 1.0, 6.5, 44.0, 1.48);
+  const speedXL = solveIdealPassSpeed(34.0, loftElev, 1.0, 6.5, 44.0, 2.15);
+  assert.ok(speedXS < speedXL, `High lofted pass to XS receiver must be slightly softer than to XL so it drops below head (XS=${speedXS.toFixed(2)}, XL=${speedXL.toFixed(2)})`);
+}
+
+console.log('[PASS] Gameplay, ParamRegistry, goal physics & OffballAgent/CpuGamer/MatchRules unit tests OK');

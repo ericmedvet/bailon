@@ -72,7 +72,8 @@ export class SimulationApp {
       sceneRenderer: this.sceneRenderer,
       physicsWorld: this.physicsWorld,
       soundEngine: this.soundEngine,
-      paramRegistry: this.paramRegistry
+      paramRegistry: this.paramRegistry,
+      onCapabilitiesChange: () => this.#updateCapabilityBadges()
     };
 
     this.tabs = [

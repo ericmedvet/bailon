@@ -253,6 +253,10 @@ export const Config = {
     minDistanceGain: 0.55, // Lower floor for distant field sounds
     maxDistanceGain: 1.45  // Upper ceiling for close-up field sounds
   },
+  matchRules: {
+    goalStoppageSec: 5.0,  // Post-goal natural ball drift duration (s) before moving ball to center for kickoff
+    outStoppageSec: 2.5    // Post-out-of-bounds / foul drift duration (s) before moving ball to restart spot
+  },
   hud: {
     staminaBarPosition: 'bottom', // 'bottom' | 'above' | 'below'
     powerBarPosition: 'above'     // 'bottom' | 'above' | 'below'

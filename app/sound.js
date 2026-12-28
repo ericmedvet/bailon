@@ -14,7 +14,8 @@ export const SOUND_EVENTS = {
   BALL_POST:       'ball.post',
   BALL_NET:        'ball.net',
   VOICE_COLLISION: 'voice.collision',
-  VOICE_MAX_SHOT:  'voice.maxShot'
+  VOICE_MAX_SHOT:  'voice.maxShot',
+  WHISTLE:         'match.whistle'
 };
 
 const SHOULDER_VOICE_PROFILES = {
@@ -94,6 +95,9 @@ export class SoundEngine {
         break;
       case SOUND_EVENTS.VOICE_MAX_SHOT:
         this.playMaxShotVocalization({ ...event, ...coords });
+        break;
+      case SOUND_EVENTS.WHISTLE:
+        this.playWhistle(event);
         break;
       default:
         break;
@@ -965,5 +969,85 @@ export class SoundEngine {
 
     osc.start(tVoice);
     osc.stop(tEnd + 0.06);
+  }
+
+  /**
+   * Plays a procedural dual-tone pea referee whistle (stoppage blast vs. shorter higher ready pip).
+   * Not distance-attenuated (referee signal heard uniformly across the pitch).
+   */
+  playWhistle({ kind = 'stoppage', reason = null } = {}) {
+    if (!this.#isAudible()) return;
+    this.unlock();
+    if (!this.ctx || this.ctx.state !== 'running' || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+    const isReady = kind === 'ready';
+    const isGoal = !isReady && reason === 'GOAL';
+    const dur = isReady ? 0.16 : isGoal ? 0.56 : 0.28;
+    const baseF1 = this.#jitter(isReady ? 2980 : 2720, 0.015);
+    const baseF2 = baseF1 * 1.058;
+    const peakGain = isReady ? 0.20 : isGoal ? 0.26 : 0.23;
+
+    const env = this.ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(peakGain, now + 0.014);
+    env.gain.setValueAtTime(peakGain * 0.94, now + Math.max(0.03, dur - 0.04));
+    env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    // Classic pea-whistle flutter AM (~34 Hz)
+    const trill = this.ctx.createGain();
+    trill.gain.value = 0.80;
+    const lfo = this.ctx.createOscillator();
+    lfo.type = 'sine';
+    lfo.frequency.setValueAtTime(this.#jitter(isReady ? 30 : 36, 0.08), now);
+    const lfoDepth = this.ctx.createGain();
+    lfoDepth.gain.value = 0.20;
+    lfo.connect(lfoDepth);
+    lfoDepth.connect(trill.gain);
+
+    const osc1 = this.ctx.createOscillator();
+    osc1.type = 'sine';
+    osc1.frequency.setValueAtTime(baseF1 * 0.97, now);
+    osc1.frequency.linearRampToValueAtTime(baseF1, now + 0.022);
+    osc1.frequency.setValueAtTime(baseF1, now + dur * 0.78);
+    osc1.frequency.linearRampToValueAtTime(baseF1 * (isReady ? 1.02 : 0.96), now + dur);
+
+    const osc2 = this.ctx.createOscillator();
+    osc2.type = 'sine';
+    osc2.frequency.setValueAtTime(baseF2, now);
+    const g2 = this.ctx.createGain();
+    g2.gain.value = 0.55;
+
+    osc1.connect(trill);
+    osc2.connect(g2);
+    g2.connect(trill);
+    trill.connect(env);
+    env.connect(this.masterGain);
+
+    osc1.start(now);
+    osc1.stop(now + dur + 0.02);
+    osc2.start(now);
+    osc2.stop(now + dur + 0.02);
+    lfo.start(now);
+    lfo.stop(now + dur + 0.02);
+
+    // Subtle air-jet hiss layer
+    if (this.noiseBuffer) {
+      const air = this.ctx.createBufferSource();
+      air.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(baseF1 * 1.15, now);
+      bp.Q.value = 3.2;
+      const airGain = this.ctx.createGain();
+      airGain.gain.setValueAtTime(0.0001, now);
+      airGain.gain.linearRampToValueAtTime(peakGain * 0.35, now + 0.015);
+      airGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      air.connect(bp);
+      bp.connect(airGain);
+      airGain.connect(this.masterGain);
+      air.start(now);
+      air.stop(now + dur + 0.02);
+    }
   }
 }
