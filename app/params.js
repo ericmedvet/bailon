@@ -818,6 +818,48 @@ export const CONFIGURABLE_PARAMS = [
     unit: '°',
     apply(v) { Config.collisions.ballFrontalConeDeg = v; }
   },
+  // Contact radius around the extended tackling foot during a standing tackle (A out of possession).
+  {
+    id: 'tackle.reachRadius',
+    category: 'collisions',
+    label: 'Tackle Reach Radius',
+    description: 'Effective contact radius around the lunging foot during a standing tackle (A).',
+    type: 'number',
+    default: 0.92,
+    min: 0.55,
+    max: 1.40,
+    step: 0.05,
+    unit: 'm',
+    apply(v) { Config.tackle.reachRadius = v; }
+  },
+  // Minimum stick deflection from current heading to explicitly select right vs. left tackling leg.
+  {
+    id: 'tackle.sideDeltaDeg',
+    category: 'collisions',
+    label: 'Tackle Side Angle',
+    description: 'Min stick angle offset from heading to select right/left tackle leg (inside uses preferred foot).',
+    type: 'number',
+    default: 15,
+    min: 5,
+    max: 45,
+    step: 5,
+    unit: '°',
+    apply(v) { Config.tackle.sideDeltaDeg = v; }
+  },
+  // Minimum deterministic tackle quality score Q required for a clean steal (direct possession gain).
+  {
+    id: 'tackle.stealMinScore',
+    category: 'collisions',
+    label: 'Tackle Steal Threshold',
+    description: 'Minimum deterministic tackle score Q (0..1+) needed to win clean possession instead of dislodging.',
+    type: 'number',
+    default: 0.60,
+    min: 0.35,
+    max: 0.85,
+    step: 0.05,
+    unit: null,
+    apply(v) { Config.tackle.stealMinScore = v; }
+  },
   // Rear arrival angle above which a high ball can never be controlled regardless of Technique.
   {
     id: 'collisions.ballRearBlockDeg',
@@ -920,6 +962,20 @@ export const CONFIGURABLE_PARAMS = [
     step: 0.05,
     unit: 'm',
     apply(v) { Config.offballAgent.arriveResumeRadius = v; }
+  },
+  // Proximity radius within which offball-agent-mover predicts linear CPA trajectories to steer around nearby players & goalposts.
+  {
+    id: 'offballAgent.avoidRadius',
+    category: 'offballAgent',
+    label: 'Obstacle Avoid Radius',
+    description: 'Distance within which offball-agent-mover predicts linear encounters with nearby players and goalposts (0 = off).',
+    type: 'number',
+    default: 5.0,
+    min: 0.0,
+    max: 10.0,
+    step: 0.5,
+    unit: 'm',
+    apply(v) { Config.offballAgent.avoidRadius = v; }
   },
   // Target distance below which a non-urgent offball-agent-mover walks (W) instead of jogging (J).
   {

@@ -1,5 +1,5 @@
 import { TWO_PI } from './math.js';
-import { Config } from './config.js';
+import { Config, REFERENCE_LEG_LENGTH } from './config.js';
 
 function wrapAngleRad(angle) {
   let a = angle;
@@ -445,7 +445,16 @@ export class CollisionEngine {
       vocalizations.push({ mannequin: b, kind: 'bump', fallPose: 'groundBack', intensity: bumpIntB });
     }
 
+    const speedA = Math.hypot(vA.x, vA.z);
+    const speedB = Math.hypot(vB.x, vB.z);
+
     return {
+      mannequinA: a,
+      mannequinB: b,
+      hadBallA,
+      hadBallB,
+      speedA,
+      speedB,
       regime,
       incidenceDeg: Math.round(incidenceDeg),
       vRelN: Number(vRelN.toFixed(2)),
@@ -931,4 +940,353 @@ export function resolveBallGoalCollisions(
   }
 
   return strongestHit;
+}
+
+/**
+ * Resolves solid non-penetrating collisions between mannequin capsule proxies and
+ * regulation goalposts + crossbar with gentle kinetic-energy restitution.
+ *
+ * Returns an array of `{ mannequin, hit: 'post' | 'crossbar', impactSpeed, position }` events.
+ */
+export function resolveMannequinGoalCollisions(
+  mannequins,
+  fieldLength,
+  goalCfg = Config.goals,
+  goalSides = [-1, 1]
+) {
+  if (!mannequins || mannequins.length === 0 || !goalCfg || !goalSides || goalSides.length === 0) {
+    return [];
+  }
+  const halfL = fieldLength * 0.5;
+  const halfW = (goalCfg.innerWidth ?? 7.32) * 0.5;
+  const goalH = goalCfg.innerHeight ?? 2.44;
+  const postR = goalCfg.postRadius ?? 0.06;
+  const restitution = goalCfg.mannequinPostRestitution ?? 0.30;
+  const postZ = halfW + postR;
+  const barY = goalH + postR;
+
+  const velBuf = { x: 0, y: 0, z: 0 };
+  const events = [];
+
+  for (const m of mannequins) {
+    if (!m || m.visible === false) continue;
+    const rp = m.rootPosition;
+
+    let nearAnyGoal = false;
+    for (const side of goalSides) {
+      if (Math.abs(rp.x - side * halfL) <= 2.0 && Math.abs(rp.z) <= postZ + 2.0) {
+        nearAnyGoal = true;
+        break;
+      }
+    }
+    if (!nearAnyGoal) continue;
+
+    const proxy = m.getCollisionProxy();
+    const minDist = proxy.radius + postR;
+    const offX = proxy.x - rp.x;
+    const offZ = proxy.z - rp.z;
+    let pushed = false;
+
+    const resolveCylinderContact = (cx, cz, hitKind, fallbackNx, hitY) => {
+      const px = rp.x + offX;
+      const pz = rp.z + offZ;
+      const dx = px - cx;
+      const dz = pz - cz;
+      const distSq = dx * dx + dz * dz;
+      if (distSq >= minDist * minDist) return;
+
+      const dist = Math.sqrt(distSq);
+      const nx = dist > 1e-5 ? dx / dist : fallbackNx;
+      const nz = dist > 1e-5 ? dz / dist : 0;
+      const push = minDist - dist;
+
+      // Exact positional separation: mannequin cannot penetrate or cross through the post/crossbar
+      rp.x += nx * push;
+      rp.z += nz * push;
+      pushed = true;
+
+      // Gentle kinetic-energy restitution along outward normal (prevents double-stacking)
+      const v = m.getHorizontalVelocity(velBuf);
+      const vn = v.x * nx + v.z * nz;
+      if (vn < -0.08) {
+        const vIn = -vn;
+        const deltaKn = (1 + restitution) * vIn;
+        m.applyCollisionImpulse(nx * deltaKn, nz * deltaKn, 0);
+        events.push({
+          mannequin: m,
+          hit: hitKind,
+          impactSpeed: vIn,
+          position: { x: cx, y: hitY, z: cz }
+        });
+      }
+    };
+
+    for (const side of goalSides) {
+      const goalX = side * halfL;
+      if (Math.abs(rp.x - goalX) > 2.0 || Math.abs(rp.z) > postZ + 2.0) continue;
+
+      // 1. Two vertical goalposts spanning [0, barY + postR]
+      if (proxy.yMin <= barY + postR && proxy.yMax >= 0) {
+        const hitY = Math.min(barY, Math.max(0.5, proxy.yMax * 0.55));
+        resolveCylinderContact(goalX, -postZ, 'post', -side, hitY);
+        resolveCylinderContact(goalX,  postZ, 'post', -side, hitY);
+      }
+
+      // 2. Horizontal crossbar segment at y = barY, z in [-postZ, +postZ]
+      if (proxy.yMax > barY - postR && proxy.yMin < barY + postR) {
+        const cz = Math.max(-postZ, Math.min(postZ, rp.z + offZ));
+        resolveCylinderContact(goalX, cz, 'crossbar', -side, barY);
+      }
+    }
+
+    if (pushed && typeof m.update === 'function') {
+      m.update(0);
+    }
+  }
+
+  return events;
+}
+
+/**
+ * Pure-JS deterministic Standing Tackle contact & outcome resolver (zero Three.js/DOM dependencies;
+ * headless-compatible). Evaluates two independent axes when a tackler's extended foot contacts
+ * an opposing player (with or without the ball) during the standingTackle strike window:
+ *
+ *   Axis 1 (Ball outcome & Foul):
+ *     - Off-ball opponent hit -> { outcome: 'miss', isFoul: true }
+ *     - Ball carrier hit from behind (foot advancement sAdv < -0.15 m or rear approach > 130° with sAdv < 0.15 m)
+ *       -> { outcome: 'miss', isFoul: true }
+ *     - Legal frontal/side tackle -> deterministic score Q combining:
+ *         * Foot advancement sAdv = (footWorld - targetPos) · targetForward (getting foot ahead of carrier),
+ *         * Frontal approach factor,
+ *         * Strength(tackler) - Technique(carrier),
+ *         * Small natural-foot bonus (tackleSide === preferredFoot),
+ *         * Sprint recklessness penalty (R > J > W/S).
+ *       Bands: Q >= stealMinScore -> 'steal'; Q >= dislodgeMinScore -> 'dislodge'; else 'miss'
+ *       (with reckless late side sprint -> isFoul = true).
+ *
+ *   Axis 2 (Physical Fall, decoupled from isFoul):
+ *     - Driven purely by relative closing momentum, contact direction, and Strength(tackler) vs Strength(target).
+ *       Produces clean falls without fouls AND light fouls without falls.
+ */
+export function resolveStandingTackleContact({
+  tackler,
+  target,
+  targetHasBall = false,
+  ballWorldPos = null,
+  tackleSide = null,
+  fromPose = 'walking'
+}) {
+  const tCfg = Config.tackle || {};
+  const side = (tackleSide === 'left' || tackleSide === 'right')
+    ? tackleSide
+    : (tackler.preferredFoot || 'right');
+  const sideSign = side === 'left' ? 1 : -1; // local +X = left, -X = right
+  const legScale = tackler.hipHeight
+    ? (tackler.hipHeight / REFERENCE_LEG_LENGTH)
+    : 1.0;
+
+  const th = tackler.heading || 0;
+  const sinH = Math.sin(th);
+  const cosH = Math.cos(th);
+  const fwdReach = (tCfg.footForwardReach ?? 0.68) * legScale;
+  const latReach = (tCfg.footLateralReach ?? 0.30) * legScale * sideSign;
+
+  // Extended tackling foot position in world space
+  const footX = tackler.x + sinH * fwdReach + cosH * latReach;
+  const footZ = tackler.z + cosH * fwdReach - sinH * latReach;
+
+  const reachRadius = Math.max(0.4, tCfg.reachRadius ?? 0.92);
+  const distBody = Math.hypot(footX - target.x, footZ - target.z);
+  const distBall = (targetHasBall && ballWorldPos)
+    ? Math.hypot(footX - ballWorldPos.x, footZ - ballWorldPos.z)
+    : Infinity;
+
+  if (Math.min(distBody, distBall) > reachRadius) {
+    return null;
+  }
+
+  // Opponent facing unit vector
+  const oh = target.heading || 0;
+  const oFwdX = Math.sin(oh);
+  const oFwdZ = Math.cos(oh);
+
+  // Advancement projection of the tackler's extended foot along the target's facing/running direction
+  const sAdv = (footX - target.x) * oFwdX + (footZ - target.z) * oFwdZ;
+  const advNorm = Math.max(0, Math.min(1, (sAdv + 0.25) / 1.10));
+
+  // Approach angle alpha in [0, 180] deg (0 = straight frontal, 90 = side, 180 = straight behind)
+  const dxOT = tackler.x - target.x;
+  const dzOT = tackler.z - target.z;
+  const distOT = Math.hypot(dxOT, dzOT);
+  const approachDot = distOT > 1e-4
+    ? Math.max(-1, Math.min(1, (dxOT * oFwdX + dzOT * oFwdZ) / distOT))
+    : 0;
+  const approachDeg = (Math.acos(approachDot) * 180) / Math.PI;
+  const frontFactor = (approachDot + 1.0) * 0.5;
+
+  // --- Axis 2: Independent physical fall (momentum, direction, Strength vs Strength) ---
+  const nx = distOT > 1e-4 ? (-dxOT / distOT) : sinH;
+  const nz = distOT > 1e-4 ? (-dzOT / distOT) : cosH;
+  const tVx = tackler.vx ?? (sinH * (tackler.speed || 0));
+  const tVz = tackler.vz ?? (cosH * (tackler.speed || 0));
+  const oVx = target.vx ?? (oFwdX * (target.speed || 0));
+  const oVz = target.vz ?? (oFwdZ * (target.speed || 0));
+  const vClose = Math.max(0, (tVx - oVx) * nx + (tVz - oVz) * nz);
+  const basePoseSpeed = Config.poses?.[fromPose]?.translationalSpeed ?? 1.5;
+  const effClosing = Math.max(vClose, basePoseSpeed * 0.55);
+  const strDiff = (tackler.strength ?? 3) - (target.strength ?? 3);
+  const strengthFactor = Math.max(0.55, 1.0 + 0.16 * strDiff);
+  const impactScore = (effClosing + 1.2) * strengthFactor;
+  const fallThreshold = tCfg.fallImpactThreshold ?? 4.6;
+  const hitFromBehind = approachDeg > 115;
+  const fallPose = impactScore >= fallThreshold
+    ? (hitFromBehind ? 'groundFront' : 'groundBack')
+    : null;
+  const knockbackSpeed = Math.max(1.2, Math.min(4.8, (1.4 + effClosing * 0.45) * strengthFactor));
+
+  // --- Axis 1: Ball outcome (steal | dislodge | miss) & independent isFoul ---
+  if (!targetHasBall) {
+    if (distBody > reachRadius * 0.92) return null;
+    return {
+      outcome: 'miss',
+      isFoul: true,
+      fallPose,
+      score: 0,
+      sAdv,
+      approachDeg,
+      tackleSide: side,
+      footWorld: { x: footX, z: footZ },
+      knockbackDir: { x: nx, z: nz },
+      knockbackSpeed,
+      impactIntensity: Math.max(0.25, Math.min(1.0, (impactScore - 1.5) / 6.5))
+    };
+  }
+
+  // Rear challenge into carrier's heels/back -> foul!
+  if (sAdv < -0.15 || (approachDeg > 130 && sAdv < 0.15)) {
+    return {
+      outcome: 'miss',
+      isFoul: true,
+      fallPose,
+      score: 0,
+      sAdv,
+      approachDeg,
+      tackleSide: side,
+      footWorld: { x: footX, z: footZ },
+      knockbackDir: { x: nx, z: nz },
+      knockbackSpeed,
+      impactIntensity: Math.max(0.25, Math.min(1.0, (impactScore - 1.5) / 6.5))
+    };
+  }
+
+  const skillDelta = 0.085 * ((tackler.strength ?? 3) - (target.technique ?? 3));
+  const natFootBonus = side === (tackler.preferredFoot || 'right') ? 0.05 : 0.0;
+  const speedReckless = fromPose === 'running' ? -0.12 : fromPose === 'jogging' ? -0.04 : 0.0;
+  const Q = 0.45 * advNorm + 0.30 * frontFactor + 0.25 + skillDelta + natFootBonus + speedReckless;
+
+  const stealMin = tCfg.stealMinScore ?? 0.60;
+  const dislodgeMin = tCfg.dislodgeMinScore ?? 0.30;
+
+  let outcome;
+  let isFoul = false;
+  if (Q >= stealMin) {
+    outcome = 'steal';
+  } else if (Q >= dislodgeMin) {
+    outcome = 'dislodge';
+  } else {
+    outcome = 'miss';
+    isFoul = (fromPose === 'running' && approachDeg > 85);
+  }
+
+  return {
+    outcome,
+    isFoul,
+    fallPose,
+    score: Q,
+    sAdv,
+    approachDeg,
+    tackleSide: side,
+    footWorld: { x: footX, z: footZ },
+    knockbackDir: { x: nx, z: nz },
+    knockbackSpeed,
+    impactIntensity: Math.max(0.25, Math.min(1.0, (impactScore - 1.5) / 6.5))
+  };
+}
+
+/**
+ * Pure-JS deterministic foul evaluator for violent non-tackle mannequin-mannequin collisions
+ * (zero Three.js/DOM dependencies; headless-compatible).
+ *
+ * Rules (opposing teams only):
+ *   - 0 falls -> no foul (null).
+ *   - 1 fall  -> foul committed by the standing player (awarded to the fallen player's team),
+ *                UNLESS the standing player had ball possession (no foul).
+ *   - 2 falls -> foul committed by the faster pre-impact player (awarded to the slower player's team;
+ *                on exact speed tie, awarded to the ball carrier if any, else no foul).
+ */
+export function evaluateCollisionFoul(event, teamIdA, teamIdB) {
+  if (!event || !teamIdA || !teamIdB || teamIdA === teamIdB) return null;
+  const falls = event.falls || [];
+  if (falls.length === 0) return null;
+
+  const mA = event.mannequinA;
+  const mB = event.mannequinB;
+  if (!mA || !mB) return null;
+
+  const aFell = falls.some((f) => f.mannequin === mA);
+  const bFell = falls.some((f) => f.mannequin === mB);
+  if (!aFell && !bFell) return null;
+
+  const spotOf = (m) => ({
+    x: m.rootPosition?.x ?? m.x ?? 0,
+    z: m.rootPosition?.z ?? m.z ?? 0
+  });
+
+  // Case 1: Only one player falls -> foul by the standing player unless the standing player had the ball
+  if (aFell !== bFell) {
+    const standingHadBall = aFell ? Boolean(event.hadBallB) : Boolean(event.hadBallA);
+    if (standingHadBall) return null;
+
+    const victim = aFell ? mA : mB;
+    const offender = aFell ? mB : mA;
+    const fouledTeam = aFell ? teamIdA : teamIdB;
+    return {
+      fouledTeam,
+      victimMannequin: victim,
+      offenderMannequin: offender,
+      spot: spotOf(victim),
+      reason: 'single fall'
+    };
+  }
+
+  // Case 2: Both players fall -> foul by the faster pre-impact player
+  const speedA = Number(event.speedA) || 0;
+  const speedB = Number(event.speedB) || 0;
+  const eps = 1e-3;
+
+  let aIsOffender = null;
+  if (speedA > speedB + eps) {
+    aIsOffender = true;
+  } else if (speedB > speedA + eps) {
+    aIsOffender = false;
+  } else if (Boolean(event.hadBallA) !== Boolean(event.hadBallB)) {
+    // Exact speed tie: protect the ball carrier if one held the ball
+    aIsOffender = !event.hadBallA;
+  } else {
+    return null;
+  }
+
+  const victim = aIsOffender ? mB : mA;
+  const offender = aIsOffender ? mA : mB;
+  const fouledTeam = aIsOffender ? teamIdB : teamIdA;
+  const pA = spotOf(mA);
+  const pB = spotOf(mB);
+  return {
+    fouledTeam,
+    victimMannequin: victim,
+    offenderMannequin: offender,
+    spot: { x: (pA.x + pB.x) * 0.5, z: (pA.z + pB.z) * 0.5 },
+    reason: `both fell (${Math.max(speedA, speedB).toFixed(1)} vs ${Math.min(speedA, speedB).toFixed(1)} m/s)`
+  };
 }

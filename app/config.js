@@ -363,6 +363,17 @@ export const Config = {
     ballMannequinRecoil: 0.045,    // Minimal mannequin knockback from ball impact
     ballMannequinYawMax: 0.06      // Minimal mannequin yaw nudge (rad) from ball impact
   },
+  tackle: {
+    cooldownSec: 0.30,             // Post-transition cooldown (s) before another standing tackle can fire
+    bufferSec: 0.25,               // Max input buffer (s) if A is pressed while another transition is finishing
+    sideDeltaDeg: 15,              // Min stick deflection (deg) vs body heading to force right/left tackle leg
+    reachRadius: 0.92,             // Contact radius (m) around extended tackling foot to opponent ball/body
+    footForwardReach: 0.68,        // Forward foot lunge offset (m, scaled by legScale)
+    footLateralReach: 0.30,        // Lateral outward foot offset toward tackleSide (m, scaled by legScale)
+    stealMinScore: 0.60,           // Deterministic tackle score Q >= this yields clean Steal (-> Wb/Sb)
+    dislodgeMinScore: 0.30,        // Deterministic tackle score Q >= this yields Dislodge (ball loose)
+    fallImpactThreshold: 4.6       // Independent physical momentum score above which tackled opponent falls (GB/GF)
+  },
   offballAgent: {
     plannerFreqMaxHz: 5.0,        // Offball-agent-planner cadence (Hz) at 5★ Intelligence
     plannerFreqMinFactor: 0.25,   // 1★ Intelligence planner frequency factor (linear 1★..5★ -> min..1.0)
@@ -371,6 +382,10 @@ export const Config = {
     arriveResumeRadius: 0.95,     // Hysteresis distance (m) beyond which a stopped mover resumes
     walkDistanceThreshold: 3.0,   // Target distance (m) below which non-urgent mover walks (W)
     sprintMaxTurnAngleDeg: 30,    // Narrow heading cone (deg) required for urgent mover to sprint (R)
+    avoidRadius: 5.0,             // Max distance (m) within which mover predicts linear CPA collisions with nearby players/posts
+    avoidHorizonSec: 1.8,         // Max linear lookahead horizon (s) for predicted encounter (CPA)
+    avoidPlayerClearance: 1.05,   // Target minimum predicted clearance (m) from other players
+    avoidPostClearance: 0.65,     // Target minimum predicted clearance (m) from goalposts
     blockPressCount: 1,           // Number of closest non-GK teammates (n) entering Block (B); exit hysteresis n+1
     interceptReceiverRadius: 2.0, // Receiver circle radius (m) truncating estimated ball trajectory in Intercept (I)
     markDistance: 2.0,            // Distance (m) below which an opponent is considered marked by another teammate
@@ -463,6 +478,7 @@ export const Config = {
     depth: 2.0,               // Goal box depth behind the goal line (m)
     postRadius: 0.06,         // Cylindrical post & crossbar radius (12 cm regulation diameter)
     postRestitution: 0.80,    // Crisp elastic rebound off cylindrical posts and crossbar
+    mannequinPostRestitution: 0.30, // Gentle kinetic restitution when a mannequin collides with posts/crossbar
     netRestitution: 0.08,     // Very low restitution so the ball dies inside the net
     netTangentialDamp: 0.25   // Strong tangential damping simulating net pocket absorption
   },
@@ -907,11 +923,21 @@ export const Config = {
     'standing->jogging': { duration: 0.38, arcDip: 0.0, customCurve: 'launchStandToMove' },
     'jogging->standing': { duration: 0.50, arcDip: 0.0, customCurve: 'brakeRunToStand' },
     'walking->jogging':  { duration: 0.34, arcDip: 0.0, customCurve: 'shiftGait' },
-    'jogging->walking':  { duration: 0.38, arcDip: 0.0, customCurve: 'shiftGait' },
+    'jogging->walking':  {
+      duration: 0.38,
+      arcDip: 0.0,
+      customCurve: 'shiftGait',
+      tackleVariant: { code: 'TK', label: 'Standing Tackle', duration: 0.48, maxTurnRate: 0.4, strikeStart: 0.22, strikeEnd: 0.54, strikePeak: 0.38 }
+    },
     'jogging->running':  { duration: 0.32, arcDip: 0.0, customCurve: 'shiftGait' },
     'running->jogging':  { duration: 0.38, arcDip: 0.0, customCurve: 'shiftGait' },
     'walking->running':  { duration: 0.36, arcDip: 0.0, customCurve: 'shiftGait' },
-    'running->walking':  { duration: 0.44, arcDip: 0.0, customCurve: 'shiftGait' },
+    'running->walking':  {
+      duration: 0.44,
+      arcDip: 0.0,
+      customCurve: 'shiftGait',
+      tackleVariant: { code: 'TK', label: 'Standing Tackle', duration: 0.50, maxTurnRate: 0.4, strikeStart: 0.22, strikeEnd: 0.54, strikePeak: 0.38 }
+    },
     'standing->running': { duration: 0.42, arcDip: 0.0, customCurve: 'launchStandToMove' },
     'running->standing': { duration: 0.58, arcDip: 0.0, customCurve: 'brakeRunToStand' },
 
@@ -963,8 +989,14 @@ export const Config = {
     'standingControlBall->standingJugglingBall': { duration: 0.96, arcDip: 0.0, customCurve: 'scoopToJuggle' },
     'standingJugglingBall->standingControlBall': { duration: 0.96, arcDip: 0.0, customCurve: 'dropFromJuggle' },
 
-    'standing->standing':     FIRST_TOUCH_KICK_TRANSITION,
-    'walking->walking':       FIRST_TOUCH_KICK_TRANSITION,
+    'standing->standing': {
+      ...FIRST_TOUCH_KICK_TRANSITION,
+      tackleVariant: { code: 'TK', label: 'Standing Tackle', duration: 0.44, maxTurnRate: 0.4, strikeStart: 0.22, strikeEnd: 0.54, strikePeak: 0.38 }
+    },
+    'walking->walking': {
+      ...FIRST_TOUCH_KICK_TRANSITION,
+      tackleVariant: { code: 'TK', label: 'Standing Tackle', duration: 0.46, maxTurnRate: 0.4, strikeStart: 0.22, strikeEnd: 0.54, strikePeak: 0.38 }
+    },
     'jogging->jogging':       FIRST_TOUCH_KICK_TRANSITION,
     'running->running':       FIRST_TOUCH_RUN_KICK_TRANSITION,
 

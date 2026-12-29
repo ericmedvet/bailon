@@ -2,7 +2,7 @@ import { Config } from '../config.js';
 import { Mannequin } from '../mannequin.js';
 import { Ball } from '../ball.js';
 import { createActivePlayerRing, createHeightScaledBallRing } from '../renderer.js';
-import { CollisionEngine } from '../collisions.js';
+import { CollisionEngine, resolveMannequinGoalCollisions } from '../collisions.js';
 import { KeyboardInputProvider, GamepadInputProvider } from '../input.js';
 import { PlayerController, selectProbableReceiver, selectManualSwitchPlayer } from '../player.js';
 import { OffballAgent } from '../offball-agent.js';
@@ -443,6 +443,16 @@ export class PlayTab {
 
     const halfL = this.fieldLength * 0.5 - 0.5;
     const halfW = this.fieldWidth * 0.5 - 0.5;
+    const allPlayerSnaps = this.players.map((pl) => {
+      const spd = Math.abs(pl.mannequin.lastTranslationalSpeed || 0);
+      const h = pl.mannequin.heading;
+      return {
+        id: pl.id,
+        worldPos: pl.mannequin.rootPosition,
+        vx: Math.sin(h) * spd,
+        vz: Math.cos(h) * spd
+      };
+    });
 
     for (let i = 0; i < this.players.length; i++) {
       const p = this.players[i];
@@ -459,12 +469,16 @@ export class PlayTab {
         ctrlInput = p.offballAgent.stepWorld(dt, {
           worldPos: p.mannequin.rootPosition,
           worldHeading: p.mannequin.heading,
+          selfSpeed: Math.abs(p.mannequin.lastTranslationalSpeed || 0),
+          selfId: p.id,
           ballWorldPos,
           fixedTargetWorld: { x: p.spawnX, z: p.spawnZ },
           teamSide: 1,
+          teammatesWorld: allPlayerSnaps,
           intelligence: p.mannequin.intelligence,
           fieldLength: this.fieldLength,
-          fieldWidth: this.fieldWidth
+          fieldWidth: this.fieldWidth,
+          goalSides: this.goalSides
         });
       }
 
@@ -585,6 +599,7 @@ export class PlayTab {
     // Resolve mannequin-mannequin collisions across all 3 teammates
     const allMannequins = this.players.map((p) => p.mannequin);
     const colEvents = this.collisionEngine.resolveMannequinCollisions(allMannequins, dt);
+    resolveMannequinGoalCollisions(allMannequins, this.fieldLength, Config.goals, this.goalSides);
     if (this.soundEngine && colEvents.length > 0) {
       let voiceIdx = 0;
       for (const ev of colEvents) {

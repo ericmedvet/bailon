@@ -44,6 +44,9 @@ export function computePlayerTurnRate(modeIndex, hasBall, agilityRating = Config
 export function getActiveMaxTurnRate(poseController) {
   if (!poseController) return Infinity;
   if (poseController.transition) {
+    if (Number.isFinite(poseController.transition.maxTurnRate)) {
+      return poseController.transition.maxTurnRate;
+    }
     const key = `${poseController.transition.fromPose}->${poseController.transition.toPose}`;
     const trCfg = Config.transitions[key];
     if (trCfg && Number.isFinite(trCfg.maxTurnRate)) return trCfg.maxTurnRate;
@@ -972,6 +975,10 @@ export class PlayerController {
     this.loftLabel = 'MID';
     this.pendingPossessionKick = null; // { action, charge, lockedHeading, aimAngleRad, loftFactor, loftLabel, remaining }
     this.pendingFirstTouch = null; // { action, charge, lockedHeading, aimAngleRad, loftFactor, loftLabel, remaining }
+    this.pendingTackle = null;     // { remaining }
+    this.tackleCooldown = 0;
+    this._wasTackling = false;
+    this.passLatchUntilRelease = false;
     this.juggleState = null;       // null | 'entering' | 'active' | 'exiting'
     this.lastSprintTapAge = Infinity;
     this.prevPass = false;
@@ -997,6 +1004,10 @@ export class PlayerController {
     this.loftLabel = 'LOW';
     this.pendingPossessionKick = null;
     this.pendingFirstTouch = null;
+    this.pendingTackle = null;
+    this.tackleCooldown = 0;
+    this._wasTackling = false;
+    this.passLatchUntilRelease = false;
     this.juggleState = null;
     this.lastSprintTapAge = Infinity;
     this.prevPass = false;
@@ -1037,12 +1048,23 @@ export class PlayerController {
       ctrl.transition.customCurve === 'firstTouchKick' ||
       ctrl.transition.customCurve === 'firstTouchRunKick'
     );
+    const isTackling = ctrl.transition?.customCurve === 'standingTackle';
+    if (this._wasTackling && !isTackling) {
+      this.tackleCooldown = Math.max(this.tackleCooldown, Config.tackle?.cooldownSec ?? 0.30);
+    }
+    this._wasTackling = Boolean(isTackling);
+    if (dt > 0 && this.tackleCooldown > 0 && !isTackling) {
+      this.tackleCooldown = Math.max(0, this.tackleCooldown - dt);
+    }
     const maxTurnRate = getActiveMaxTurnRate(ctrl);
 
     const passPressed = Boolean(input.pass) && !this.prevPass;
     const shootPressed = Boolean(input.shoot) && !this.prevShoot;
     const sprintPressed = Boolean(input.sprint) && !this.prevSprint;
     const anyButtonPressed = passPressed || shootPressed || sprintPressed;
+    if (!input.pass) {
+      this.passLatchUntilRelease = false;
+    }
     this.prevPass = Boolean(input.pass);
     this.prevShoot = Boolean(input.shoot);
     this.prevSprint = Boolean(input.sprint);
@@ -1243,7 +1265,7 @@ export class PlayerController {
       if (this.chargeMode === 'firstTouch') {
         this.chargeMode = 'possession';
       }
-      const wantsPass = Boolean(input.pass);
+      const wantsPass = Boolean(input.pass) && !this.passLatchUntilRelease;
       const wantsShoot = Boolean(input.shoot);
 
       if (!this.chargeAction && (wantsPass || wantsShoot)) {
@@ -1304,15 +1326,74 @@ export class PlayerController {
         activePoseName === 'jogging' ||
         activePoseName === 'running';
       const autoFireRange = pCfg.firstTouchAutoFireRange ?? 0.75;
+      const inFirstTouchWindow = Boolean(
+        canArmFirstTouchPose &&
+        ballProx &&
+        ballProx.horizDist <= ftChargeRange &&
+        ballProx.height <= ftMaxHeight + 0.55
+      );
 
-      if (!this.chargeAction && (wantsPass || wantsShoot)) {
-        if (
-          canArmFirstTouchPose &&
-          ballProx &&
-          ballProx.horizDist <= ftChargeRange &&
-          ballProx.height <= ftMaxHeight + 0.55
-        ) {
+      // Standing Tackle (A out of possession, NOT receiving a free ball in first-touch window):
+      // Option 1: fires immediately on press when idle (using stickHeading - m.heading vs ±sideDeltaDeg
+      // to select right/left/natural leg), or buffers cleanly if another transition is finishing.
+      const allowTackle = options?.allowTackle !== false;
+      const resolveTackleSide = () => {
+        if (!input.hasMove) return m.preferredFoot;
+        const stickHeading = Math.atan2(input.moveX, input.moveZ);
+        const delta = wrapPlayerAngle(stickHeading - m.heading);
+        const epsRad = ((Config.tackle?.sideDeltaDeg ?? 15) * Math.PI) / 180;
+        if (delta < -epsRad) return 'right';
+        if (delta > epsRad) return 'left';
+        return m.preferredFoot;
+      };
+      const tryStartTackle = () => {
+        const targetPose = currentPose === 'standing' ? 'standing' : 'walking';
+        if (!canFirstTouchNow || ctrl.isTransitioning()) return false;
+        const trCfg = Config.transitions[`${currentPose}->${targetPose}`];
+        if (!trCfg?.tackleVariant) return false;
+        const side = resolveTackleSide();
+        const started = ctrl.requestPose(targetPose, { variant: 'tackle', tackleSide: side });
+        if (started) {
+          this.passLatchUntilRelease = true;
+        }
+        return started;
+      };
+
+      if (this.pendingTackle) {
+        this.pendingTackle.remaining -= dt;
+        if (!allowTackle || isTackling || inFirstTouchWindow || this.pendingTackle.remaining <= 0) {
+          this.pendingTackle = null;
+        } else if (!ctrl.isTransitioning()) {
+          this.pendingTackle = null;
+          if (tryStartTackle()) {
+            this.chargeAction = null;
+            this.chargeMode = null;
+            this.chargeLevel = 0;
+            this.firstTouchAimLocked = false;
+            return;
+          }
+        }
+      }
+
+      if (
+        allowTackle &&
+        passPressed &&
+        !this.chargeAction &&
+        !isTackling &&
+        this.tackleCooldown <= 0 &&
+        !inFirstTouchWindow
+      ) {
+        if (!ctrl.isTransitioning()) {
+          if (tryStartTackle()) return;
+        } else {
+          this.pendingTackle = { remaining: Config.tackle?.bufferSec ?? 0.25 };
+        }
+      }
+
+      if (!this.chargeAction && !isTackling && (wantsPass || wantsShoot)) {
+        if (inFirstTouchWindow) {
           this.pendingFirstTouch = null;
+          this.pendingTackle = null;
           this.chargeAction = wantsShoot ? 'shoot' : 'pass';
           this.chargeMode = 'firstTouch';
           this.chargeLevel = 0;
@@ -1445,7 +1526,8 @@ export class PlayerController {
 
     // Restart-ready stationarity lock: taker remains planted in Sb, orbiting cleanly around the
     // stationary ball pinned at `options.ballAnchor` when rotating to aim, and kicking (A/B) without walking away.
-    if (lockedInSb && hasBall) {
+    // Skip re-anchoring while a kick release transition is actively playing out.
+    if (lockedInSb && hasBall && !isReleasing) {
       if (input.hasMove && dt > 0 && maxTurnRate > 0) {
         const targetHeading = Math.atan2(input.moveX, input.moveZ);
         const diff = wrapPlayerAngle(targetHeading - m.heading);
@@ -1465,6 +1547,17 @@ export class PlayerController {
       }
       if (!ctrl.isTransitioning() && currentPose !== 'standingBall' && ctrl.canTransitionTo('standingBall')) {
         ctrl.requestPose('standingBall');
+      }
+      return;
+    }
+
+    if (isTackling) {
+      // Standing tackle is committed along its lunge line (only tiny 0.4 rad/s trim allowed)
+      if (input.hasMove && dt > 0 && maxTurnRate > 0) {
+        const targetHeading = Math.atan2(input.moveX, input.moveZ);
+        const diff = wrapPlayerAngle(targetHeading - m.heading);
+        const turnStep = Math.sign(diff) * Math.min(Math.abs(diff), maxTurnRate * dt);
+        m.heading += turnStep;
       }
       return;
     }

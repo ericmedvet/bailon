@@ -528,7 +528,8 @@ export class MatchRulesEngine {
       const taker = players.find((p) => p.id === this.takerId);
       if (taker && !taker.hasBall) {
         const distTaker = Math.hypot(taker.x - this.restartPos.x, taker.z - this.restartPos.z);
-        if (distTaker <= 0.85) {
+        // Must strictly exceed OffballAgentMover's arriveResumeRadius (0.95 m) so a stopped taker can never deadlock!
+        if (distTaker <= 1.08) {
           out.assignTakerBall = taker.id;
         }
       }

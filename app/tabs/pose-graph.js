@@ -51,7 +51,32 @@ function getTransitionVariants(transitionConfig) {
         options: { kickSpeed: speedKey }
       });
     }
+    if (transitionConfig.tackleVariant) {
+      result.push({
+        id: 'tackle',
+        label: transitionConfig.tackleVariant.code || 'TK',
+        title: transitionConfig.tackleVariant.label || 'Standing Tackle',
+        options: { variant: 'tackle' }
+      });
+    }
     return result;
+  }
+
+  if (transitionConfig.tackleVariant && !transitionConfig.variants) {
+    return [
+      {
+        id: 'gait',
+        label: 'Dec',
+        title: 'Decelerate to Walk',
+        options: {}
+      },
+      {
+        id: 'tackle',
+        label: transitionConfig.tackleVariant.code || 'TK',
+        title: transitionConfig.tackleVariant.label || 'Standing Tackle',
+        options: { variant: 'tackle' }
+      }
+    ];
   }
 
   if (transitionConfig.variants) {
@@ -318,6 +343,9 @@ export class PoseGraphView {
   }
 
   #getVariantLabelTs(fromKey, toKey, count) {
+    if (fromKey === toKey && count === 4) {
+      return [0.16, 0.39, 0.62, 0.84];
+    }
     if (fromKey === toKey && count === 3) {
       if (fromKey === 'walking') return [0.22, 0.50, 0.78];
       return [0.22, 0.50, 0.78];
@@ -501,7 +529,7 @@ export class PoseGraphView {
     const activeTransition = controller.transition;
     const activeEdgeKey = isTransitioning ? `${stateSummary.fromPose}->${stateSummary.toPose}` : null;
     const activeVariantId = activeTransition
-      ? (activeTransition.kickType || activeTransition.variant || null)
+      ? (activeTransition.kickType || activeTransition.variant || (activeTransition.customCurve === 'shiftGait' ? 'gait' : null))
       : null;
 
     // Update edges and layer order so outgoing/active edges sit cleanly above muted ones

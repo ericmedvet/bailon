@@ -236,6 +236,324 @@ export const FORMATIONS = {
         ballShift: { ku: 0.32, kv: 0.24 }
       }
     ]
+  },
+  '3-4-3': {
+    id: '3-4-3',
+    label: '3-4-3',
+    description: 'Three center-backs (LCB/CB/RCB), four midfielders (LM/LCM/RCM/RM), and a wide front three (LW/CF/RW).',
+    roles: [
+      {
+        code: 'GK',
+        name: 'Goalkeeper',
+        line: 'gk',
+        corridor: { uMin: -0.99, uMax: -0.895, vMin: -0.26, vMax: 0.26 },
+        attack:  { u: -0.91, v: 0.00 },
+        defense: { u: -0.96, v: 0.00 },
+        ballShift: { ku: 0.04, kv: 0.22 }
+      },
+      {
+        code: 'LCB',
+        name: 'Left Center Back',
+        line: 'def',
+        corridor: { uMin: -0.86, uMax: 0.12, vMin: -0.78, vMax: -0.02 },
+        attack:  { u: -0.28, v: -0.46 },
+        defense: { u: -0.62, v: -0.40 },
+        ballShift: { ku: 0.32, kv: 0.24 }
+      },
+      {
+        code: 'CB',
+        name: 'Center Back',
+        line: 'def',
+        corridor: { uMin: -0.88, uMax: 0.02, vMin: -0.36, vMax: 0.36 },
+        attack:  { u: -0.36, v: 0.00 },
+        defense: { u: -0.68, v: 0.00 },
+        ballShift: { ku: 0.30, kv: 0.26 }
+      },
+      {
+        code: 'RCB',
+        name: 'Right Center Back',
+        line: 'def',
+        corridor: { uMin: -0.86, uMax: 0.12, vMin: 0.02, vMax: 0.78 },
+        attack:  { u: -0.28, v: 0.46 },
+        defense: { u: -0.62, v: 0.40 },
+        ballShift: { ku: 0.32, kv: 0.24 }
+      },
+      {
+        code: 'LM',
+        name: 'Left Midfielder',
+        line: 'mid',
+        corridor: { uMin: -0.72, uMax: 0.72, vMin: -0.96, vMax: -0.22 },
+        attack:  { u: 0.16, v: -0.84 },
+        defense: { u: -0.34, v: -0.74 },
+        ballShift: { ku: 0.36, kv: 0.22 }
+      },
+      {
+        code: 'LCM',
+        name: 'Left Central Midfielder',
+        line: 'mid',
+        corridor: { uMin: -0.62, uMax: 0.54, vMin: -0.64, vMax: 0.24 },
+        attack:  { u: 0.08, v: -0.26 },
+        defense: { u: -0.26, v: -0.22 },
+        ballShift: { ku: 0.36, kv: 0.28 }
+      },
+      {
+        code: 'RCM',
+        name: 'Right Central Midfielder',
+        line: 'mid',
+        corridor: { uMin: -0.62, uMax: 0.54, vMin: -0.24, vMax: 0.64 },
+        attack:  { u: 0.08, v: 0.26 },
+        defense: { u: -0.26, v: 0.22 },
+        ballShift: { ku: 0.36, kv: 0.28 }
+      },
+      {
+        code: 'RM',
+        name: 'Right Midfielder',
+        line: 'mid',
+        corridor: { uMin: -0.72, uMax: 0.72, vMin: 0.22, vMax: 0.96 },
+        attack:  { u: 0.16, v: 0.84 },
+        defense: { u: -0.34, v: 0.74 },
+        ballShift: { ku: 0.36, kv: 0.22 }
+      },
+      {
+        code: 'LW',
+        name: 'Left Winger',
+        line: 'fwd',
+        corridor: { uMin: -0.24, uMax: 0.92, vMin: -0.96, vMax: -0.14 },
+        attack:  { u: 0.58, v: -0.68 },
+        defense: { u: 0.08, v: -0.58 },
+        ballShift: { ku: 0.34, kv: 0.22 }
+      },
+      {
+        code: 'CF',
+        name: 'Center Forward',
+        line: 'fwd',
+        corridor: { uMin: -0.10, uMax: 0.94, vMin: -0.48, vMax: 0.48 },
+        attack:  { u: 0.68, v: 0.00 },
+        defense: { u: 0.18, v: 0.00 },
+        ballShift: { ku: 0.32, kv: 0.24 }
+      },
+      {
+        code: 'RW',
+        name: 'Right Winger',
+        line: 'fwd',
+        corridor: { uMin: -0.24, uMax: 0.92, vMin: 0.14, vMax: 0.96 },
+        attack:  { u: 0.58, v: 0.68 },
+        defense: { u: 0.08, v: 0.58 },
+        ballShift: { ku: 0.34, kv: 0.22 }
+      }
+    ]
+  },
+  '4-3-1-2': {
+    id: '4-3-1-2',
+    label: '4-3-1-2',
+    description: 'Back four (LB/LCB/RCB/RB), three-man midfield (LCM/CDM/RCM), and three forwards: supporting trequartista (AM) behind split strikers (LF/RF).',
+    roles: [
+      {
+        code: 'GK',
+        name: 'Goalkeeper',
+        line: 'gk',
+        corridor: { uMin: -0.99, uMax: -0.895, vMin: -0.26, vMax: 0.26 },
+        attack:  { u: -0.91, v: 0.00 },
+        defense: { u: -0.96, v: 0.00 },
+        ballShift: { ku: 0.04, kv: 0.22 }
+      },
+      {
+        code: 'LB',
+        name: 'Left Back',
+        line: 'def',
+        corridor: { uMin: -0.82, uMax: 0.42, vMin: -0.96, vMax: -0.22 },
+        attack:  { u: -0.06, v: -0.84 },
+        defense: { u: -0.54, v: -0.72 },
+        ballShift: { ku: 0.36, kv: 0.24 }
+      },
+      {
+        code: 'LCB',
+        name: 'Left Center Back',
+        line: 'def',
+        corridor: { uMin: -0.86, uMax: 0.06, vMin: -0.58, vMax: 0.20 },
+        attack:  { u: -0.28, v: -0.26 },
+        defense: { u: -0.62, v: -0.22 },
+        ballShift: { ku: 0.32, kv: 0.26 }
+      },
+      {
+        code: 'RCB',
+        name: 'Right Center Back',
+        line: 'def',
+        corridor: { uMin: -0.86, uMax: 0.06, vMin: -0.20, vMax: 0.58 },
+        attack:  { u: -0.28, v: 0.26 },
+        defense: { u: -0.62, v: 0.22 },
+        ballShift: { ku: 0.32, kv: 0.26 }
+      },
+      {
+        code: 'RB',
+        name: 'Right Back',
+        line: 'def',
+        corridor: { uMin: -0.82, uMax: 0.42, vMin: 0.22, vMax: 0.96 },
+        attack:  { u: -0.06, v: 0.84 },
+        defense: { u: -0.54, v: 0.72 },
+        ballShift: { ku: 0.36, kv: 0.24 }
+      },
+      {
+        code: 'LCM',
+        name: 'Left Central Midfielder',
+        line: 'mid',
+        corridor: { uMin: -0.60, uMax: 0.62, vMin: -0.84, vMax: 0.14 },
+        attack:  { u: 0.16, v: -0.44 },
+        defense: { u: -0.22, v: -0.40 },
+        ballShift: { ku: 0.36, kv: 0.26 }
+      },
+      {
+        code: 'CDM',
+        name: 'Central Defensive Midfielder',
+        line: 'mid',
+        corridor: { uMin: -0.68, uMax: 0.36, vMin: -0.44, vMax: 0.44 },
+        attack:  { u: -0.04, v: 0.00 },
+        defense: { u: -0.34, v: 0.00 },
+        ballShift: { ku: 0.34, kv: 0.28 }
+      },
+      {
+        code: 'RCM',
+        name: 'Right Central Midfielder',
+        line: 'mid',
+        corridor: { uMin: -0.60, uMax: 0.62, vMin: -0.14, vMax: 0.84 },
+        attack:  { u: 0.16, v: 0.44 },
+        defense: { u: -0.22, v: 0.40 },
+        ballShift: { ku: 0.36, kv: 0.26 }
+      },
+      {
+        code: 'AM',
+        name: 'Attacking Forward',
+        line: 'fwd',
+        corridor: { uMin: -0.30, uMax: 0.80, vMin: -0.56, vMax: 0.56 },
+        attack:  { u: 0.42, v: 0.00 },
+        defense: { u: -0.02, v: 0.00 },
+        ballShift: { ku: 0.34, kv: 0.26 }
+      },
+      {
+        code: 'LF',
+        name: 'Left Forward',
+        line: 'fwd',
+        corridor: { uMin: -0.12, uMax: 0.94, vMin: -0.78, vMax: 0.14 },
+        attack:  { u: 0.66, v: -0.32 },
+        defense: { u: 0.16, v: -0.26 },
+        ballShift: { ku: 0.32, kv: 0.24 }
+      },
+      {
+        code: 'RF',
+        name: 'Right Forward',
+        line: 'fwd',
+        corridor: { uMin: -0.12, uMax: 0.94, vMin: -0.14, vMax: 0.78 },
+        attack:  { u: 0.66, v: 0.32 },
+        defense: { u: 0.16, v: 0.26 },
+        ballShift: { ku: 0.32, kv: 0.24 }
+      }
+    ]
+  },
+  '2-5-3': {
+    id: '2-5-3',
+    label: '2-5-3',
+    description: 'Two center-backs (LCB/RCB), W-shaped five-man midfield (high wingers LM/RM, deeper interiors LCM/RCM, raised central CM), and front three (LF/CF/RF).',
+    roles: [
+      {
+        code: 'GK',
+        name: 'Goalkeeper',
+        line: 'gk',
+        corridor: { uMin: -0.99, uMax: -0.895, vMin: -0.26, vMax: 0.26 },
+        attack:  { u: -0.91, v: 0.00 },
+        defense: { u: -0.96, v: 0.00 },
+        ballShift: { ku: 0.04, kv: 0.22 }
+      },
+      {
+        code: 'LCB',
+        name: 'Left Center Back',
+        line: 'def',
+        corridor: { uMin: -0.88, uMax: 0.04, vMin: -0.78, vMax: 0.16 },
+        attack:  { u: -0.34, v: -0.34 },
+        defense: { u: -0.66, v: -0.28 },
+        ballShift: { ku: 0.30, kv: 0.26 }
+      },
+      {
+        code: 'RCB',
+        name: 'Right Center Back',
+        line: 'def',
+        corridor: { uMin: -0.88, uMax: 0.04, vMin: -0.16, vMax: 0.78 },
+        attack:  { u: -0.34, v: 0.34 },
+        defense: { u: -0.66, v: 0.28 },
+        ballShift: { ku: 0.30, kv: 0.26 }
+      },
+      {
+        code: 'LM',
+        name: 'Left Wing Midfielder',
+        line: 'mid',
+        corridor: { uMin: -0.50, uMax: 0.86, vMin: -0.96, vMax: -0.26 },
+        attack:  { u: 0.34, v: -0.84 },
+        defense: { u: -0.06, v: -0.74 },
+        ballShift: { ku: 0.36, kv: 0.22 }
+      },
+      {
+        code: 'LCM',
+        name: 'Left Interior Midfielder',
+        line: 'mid',
+        corridor: { uMin: -0.72, uMax: 0.48, vMin: -0.76, vMax: 0.14 },
+        attack:  { u: -0.02, v: -0.40 },
+        defense: { u: -0.34, v: -0.34 },
+        ballShift: { ku: 0.34, kv: 0.26 }
+      },
+      {
+        code: 'CM',
+        name: 'Central Midfielder',
+        line: 'mid',
+        corridor: { uMin: -0.52, uMax: 0.70, vMin: -0.44, vMax: 0.44 },
+        attack:  { u: 0.24, v: 0.00 },
+        defense: { u: -0.14, v: 0.00 },
+        ballShift: { ku: 0.36, kv: 0.26 }
+      },
+      {
+        code: 'RCM',
+        name: 'Right Interior Midfielder',
+        line: 'mid',
+        corridor: { uMin: -0.72, uMax: 0.48, vMin: -0.14, vMax: 0.76 },
+        attack:  { u: -0.02, v: 0.40 },
+        defense: { u: -0.34, v: 0.34 },
+        ballShift: { ku: 0.34, kv: 0.26 }
+      },
+      {
+        code: 'RM',
+        name: 'Right Wing Midfielder',
+        line: 'mid',
+        corridor: { uMin: -0.50, uMax: 0.86, vMin: 0.26, vMax: 0.96 },
+        attack:  { u: 0.34, v: 0.84 },
+        defense: { u: -0.06, v: 0.74 },
+        ballShift: { ku: 0.36, kv: 0.22 }
+      },
+      {
+        code: 'LF',
+        name: 'Left Forward',
+        line: 'fwd',
+        corridor: { uMin: -0.16, uMax: 0.92, vMin: -0.84, vMax: -0.08 },
+        attack:  { u: 0.62, v: -0.52 },
+        defense: { u: 0.14, v: -0.44 },
+        ballShift: { ku: 0.32, kv: 0.22 }
+      },
+      {
+        code: 'CF',
+        name: 'Center Forward',
+        line: 'fwd',
+        corridor: { uMin: -0.10, uMax: 0.94, vMin: -0.44, vMax: 0.44 },
+        attack:  { u: 0.70, v: 0.00 },
+        defense: { u: 0.20, v: 0.00 },
+        ballShift: { ku: 0.32, kv: 0.24 }
+      },
+      {
+        code: 'RF',
+        name: 'Right Forward',
+        line: 'fwd',
+        corridor: { uMin: -0.16, uMax: 0.92, vMin: 0.08, vMax: 0.84 },
+        attack:  { u: 0.62, v: 0.52 },
+        defense: { u: 0.14, v: 0.44 },
+        ballShift: { ku: 0.32, kv: 0.22 }
+      }
+    ]
   }
 };
 

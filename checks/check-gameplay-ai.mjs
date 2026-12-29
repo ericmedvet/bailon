@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import { Config } from '../app/config.js';
 import { ParamRegistry, CONFIGURABLE_PARAMS } from '../app/params.js';
-import { resolveBallGoalCollisions } from '../app/collisions.js';
-import { OffballAgent, OffballAgentPlanner, OffballAgentMover } from '../app/offball-agent.js';
+import {
+  resolveBallGoalCollisions,
+  resolveMannequinGoalCollisions,
+  resolveStandingTackleContact,
+  evaluateCollisionFoul
+} from '../app/collisions.js';
+import { OffballAgent, OffballAgentPlanner, OffballAgentMover, buildMoverObstaclesNorm } from '../app/offball-agent.js';
 import { CpuGamer, computeCpuGamerActuatorFreqHz } from '../app/cpu-gamer.js';
 import { MatchRulesEngine, MATCH_PHASES, RESTART_TYPES, projectTargetForR4 } from '../app/match-rules.js';
 import {
@@ -21,6 +26,7 @@ import {
   selectProbableReceiver,
   selectManualSwitchPlayer
 } from '../app/player.js';
+import { FORMATIONS, listFormations, evaluateRoleNormalizedTarget } from '../app/formations.js';
 import { DynamicPoseController } from '../app/poses.js';
 
 const fieldOpts = { fieldLength: 105, fieldWidth: 68 };
@@ -100,6 +106,56 @@ const halfW = 34.0;
   const pRightPost = { x: 22.5 - 0.12, y: 1.0, z: 3.72 };
   const vRightPost = { x: 15, y: 0, z: 0 };
   assert.equal(resolveBallGoalCollisions(pRightPost, vRightPost, r, 45, g, [1])?.hit, 'post');
+
+  // Mannequin vs goalposts & crossbar: zero interpenetration + gentle kinetic restitution
+  const makeMockMannequin = (x, z, heading, speed, yMin = 0, yMax = 1.80, radius = 0.26) => {
+    const m = {
+      visible: true,
+      rootPosition: { x, y: 0, z },
+      heading,
+      lastTranslationalSpeed: speed,
+      knockbackVelocity: { x: 0, z: 0 },
+      getCollisionProxy() {
+        return { x: this.rootPosition.x, z: this.rootPosition.z, radius, yMin, yMax };
+      },
+      getHorizontalVelocity(out = { x: 0, y: 0, z: 0 }) {
+        out.x = Math.sin(this.heading) * this.lastTranslationalSpeed + this.knockbackVelocity.x;
+        out.y = 0;
+        out.z = Math.cos(this.heading) * this.lastTranslationalSpeed + this.knockbackVelocity.z;
+        return out;
+      },
+      applyCollisionImpulse(dvx, dvz) {
+        this.knockbackVelocity.x += dvx;
+        this.knockbackVelocity.z += dvz;
+      }
+    };
+    return m;
+  };
+
+  // (a) Running straight into +X right post (x = 52.5, z = +3.72): pushed out, bounces back
+  const mPost = makeMockMannequin(52.5 - 0.18, 3.72, Math.PI * 0.5, 6.0);
+  const evPost = resolveMannequinGoalCollisions([mPost], L, g, [-1, 1]);
+  assert.equal(evPost.length, 1);
+  assert.equal(evPost[0].hit, 'post');
+  const distPost = Math.hypot(mPost.rootPosition.x - 52.5, mPost.rootPosition.z - 3.72);
+  assert.ok(distPost >= 0.26 + g.postRadius - 1e-6, `Mannequin must not penetrate post (dist=${distPost})`);
+  const vAfter = mPost.getHorizontalVelocity();
+  const expectedRebound = -6.0 * g.mannequinPostRestitution;
+  assert.ok(
+    Math.abs(vAfter.x - expectedRebound) < 1e-5,
+    `Expected gentle restitution vx=${expectedRebound}, got ${vAfter.x}`
+  );
+
+  // (b) Running cleanly through goal mouth under crossbar (yMax = 2.15 < 2.44): unobstructed
+  const mUnder = makeMockMannequin(52.5, 0.0, Math.PI * 0.5, 5.0, 0, 2.15);
+  assert.equal(resolveMannequinGoalCollisions([mUnder], L, g, [-1, 1]).length, 0);
+
+  // (c) Airborne mannequin clipping crossbar (yMax = 2.60 > 2.44): pushed clear + restitution
+  const mBar = makeMockMannequin(52.5 - 0.15, 0.0, Math.PI * 0.5, 4.0, 0.8, 2.60);
+  const evBar = resolveMannequinGoalCollisions([mBar], L, g, [-1, 1]);
+  assert.equal(evBar.length, 1);
+  assert.equal(evBar[0].hit, 'crossbar');
+  assert.ok(52.5 - mBar.rootPosition.x >= 0.26 + g.postRadius - 1e-6);
 }
 
 // 3. OffballAgentPlanner total-priority FSM: Defensive (B ~ I > M > T) & Offensive (R ~ L > T)
@@ -1484,11 +1540,13 @@ const halfW = 34.0;
     'Throw-in R4 projection must hold opponent >= 5.0m from ball'
   );
 
-  // Taker arrives on spot -> assignTakerBall; once settled in Sb -> RESTART_READY + ready whistle!
+  // Taker arrives within 1.08m (> arriveResumeRadius 0.95m, preventing mover-stop deadlock!) -> assignTakerBall
   samplePlayers[3].x = throwCtx.restartPos.x;
-  samplePlayers[3].z = throwCtx.restartPos.z;
+  samplePlayers[3].z = throwCtx.restartPos.z - 0.92;
   const assignStep = mr.step(0.02, { ballPos: throwCtx.restartPos, ballMode: 'free', players: samplePlayers });
   assert.equal(assignStep.assignTakerBall, 'B_1');
+  samplePlayers[3].x = throwCtx.restartPos.x;
+  samplePlayers[3].z = throwCtx.restartPos.z;
 
   samplePlayers[3].hasBall = true;
   samplePlayers[3].currentPose = 'standingBall';
@@ -1623,4 +1681,356 @@ const halfW = 34.0;
   assert.ok(speedXS < speedXL, `High lofted pass to XS receiver must be slightly softer than to XL so it drops below head (XS=${speedXS.toFixed(2)}, XL=${speedXL.toFixed(2)})`);
 }
 
-console.log('[PASS] Gameplay, ParamRegistry, goal physics & OffballAgent/CpuGamer/MatchRules unit tests OK');
+// 11. Standing Tackle (TK): PlayerController Option 1 leg selection + deterministic 2-axis outcome resolver
+{
+  // (a) PlayerController Option 1: right-footed player in J pressing A while steering CCW (+30 deg left) -> left-leg TK!
+  const mockM = {
+    spawnConfig: { id: 'T1' },
+    poseController: new DynamicPoseController('jogging'),
+    rootPosition: { x: 0, y: 0, z: 0 },
+    heading: 0,
+    preferredFoot: 'right',
+    strength: 3, technique: 3, speed: 3, stamina: 3, agility: 3, intelligence: 3
+  };
+  const pc = new PlayerController(mockM);
+  const leftRad = (30 * Math.PI) / 180;
+  pc.update(0.016, { moveX: Math.sin(leftRad), moveZ: Math.cos(leftRad), moveMag: 1, hasMove: true, pass: true, shoot: false, sprint: false }, false, null);
+  assert.equal(mockM.poseController.transition?.customCurve, 'standingTackle', 'A out of possession must trigger standingTackle');
+  assert.equal(mockM.poseController.transition?.toPose, 'walking', 'Tackle from J must decelerate into W');
+  assert.equal(mockM.poseController.transition?.tackleSide, 'left', 'CCW stick deflection > 15 deg must select left tackling leg even for right-footed player');
+
+  // Holding A across a mid-tackle steal must NOT accidentally charge/buffer an in-possession pass until A is released!
+  mockM.poseController.promoteTackleTransitionToBall();
+  pc.update(0.016, { moveX: 0, moveZ: 1, moveMag: 1, hasMove: true, pass: true, shoot: false, sprint: false }, true, null);
+  assert.equal(pc.chargeAction, null, 'Holding A from tackle into a steal must not arm an unintended pass');
+  pc.update(0.016, { moveX: 0, moveZ: 1, moveMag: 1, hasMove: true, pass: false, shoot: false, sprint: false }, true, null);
+  assert.equal(pc.pendingPossessionKick, null, 'Releasing A after a tackle steal must not fire an unintended pass');
+
+  // (b) Neutral / small delta (< 15 deg) uses natural preferredFoot
+  const mockM2 = { ...mockM, poseController: new DynamicPoseController('running'), heading: 0, preferredFoot: 'right' };
+  const pc2 = new PlayerController(mockM2);
+  pc2.update(0.016, { moveX: 0, moveZ: 1, moveMag: 1, hasMove: true, pass: true, shoot: false, sprint: true }, false, null);
+  assert.equal(mockM2.poseController.transition?.customCurve, 'standingTackle');
+  assert.equal(mockM2.poseController.transition?.toPose, 'walking', 'Tackle from R must decelerate into W');
+  assert.equal(mockM2.poseController.transition?.tackleSide, 'right');
+
+  // (c) Deterministic resolver: frontal tackle ahead of carrier -> clean steal (no foul, no fall at low speed)
+  const frontalSteal = resolveStandingTackleContact({
+    tackler: { x: 0.3, z: 1.3, heading: Math.PI, speed: 1.5, strength: 3, preferredFoot: 'right' },
+    target: { x: 0.0, z: 0.0, heading: 0, speed: 1.5, strength: 3, technique: 3 },
+    targetHasBall: true,
+    ballWorldPos: { x: 0.0, z: 0.45 },
+    tackleSide: 'right',
+    fromPose: 'walking'
+  });
+  assert.equal(frontalSteal?.outcome, 'steal');
+  assert.equal(frontalSteal?.isFoul, false);
+  assert.equal(frontalSteal?.fallPose, null, 'Low-speed clean frontal tackle must not force a fall');
+
+  // (d) Advancement projection sAdv matters: parallel tackler ahead of carrier scores strictly higher than trailing tackler
+  const aheadSide = resolveStandingTackleContact({
+    tackler: { x: -0.7, z: 0.3, heading: 0, speed: 4.0, strength: 3, preferredFoot: 'left' },
+    target: { x: 0.0, z: 0.0, heading: 0, speed: 4.0, strength: 3, technique: 3 },
+    targetHasBall: true,
+    ballWorldPos: { x: 0.0, z: 0.45 },
+    tackleSide: 'left',
+    fromPose: 'jogging'
+  });
+  const behindSide = resolveStandingTackleContact({
+    tackler: { x: -0.7, z: -0.6, heading: 0, speed: 4.0, strength: 3, preferredFoot: 'left' },
+    target: { x: 0.0, z: 0.0, heading: 0, speed: 4.0, strength: 3, technique: 3 },
+    targetHasBall: true,
+    ballWorldPos: { x: 0.0, z: 0.45 },
+    tackleSide: 'left',
+    fromPose: 'jogging'
+  });
+  assert.ok(aheadSide && behindSide && aheadSide.sAdv > behindSide.sAdv && aheadSide.score > behindSide.score,
+    'Tackler further ahead along opponent run vector must have higher sAdv and tackle score Q');
+
+  // (e) Foul decoupled from fall:
+  //     (e1) Slow rear clip -> FOUL without fall!
+  const lightRearFoul = resolveStandingTackleContact({
+    tackler: { x: 0.0, z: -1.1, heading: 0, speed: 1.2, strength: 2, preferredFoot: 'right' },
+    target: { x: 0.0, z: 0.0, heading: 0, speed: 1.2, strength: 4, technique: 3 },
+    targetHasBall: true,
+    ballWorldPos: { x: 0.0, z: 0.45 },
+    tackleSide: 'right',
+    fromPose: 'walking'
+  });
+  assert.equal(lightRearFoul?.isFoul, true, 'Tackle from behind into carrier heels must be a foul');
+  assert.equal(lightRearFoul?.fallPose, null, 'Low-momentum rear foul against stronger player must NOT force a fall');
+
+  //     (e2) Heavy frontal sprint steal by 5★ STR against 1★ STR -> CLEAN STEAL WITH FALL (no foul)!
+  const heavyCleanSteal = resolveStandingTackleContact({
+    tackler: { x: 0.3, z: 1.3, heading: Math.PI, speed: 7.5, strength: 5, preferredFoot: 'right' },
+    target: { x: 0.0, z: 0.0, heading: 0, speed: 2.0, strength: 1, technique: 2 },
+    targetHasBall: true,
+    ballWorldPos: { x: 0.0, z: 0.45 },
+    tackleSide: 'right',
+    fromPose: 'running'
+  });
+  assert.equal(heavyCleanSteal?.outcome, 'steal');
+  assert.equal(heavyCleanSteal?.isFoul, false);
+  assert.equal(heavyCleanSteal?.fallPose, 'groundBack', 'Heavy clean frontal collision must cause physical fall without foul');
+
+  //     (e3) Off-ball tackle into opponent -> FOUL!
+  const offBallFoul = resolveStandingTackleContact({
+    tackler: { x: 0.2, z: 0.9, heading: Math.PI, speed: 2.0, strength: 3, preferredFoot: 'right' },
+    target: { x: 0.0, z: 0.0, heading: 0, speed: 1.0, strength: 3, technique: 3 },
+    targetHasBall: false,
+    ballWorldPos: null,
+    tackleSide: 'right',
+    fromPose: 'walking'
+  });
+  assert.equal(offBallFoul?.isFoul, true, 'Tackling an opponent without the ball must be a foul');
+
+  // (f) CpuGamer PRESS Tackle (Tk):
+  //     (f1) 5★ CPU facing opposing carrier head-on within reach -> enters Tk and fires A tap!
+  const cpuTkClean = new CpuGamer(5);
+  cpuTkClean.reset(false);
+  const tkCleanInp = cpuTkClean.step(0.02, {
+    teamSide: 1,
+    hasTeamPossession: false,
+    teamHasBallControl: false,
+    activeHasBall: false,
+    ballPos: { x: 0.0, y: 0.11, z: 0.45 },
+    ballVel: { x: 0, z: 0 },
+    ballCarrierPos: { x: 0.0, z: 0.0 },
+    activePlayer: { id: 'A1', x: 0.25, z: 1.25, heading: Math.PI, speed: 3.5, preferredFoot: 'right', isGk: false, sprintSpeed: 6.8 },
+    teammates: [{ id: 'A1', x: 0.25, z: 1.25, isGk: false }],
+    opponents: [{ id: 'B1', x: 0.0, z: 0.0, heading: 0, isGk: false }],
+    fieldLength: 105,
+    fieldWidth: 68
+  });
+  assert.equal(cpuTkClean.intentCode, 'P');
+  assert.equal(cpuTkClean.actuatorCode, 'Tk', 'CPU defender facing carrier within reach must trigger Tackle (Tk)');
+  assert.equal(tkCleanInp.pass, true, 'Tk must emit A (pass) tap identically to human-gamer');
+
+  //     (f2) 5★ CPU directly behind carrier (approachDeg = 180 deg) -> refuses rear foul, stays in Ch!
+  const cpuTkBehind5 = new CpuGamer(5);
+  cpuTkBehind5.reset(false);
+  const tkBehindInp = cpuTkBehind5.step(0.02, {
+    teamSide: 1,
+    hasTeamPossession: false,
+    teamHasBallControl: false,
+    activeHasBall: false,
+    ballPos: { x: 0.0, y: 0.11, z: 0.45 },
+    ballVel: { x: 0, z: 0 },
+    ballCarrierPos: { x: 0.0, z: 0.0 },
+    activePlayer: { id: 'A1', x: 0.0, z: -1.0, heading: 0, speed: 4.5, preferredFoot: 'right', isGk: false, sprintSpeed: 6.8 },
+    teammates: [{ id: 'A1', x: 0.0, z: -1.0, isGk: false }],
+    opponents: [{ id: 'B1', x: 0.0, z: 0.0, heading: 0, isGk: false }],
+    fieldLength: 105,
+    fieldWidth: 68
+  });
+  assert.equal(cpuTkBehind5.actuatorCode, 'Ch', '5★ CPU directly behind carrier must NOT trigger obvious rear foul');
+  assert.equal(tkBehindInp.pass, false);
+}
+
+// 14. Tactical formations catalog integrity (4-4-2, 3-5-2, 3-4-3, 4-3-1-2, 2-5-3)
+{
+  const expectedIds = ['4-4-2', '3-5-2', '3-4-3', '4-3-1-2', '2-5-3'];
+  const all = listFormations();
+  assert.deepEqual(all.map((f) => f.id), expectedIds, 'All 5 expected formations must be registered');
+
+  for (const form of all) {
+    assert.equal(form.roles.length, 11, `${form.id} must have exactly 11 roles`);
+    const codes = new Set();
+    let gkCount = 0;
+    for (const r of form.roles) {
+      assert.ok(!codes.has(r.code), `${form.id} has duplicate role code ${r.code}`);
+      codes.add(r.code);
+      if (r.line === 'gk') gkCount++;
+      assert.ok(r.corridor.uMin < r.corridor.uMax, `${form.id}:${r.code} invalid u corridor`);
+      assert.ok(r.corridor.vMin < r.corridor.vMax, `${form.id}:${r.code} invalid v corridor`);
+      assert.ok(r.attack.u >= r.corridor.uMin && r.attack.u <= r.corridor.uMax, `${form.id}:${r.code} attack.u outside corridor`);
+      assert.ok(r.defense.u >= r.corridor.uMin && r.defense.u <= r.corridor.uMax, `${form.id}:${r.code} defense.u outside corridor`);
+      const tAtt = evaluateRoleNormalizedTarget(r, true, { u: 0, v: 0 });
+      const tDef = evaluateRoleNormalizedTarget(r, false, { u: 0, v: 0 });
+      assert.ok(Number.isFinite(tAtt.u) && Number.isFinite(tAtt.v));
+      assert.ok(Number.isFinite(tDef.u) && Number.isFinite(tDef.v));
+    }
+    assert.equal(gkCount, 1, `${form.id} must have exactly 1 GK`);
+  }
+
+  const countLines = (id) => FORMATIONS[id].roles.reduce((acc, r) => {
+    acc[r.line] = (acc[r.line] || 0) + 1;
+    return acc;
+  }, {});
+
+  assert.deepEqual(countLines('3-4-3'),   { gk: 1, def: 3, mid: 4, fwd: 3 });
+  assert.deepEqual(countLines('4-3-1-2'), { gk: 1, def: 4, mid: 3, fwd: 3 }, '4-3-1-2 must classify both the 1 (AM) and 2 (LF/RF) as fwd');
+  assert.deepEqual(countLines('2-5-3'),   { gk: 1, def: 2, mid: 5, fwd: 3 });
+
+  // Verify W-shaped midfield geometry in 2-5-3 (both attack & defense)
+  const roles253 = Object.fromEntries(FORMATIONS['2-5-3'].roles.map((r) => [r.code, r]));
+  for (const phase of ['attack', 'defense']) {
+    assert.ok(roles253.LM[phase].u > roles253.LCM[phase].u, `2-5-3 ${phase}: LM must be higher than LCM`);
+    assert.ok(roles253.RM[phase].u > roles253.RCM[phase].u, `2-5-3 ${phase}: RM must be higher than RCM`);
+    assert.ok(roles253.CM[phase].u > roles253.LCM[phase].u, `2-5-3 ${phase}: CM must be higher than LCM`);
+    assert.ok(roles253.CM[phase].u > roles253.RCM[phase].u, `2-5-3 ${phase}: CM must be higher than RCM`);
+  }
+}
+
+// 15. OffballAgentMover predictive linear CPA obstacle avoidance (within 5 m, players + goalposts)
+{
+  const toNorm = (x, z) => ({ u: x / halfL, v: z / halfW });
+
+  // (a) Stationary obstacle directly ahead within 5 m -> steers laterally around it
+  const moverA = new OffballAgentMover();
+  const actBlock = moverA.observeAndMove({
+    targetNorm: toNorm(10, 0),
+    urgent: false,
+    selfNorm: toNorm(0, 0),
+    selfHeadingNorm: Math.PI * 0.5, // facing +u
+    selfSpeed: 4.0,
+    obstaclesNorm: [{ posNorm: toNorm(3.0, 0.0), velNorm: { u: 0, v: 0 }, isGoalpost: false }]
+  }, fieldOpts);
+  assert.ok(actBlock.dirNorm, 'Mover must keep moving around obstacle');
+  assert.ok(Math.abs(actBlock.dirNorm.v) > 0.25, `Expected lateral avoidance deflection, got v=${actBlock.dirNorm.v}`);
+
+  // (b) Obstacle beyond avoidRadius (6.0 m > 5.0 m) -> ignored, straight line toward target
+  const moverFar = new OffballAgentMover();
+  const actFar = moverFar.observeAndMove({
+    targetNorm: toNorm(10, 0),
+    urgent: false,
+    selfNorm: toNorm(0, 0),
+    selfHeadingNorm: Math.PI * 0.5,
+    selfSpeed: 4.0,
+    obstaclesNorm: [{ posNorm: toNorm(6.0, 0.0), velNorm: { u: 0, v: 0 }, isGoalpost: false }]
+  }, fieldOpts);
+  assert.ok(Math.abs(actFar.dirNorm.v) < 1e-6, 'Obstacle beyond 5 m radius must be ignored');
+
+  // (c) Linear velocity prediction: crossing runner at (3, -2.4) moving +v at 3.2 m/s meets self at (3, 0) at t=0.75s
+  //     -> mover must predict the CPA encounter and steer behind the runner (toward -v)!
+  const moverCross = new OffballAgentMover();
+  const actCross = moverCross.observeAndMove({
+    targetNorm: toNorm(10, 0),
+    urgent: false,
+    selfNorm: toNorm(0, 0),
+    selfHeadingNorm: Math.PI * 0.5,
+    selfSpeed: 4.0,
+    obstaclesNorm: [{ posNorm: toNorm(3.0, -2.4), velNorm: { u: 0, v: 3.2 }, isGoalpost: false }]
+  }, fieldOpts);
+  assert.ok(
+    actCross.dirNorm.v < -0.20,
+    `Expected predictive tuck behind +v crossing runner (dir.v < -0.20), got v=${actCross.dirNorm.v}`
+  );
+
+  // (d) Symmetric head-on encounter between opposing teams -> deterministic right-hand rule sends them to opposite world Z sides
+  const moverHeadA = new OffballAgentMover();
+  const moverHeadB = new OffballAgentMover();
+  const actHeadA = moverHeadA.observeAndMove({
+    targetNorm: toNorm(10, 0),
+    urgent: false,
+    selfNorm: toNorm(-2, 0),
+    selfHeadingNorm: Math.PI * 0.5,
+    selfSpeed: 4.0,
+    obstaclesNorm: [{ posNorm: toNorm(2, 0), velNorm: { u: -4.0, v: 0 }, isGoalpost: false }]
+  }, fieldOpts);
+  const actHeadB = moverHeadB.observeAndMove({
+    targetNorm: toNorm(10, 0), // teamSide = -1: +u is world -X
+    urgent: false,
+    selfNorm: toNorm(-2, 0),
+    selfHeadingNorm: Math.PI * 0.5,
+    selfSpeed: 4.0,
+    obstaclesNorm: [{ posNorm: toNorm(2, 0), velNorm: { u: -4.0, v: 0 }, isGoalpost: false }]
+  }, fieldOpts);
+  const worldZA = (+1) * actHeadA.dirNorm.v;
+  const worldZB = (-1) * actHeadB.dirNorm.v;
+  assert.ok(worldZA * worldZB < -0.05, `Head-on opposing movers must diverge to opposite world Z sides (${worldZA} vs ${worldZB})`);
+
+  // (e) buildMoverObstaclesNorm includes static goalposts and honors excludeObstacleId
+  const obsList = buildMoverObstaclesNorm({
+    selfId: 'A1',
+    teammatesWorld: [{ id: 'A1', x: 0, z: 0, vx: 0, vz: 0 }, { id: 'A2', x: 2, z: 0, vx: 1, vz: 0 }],
+    opponentsWorld: [{ id: 'B1', x: 3, z: 0, vx: -1, vz: 0 }],
+    excludeObstacleId: 'B1',
+    teamSide: 1,
+    fieldLength: 105,
+    fieldWidth: 68,
+    goalSides: [-1, 1]
+  });
+  assert.equal(obsList.filter((o) => !o.isGoalpost).length, 1, 'Must exclude selfId and excludeObstacleId');
+  assert.equal(obsList.filter((o) => o.isGoalpost).length, 4, 'Must include all 4 regulation goalposts');
+
+  // (f) CpuGamer Ch excludes the chased opponent carrier so defender pursues straight in (does NOT swerve away!)
+  const cpuCh = new CpuGamer(3);
+  cpuCh.reset(false);
+  const chInp = cpuCh.step(0.02, {
+    teamSide: 1,
+    hasTeamPossession: false,
+    teamHasBallControl: false,
+    activeHasBall: false,
+    ballPos: { x: 3.0, y: 0.11, z: 0.0 },
+    ballVel: { x: 0, z: 0 },
+    ballCarrierId: 'B1',
+    ballCarrierPos: { x: 3.0, z: 0.0 },
+    activePlayer: { id: 'A1', x: 0.0, z: 0.0, heading: Math.PI * 0.5, speed: 4.0, preferredFoot: 'right', isGk: false, sprintSpeed: 6.8 },
+    teammates: [{ id: 'A1', x: 0.0, z: 0.0, vx: 4.0, vz: 0, isGk: false }],
+    opponents: [{ id: 'B1', x: 3.0, z: 0.0, vx: 0, vz: 0, heading: -Math.PI * 0.5, isGk: false }],
+    fieldLength: 105,
+    fieldWidth: 68
+  });
+  assert.equal(cpuCh.actuatorCode, 'Ch');
+  assert.ok(chInp.moveX > 0.98 && Math.abs(chInp.moveZ) < 0.05, `Ch must pursue excluded carrier straight (${chInp.moveX}, ${chInp.moveZ})`);
+}
+
+// 16. Violent non-tackle opponent-vs-opponent collision fouls (evaluateCollisionFoul)
+{
+  const mA = { rootPosition: { x: 10, z: 2 } };
+  const mB = { rootPosition: { x: 11, z: 2 } };
+
+  // (a) No falls -> no foul
+  assert.equal(evaluateCollisionFoul({
+    mannequinA: mA, mannequinB: mB, hadBallA: false, hadBallB: false,
+    speedA: 6.5, speedB: 1.5, falls: []
+  }, 'A', 'B'), null);
+
+  // (b) Teammate collision with fall -> never a foul
+  assert.equal(evaluateCollisionFoul({
+    mannequinA: mA, mannequinB: mB, hadBallA: false, hadBallB: false,
+    speedA: 6.5, speedB: 1.0, falls: [{ mannequin: mB }]
+  }, 'A', 'A'), null);
+
+  // (c) Single fall: standing opponent WITHOUT ball -> foul committed by standing opponent (awarded to fallen team)
+  const fSingle = evaluateCollisionFoul({
+    mannequinA: mA, mannequinB: mB, hadBallA: false, hadBallB: true,
+    speedA: 6.8, speedB: 2.0, falls: [{ mannequin: mB }]
+  }, 'A', 'B');
+  assert.equal(fSingle?.fouledTeam, 'B');
+  assert.equal(fSingle?.offenderMannequin, mA);
+
+  // (d) Single fall: standing opponent HAS the ball -> NOT a foul!
+  const fCarrierHolds = evaluateCollisionFoul({
+    mannequinA: mA, mannequinB: mB, hadBallA: true, hadBallB: false,
+    speedA: 5.5, speedB: 6.5, falls: [{ mannequin: mB }]
+  }, 'A', 'B');
+  assert.equal(fCarrierHolds, null, 'Standing ball carrier knocking over challenger must NOT be a foul');
+
+  // (e) Both fall: faster player commits the foul -> awarded to slower player's team
+  const fBoth = evaluateCollisionFoul({
+    mannequinA: mA, mannequinB: mB, hadBallA: false, hadBallB: false,
+    speedA: 7.4, speedB: 5.8, falls: [{ mannequin: mA }, { mannequin: mB }]
+  }, 'A', 'B');
+  assert.equal(fBoth?.fouledTeam, 'B');
+  assert.equal(fBoth?.offenderMannequin, mA);
+  assert.equal(fBoth?.spot.x, 10.5);
+
+  // (f) Both fall at equal speed without ball -> no foul
+  assert.equal(evaluateCollisionFoul({
+    mannequinA: mA, mannequinB: mB, hadBallA: false, hadBallB: false,
+    speedA: 6.8, speedB: 6.8, falls: [{ mannequin: mA }, { mannequin: mB }]
+  }, 'A', 'B'), null);
+
+  // (g) Dispossessed Jb/Rb slowdown path: J -> W and R -> W smooth deceleration transitions
+  for (const fromNoBall of ['jogging', 'running']) {
+    const dCtrl = new DynamicPoseController(fromNoBall);
+    dCtrl.phase = 1.2;
+    assert.equal(dCtrl.requestPose('walking'), true, `${fromNoBall} -> walking must trigger smooth deceleration`);
+    assert.equal(dCtrl.transition?.toPose, 'walking');
+    assert.notEqual(dCtrl.transition?.customCurve, 'standingTackle');
+  }
+}
+
+console.log('[PASS] Gameplay, ParamRegistry, goal physics & OffballAgent/CpuGamer/MatchRules/Tackle/Formations unit tests OK');

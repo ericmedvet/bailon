@@ -7,7 +7,7 @@ import {
   isReceiveTargetContested
 } from './player.js';
 import { worldToTeamNormalized } from './formations.js';
-import { OffballAgentMover } from './offball-agent.js';
+import { OffballAgentMover, buildMoverObstaclesNorm } from './offball-agent.js';
 
 /**
  * Canonical high-level strategic FSM states for cpu-gamer-intent.
@@ -32,6 +32,7 @@ export const CPU_GAMER_ACTUATOR_STATES = {
   SHOOT_EXEC:  { id: 'SHOOT_EXEC',  code: 'Sh', label: 'Shoot' },
   SHOOT_SETUP: { id: 'SHOOT_SETUP', code: 'Su', label: 'Setup Shot' },
   SWITCH:      { id: 'SWITCH',      code: 'Sw', label: 'Switch Defender' },
+  TACKLE:      { id: 'TACKLE',      code: 'Tk', label: 'Standing Tackle' },
   CHASE:       { id: 'CHASE',       code: 'Ch', label: 'Chase Ball' }
 };
 
@@ -492,6 +493,7 @@ export class CpuGamerActuator {
     this.passTargetId = null;
     this.passCooldownRemaining = 0;
     this.switchCooldownRemaining = 0;
+    this.tackleCooldownRemaining = 0;
     this.possessionHoldElapsed = 0;
     this.restartWaitElapsed = 0;
     this._wasCarrier = false;
@@ -506,6 +508,7 @@ export class CpuGamerActuator {
     this.passTargetId = null;
     this.passCooldownRemaining = 0;
     this.switchCooldownRemaining = 0;
+    this.tackleCooldownRemaining = 0;
     this.possessionHoldElapsed = 0;
     this.restartWaitElapsed = 0;
     this._wasCarrier = false;
@@ -518,6 +521,9 @@ export class CpuGamerActuator {
     }
     if (this.switchCooldownRemaining > 0) {
       this.switchCooldownRemaining = Math.max(0, this.switchCooldownRemaining - dt);
+    }
+    if (this.tackleCooldownRemaining > 0) {
+      this.tackleCooldownRemaining = Math.max(0, this.tackleCooldownRemaining - dt);
     }
     if (restartLocked && activeHasBall) {
       this.restartWaitElapsed += dt;
@@ -1046,7 +1052,7 @@ export class CpuGamerActuator {
     };
   }
 
-  observeAndAct(intent, obs, presserBusy = false, biasOverrides = null) {
+  observeAndAct(intent, obs, presserBusy = false, biasOverrides = null, skillRating = 3) {
     const active = obs.activePlayer;
     if (!active) {
       return { moveX: 0, moveZ: 0, hasMove: false, sprint: false, switchTap: false, press: null };
@@ -1594,7 +1600,111 @@ export class CpuGamerActuator {
       }
     }
 
-    // 2. Chase opponent carrier (or free ball) via shared OffballAgentMover (urgent = true -> W/J/R + stop-and-pivot)
+    // 2. Standing Tackle (Tk) against an opponent ball carrier within reach:
+    //    evaluates right & left tackling legs via extended-foot advancement projection sAdv and
+    //    emits the exact same A tap + stick deflection as human-gamer (skill scales foul discipline).
+    if (
+      obs.ballCarrierPos &&
+      !obs.teamHasBallControl &&
+      !obs.activeHasBall &&
+      this.tackleCooldownRemaining <= 0
+    ) {
+      let carrier = null;
+      let carrierDistToBall = Infinity;
+      for (const opp of (obs.opponents || [])) {
+        const d = Math.hypot(opp.x - obs.ballCarrierPos.x, opp.z - obs.ballCarrierPos.z);
+        if (d < carrierDistToBall) {
+          carrierDistToBall = d;
+          carrier = opp;
+        }
+      }
+
+      if (carrier && carrierDistToBall <= 1.25) {
+        const distToCarrier = Math.hypot(carrier.x - active.x, carrier.z - active.z);
+        const tCfg = Config.tackle || {};
+        const reachR = Math.max(0.45, tCfg.reachRadius ?? 0.92);
+        const fwdReach = tCfg.footForwardReach ?? 0.68;
+        const latReach = tCfg.footLateralReach ?? 0.30;
+
+        if (distToCarrier <= fwdReach + reachR + 0.25) {
+          const sinH = Math.sin(active.heading || 0);
+          const cosH = Math.cos(active.heading || 0);
+          const cHead = typeof carrier.heading === 'number'
+            ? carrier.heading
+            : Math.atan2(-(obs.teamSide || 1), 0);
+          const cFwdX = Math.sin(cHead);
+          const cFwdZ = Math.cos(cHead);
+
+          const dxCT = active.x - carrier.x;
+          const dzCT = active.z - carrier.z;
+          const dCT = Math.hypot(dxCT, dzCT);
+          const approachDot = dCT > 1e-4
+            ? Math.max(-1, Math.min(1, (dxCT * cFwdX + dzCT * cFwdZ) / dCT))
+            : 0;
+          const approachDeg = (Math.acos(approachDot) * 180) / Math.PI;
+
+          // Skill-scaled discipline: 5★ waits for clean legal angle/sAdv; 1★ lunges more recklessly
+          const sk = Math.max(1, Math.min(5, Number(skillRating) || 3));
+          const uSkill = (sk - 1) / 4; // 0 at 1★ -> 1 at 5★
+          const minSAdv = -0.22 + uSkill * 0.27;     // -0.22m (1★) -> +0.05m (5★)
+          const maxApproachDeg = 145 - uSkill * 25;  // 145° (1★) -> 120° (5★)
+
+          if (approachDeg <= maxApproachDeg) {
+            const natFoot = active.preferredFoot || 'right';
+            let bestSide = null;
+            let bestScore = -Infinity;
+
+            for (const side of ['right', 'left']) {
+              const sideSign = side === 'left' ? 1 : -1;
+              const footX = active.x + sinH * fwdReach + cosH * latReach * sideSign;
+              const footZ = active.z + cosH * fwdReach - sinH * latReach * sideSign;
+              const dBody = Math.hypot(footX - carrier.x, footZ - carrier.z);
+              const dBall = Math.hypot(footX - obs.ballPos.x, footZ - obs.ballPos.z);
+              if (Math.min(dBody, dBall) > reachR * 0.94) continue;
+
+              const sAdv = (footX - carrier.x) * cFwdX + (footZ - carrier.z) * cFwdZ;
+              if (sAdv < minSAdv) continue;
+
+              const candScore = sAdv + (side === natFoot ? 0.08 : 0) - 0.15 * Math.min(dBody, dBall);
+              if (candScore > bestScore) {
+                bestScore = candScore;
+                bestSide = side;
+              }
+            }
+
+            if (bestSide) {
+              this.state = CPU_GAMER_ACTUATOR_STATES.TACKLE.id;
+              this.tackleCooldownRemaining = 0.95;
+              // Emit exact Option 1 stick angle selecting bestSide (0° for natural foot, ±28° for explicit R/L)
+              const sideOffsetRad = bestSide === natFoot
+                ? 0
+                : (bestSide === 'left' ? (28 * Math.PI) / 180 : -(28 * Math.PI) / 180);
+              const aimAngle = (active.heading || 0) + sideOffsetRad;
+              const aimX = Math.sin(aimAngle);
+              const aimZ = Math.cos(aimAngle);
+
+              return {
+                moveX: aimX,
+                moveZ: aimZ,
+                hasMove: true,
+                sprint: false,
+                switchTap: false,
+                press: {
+                  button: 'pass',
+                  tackle: true,
+                  level: bestSide,
+                  durationSec: 0.04,
+                  aimX,
+                  aimZ
+                }
+              };
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Chase opponent carrier (or free ball) via shared OffballAgentMover (urgent = true -> W/J/R + stop-and-pivot)
     this.state = CPU_GAMER_ACTUATOR_STATES.CHASE.id;
     return {
       moveTarget: { x: chaseTarget.x, z: chaseTarget.z, urgent: true },
@@ -1670,6 +1780,7 @@ export class CpuGamerPresser {
       this.activePress = {
         button: cmd.press.button,
         firstTouch: Boolean(cmd.press.firstTouch),
+        tackle: Boolean(cmd.press.tackle),
         level: cmd.press.level || 'short',
         remainingSec: Math.max(0.03, cmd.press.durationSec || 0.08),
         aimX: cmd.press.aimX ?? this.holdMoveX,
@@ -1684,7 +1795,8 @@ export class CpuGamerPresser {
 
     if (this.activePress) {
       const isFt = Boolean(this.activePress.firstTouch);
-      const allowed = isFt ? canHoldFirstTouch : canHoldKick;
+      const isTackle = Boolean(this.activePress.tackle);
+      const allowed = isTackle ? !canHoldKick : (isFt ? canHoldFirstTouch : canHoldKick);
       if (!allowed) {
         this.activePress = null;
       } else {
@@ -1874,7 +1986,8 @@ export class CpuGamer {
         this.intent.state,
         obs,
         this.presser.isHoldingButton,
-        { low: this.lowPassBias, high: this.highPassBias }
+        { low: this.lowPassBias, high: this.highPassBias },
+        this.skill
       );
       if (cmd) {
         if (cmd.moveTarget) {
@@ -1907,13 +2020,48 @@ export class CpuGamer {
         ? wrapCpuAngle(active.heading)
         : wrapCpuAngle(active.heading + Math.PI);
 
+      // Exclude ONLY the chased opposing ball carrier in Ch so the defender closes in directly
+      // (while still steering around all other players & goalposts; Rc avoids everyone!)
+      let excludeCarrierId = null;
+      if (
+        this.actuator.state === CPU_GAMER_ACTUATOR_STATES.CHASE.id &&
+        !obs.hasTeamPossession &&
+        obs.ballCarrierPos
+      ) {
+        if (obs.ballCarrierId) {
+          excludeCarrierId = obs.ballCarrierId;
+        } else if (obs.opponents) {
+          let bestDist = 0.65;
+          for (const opp of obs.opponents) {
+            const d = Math.hypot((opp.x || 0) - obs.ballCarrierPos.x, (opp.z || 0) - obs.ballCarrierPos.z);
+            if (d < bestDist) {
+              bestDist = d;
+              excludeCarrierId = opp.id;
+            }
+          }
+        }
+      }
+
+      const obstaclesNorm = buildMoverObstaclesNorm({
+        selfId: active.id || '',
+        teammatesWorld: obs.teammates || [],
+        opponentsWorld: obs.opponents || [],
+        excludeObstacleId: excludeCarrierId,
+        teamSide,
+        fieldLength,
+        fieldWidth,
+        goalSides: obs.goalSides || [-1, 1]
+      });
+
       const moveAct = this.mover.observeAndMove(
         {
           targetNorm,
           urgent: Boolean(this._activeMoveTarget.urgent),
           selfNorm,
           selfHeadingNorm,
-          ballNorm
+          selfSpeed: Math.abs(Number(active.speed) || 0),
+          ballNorm,
+          obstaclesNorm
         },
         { fieldLength, fieldWidth }
       );

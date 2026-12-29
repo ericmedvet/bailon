@@ -1345,11 +1345,11 @@ export class Mannequin {
 
   update(dt) {
     const pose = this.poseController.update(dt);
-    this.#updateLocomotion(dt, pose.translationalSpeed);
+    this.#updateLocomotion(dt, pose.translationalSpeed, pose.lateralSpeed || 0);
     this.#applyForwardKinematics(pose, dt);
   }
 
-  #updateLocomotion(dt, translationalSpeed) {
+  #updateLocomotion(dt, translationalSpeed, lateralSpeed = 0) {
     this.lastTranslationalSpeed = translationalSpeed || 0;
     if (dt <= 0) return;
 
@@ -1358,9 +1358,11 @@ export class Mannequin {
       const tr = this.poseController.transition;
       const trCfg = tr ? Config.transitions[`${tr.fromPose}->${tr.toPose}`] : null;
       const poseCfg = Config.poses[this.poseController.currentPose];
-      const maxTurnCap = (trCfg && Number.isFinite(trCfg.maxTurnRate))
-        ? trCfg.maxTurnRate
-        : (poseCfg && Number.isFinite(poseCfg.maxTurnRate) ? poseCfg.maxTurnRate : Infinity);
+      const maxTurnCap = (tr && Number.isFinite(tr.maxTurnRate))
+        ? tr.maxTurnRate
+        : (trCfg && Number.isFinite(trCfg.maxTurnRate))
+          ? trCfg.maxTurnRate
+          : (poseCfg && Number.isFinite(poseCfg.maxTurnRate) ? poseCfg.maxTurnRate : Infinity);
       if (maxTurnCap <= 0) {
         this.pendingHeadingDelta = 0;
       } else {
@@ -1412,6 +1414,12 @@ export class Mannequin {
 
       this.rootPosition.x += Math.sin(this.heading) * translationalSpeed * dt;
       this.rootPosition.z += Math.cos(this.heading) * translationalSpeed * dt;
+    }
+
+    if (Math.abs(lateralSpeed) > 0.001) {
+      // Local +X is mannequin's left = (cos heading, -sin heading); -X is mannequin's right
+      this.rootPosition.x += Math.cos(this.heading) * lateralSpeed * dt;
+      this.rootPosition.z -= Math.sin(this.heading) * lateralSpeed * dt;
     }
 
     const hardLimitX = this.fieldLength * 0.5 + this.apronMargin;

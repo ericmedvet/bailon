@@ -210,6 +210,13 @@ for (const { name: physName, p: phys } of physiques) {
         : trCfg.automatic
           ? [{ opts: {}, ph: 0, auto: true }]
           : [0, 0.25, 0.5, 0.75].map(ph => ({ opts: {}, ph }));
+    if (trCfg.tackleVariant) {
+      cases.push(
+        { opts: { variant: 'tackle' }, ph: 0 },
+        { opts: { variant: 'tackle' }, ph: 0.25 },
+        { opts: { variant: 'tackle' }, ph: 0.5 }
+      );
+    }
 
     for (const tc of cases) {
       const ctrl = new DynamicPoseController(fromPose);

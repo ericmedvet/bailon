@@ -872,12 +872,61 @@ export class OffballAgentPlanner {
 }
 
 /**
+ * Builds the team-normalized obstacle list (nearby players with linear velocity vectors
+ * plus static goalposts) for OffballAgentMover's predictive collision-avoidance steering.
+ */
+export function buildMoverObstaclesNorm({
+  selfId = '',
+  teammatesWorld = [],
+  opponentsWorld = [],
+  excludeObstacleId = null,
+  teamSide = 1,
+  fieldLength = Config.fullField.length,
+  fieldWidth = Config.fullField.width,
+  goalSides = [-1, 1]
+} = {}) {
+  const obstacles = [];
+  const pushPlayer = (p) => {
+    if (!p || p.id === selfId || (excludeObstacleId && p.id === excludeObstacleId)) return;
+    const wp = p.worldPos || (Number.isFinite(p.x) && Number.isFinite(p.z) ? p : null);
+    if (!wp) return;
+    const vx = Number.isFinite(p.vx) ? p.vx : 0;
+    const vz = Number.isFinite(p.vz) ? p.vz : 0;
+    obstacles.push({
+      posNorm: worldToTeamNormalized(wp, teamSide, fieldLength, fieldWidth),
+      velNorm: { u: teamSide * vx, v: teamSide * vz },
+      isGoalpost: false
+    });
+  };
+  for (const tm of teammatesWorld) pushPlayer(tm);
+  for (const opp of opponentsWorld) pushPlayer(opp);
+
+  const gCfg = Config.goals;
+  if (gCfg && goalSides && goalSides.length > 0) {
+    const halfW = Math.max(1, fieldWidth * 0.5);
+    const postZ = (gCfg.innerWidth ?? 7.32) * 0.5 + (gCfg.postRadius ?? 0.06);
+    const postV = postZ / halfW;
+    for (const side of goalSides) {
+      const postU = teamSide * side;
+      obstacles.push(
+        { posNorm: { u: postU, v: -postV }, velNorm: { u: 0, v: 0 }, isGoalpost: true },
+        { posNorm: { u: postU, v:  postV }, velNorm: { u: 0, v: 0 }, isGoalpost: true }
+      );
+    }
+  }
+  return obstacles;
+}
+
+/**
  * Motor target-tracker (offball-agent-mover).
  *
  * Operates exclusively in team-relative normalized pitch coordinates (side-invariant):
- *   - Observation O_move = { targetNorm: { u, v }, urgent: boolean, selfNorm: { u, v }, selfHeadingNorm }
- *     (stamina intentionally excluded; obstacle positions deferred)
- *   - Action      A_move = { dirNorm: { u, v } | null, sprint: boolean }
+ *   - Observation O_move = {
+ *       targetNorm: { u, v }, urgent: boolean,
+ *       selfNorm: { u, v }, selfHeadingNorm, selfSpeed,
+ *       ballNorm, obstaclesNorm: [{ posNorm, velNorm, isGoalpost? }]
+ *     }
+ *   - Action      A_move = { dirNorm: { u, v } | null, moveMag: number, sprint: boolean }
  */
 export class OffballAgentMover {
   constructor() {
@@ -893,7 +942,15 @@ export class OffballAgentMover {
   }
 
   observeAndMove(
-    { targetNorm, urgent = false, selfNorm, selfHeadingNorm, ballNorm = null },
+    {
+      targetNorm,
+      urgent = false,
+      selfNorm,
+      selfHeadingNorm,
+      selfSpeed = 0,
+      ballNorm = null,
+      obstaclesNorm = null
+    },
     { fieldLength = Config.fullField.length, fieldWidth = Config.fullField.width } = {}
   ) {
     const oCfg = Config.offballAgent || {};
@@ -965,12 +1022,139 @@ export class OffballAgentMover {
     }
 
     this.isFacingBall = false;
-    const dirU = duMeters / dist;
-    const dirV = dvMeters / dist;
+    const baseDirU = duMeters / dist;
+    const baseDirV = dvMeters / dist;
+    const walkDist = oCfg.walkDistanceThreshold ?? 3.0;
+    const shouldWalk = !isUrgent && dist < walkDist;
+
+    // Predictive linear-trajectory obstacle avoidance (Closest Point of Approach within avoidRadius = 5m)
+    let dirU = baseDirU;
+    let dirV = baseDirV;
+    const avoidRadius = oCfg.avoidRadius ?? 5.0;
+    if (avoidRadius > 0.1 && obstaclesNorm && obstaclesNorm.length > 0) {
+      const horizonSec = Math.max(0.3, oCfg.avoidHorizonSec ?? 1.8);
+      const playerClear = Math.max(0.5, oCfg.avoidPlayerClearance ?? 1.05);
+      const postClear = Math.max(0.35, oCfg.avoidPostClearance ?? 0.65);
+
+      const nominalSpeed = isUrgent ? 6.0 : (shouldWalk ? 1.56 : 4.0);
+      const vSelfEst = Math.max(Math.abs(Number(selfSpeed) || 0), nominalSpeed);
+      const vSelfU = baseDirU * vSelfEst;
+      const vSelfV = baseDirV * vSelfEst;
+      const tMax = Math.min(horizonSec, dist / Math.max(0.5, vSelfEst));
+
+      // Orthogonal basis vector to baseDir (consistent handedness across both teamSides)
+      const perpU = -baseDirV;
+      const perpV = baseDirU;
+      const hasHeading = typeof selfHeadingNorm === 'number';
+      const curHeadU = hasHeading ? Math.sin(selfHeadingNorm) : baseDirU;
+      const curHeadV = hasHeading ? Math.cos(selfHeadingNorm) : baseDirV;
+
+      let avoidU = 0;
+      let avoidV = 0;
+      let minCloseDist = Infinity;
+
+      for (const obs of obstaclesNorm) {
+        if (!obs?.posNorm) continue;
+        const ru = (obs.posNorm.u - selfNorm.u) * halfL;
+        const rv = (obs.posNorm.v - selfNorm.v) * halfW;
+        const distNow = Math.hypot(ru, rv);
+        if (distNow > avoidRadius) continue;
+
+        const clearR = obs.radius ?? (obs.isGoalpost ? postClear : playerClear);
+        const obsVu = obs.velNorm?.u || 0;
+        const obsVv = obs.velNorm?.v || 0;
+
+        // Relative velocity of obstacle in self's planned linear motion frame
+        const relVu = obsVu - vSelfU;
+        const relVv = obsVv - vSelfV;
+        const relV2 = relVu * relVu + relVv * relVv;
+
+        let tCpa = 0;
+        if (relV2 > 1e-4) {
+          tCpa = -(ru * relVu + rv * relVv) / relV2;
+          if (tCpa < 0) tCpa = 0;
+          else if (tCpa > tMax) tCpa = tMax;
+        }
+
+        const fwdProjNow = ru * baseDirU + rv * baseDirV;
+        // Already behind desired path and not encroaching
+        if (tCpa <= 1e-4 && fwdProjNow < -0.15 && distNow >= clearR) continue;
+        // Beyond the destination along our path and not encroaching
+        if (!obs.isGoalpost && fwdProjNow > dist + 0.5 && distNow >= clearR) continue;
+
+        // Predicted relative position at encounter instant tCpa
+        const rCpaU = ru + relVu * tCpa;
+        const rCpaV = rv + relVv * tCpa;
+        const dCpa = Math.hypot(rCpaU, rCpaV);
+        if (dCpa >= clearR) continue;
+
+        const penFrac = (clearR - dCpa) / clearR;
+        const timeUrg = 1.0 - 0.65 * (tCpa / horizonSec);
+        const distUrg = 1.0 - 0.55 * (distNow / avoidRadius);
+        const targetFade = (obs.isGoalpost || distNow < clearR * 0.9)
+          ? 1.0
+          : Math.max(0.25, Math.min(1.0, (dist - 0.50) / 1.10));
+        const weight = (0.55 + 1.45 * penFrac) * timeUrg * distUrg * targetFade;
+
+        // Choose consistent pass-around side:
+        //   1) If CPA is laterally offset (>12cm), steer to the opposite open side.
+        //   2) If near-exact crossing encounter, tuck behind a crossing runner (opposite obs lateral vel).
+        //   3) If head-on/stationary, preserve current heading lean or use deterministic right-hand rule (-1).
+        const latCpa = rCpaU * perpU + rCpaV * perpV;
+        let passSide;
+        if (Math.abs(latCpa) > 0.12) {
+          passSide = latCpa > 0 ? -1 : 1;
+        } else {
+          const obsLatV = obsVu * perpU + obsVv * perpV;
+          if (Math.abs(obsLatV) > 0.6) {
+            passSide = obsLatV > 0 ? -1 : 1;
+          } else {
+            const curLat = curHeadU * perpU + curHeadV * perpV;
+            passSide = Math.abs(curLat) > 0.15 ? (curLat > 0 ? 1 : -1) : -1;
+          }
+        }
+
+        let steerU = perpU * passSide;
+        let steerV = perpV * passSide;
+
+        // Add radial separation if already inside clearance disk
+        if (distNow < clearR && distNow > 1e-4) {
+          const pushFrac = (clearR - distNow) / clearR;
+          steerU += (-ru / distNow) * (0.85 * pushFrac);
+          steerV += (-rv / distNow) * (0.85 * pushFrac);
+          const sLen = Math.hypot(steerU, steerV);
+          if (sLen > 1e-4) {
+            steerU /= sLen;
+            steerV /= sLen;
+          }
+        }
+
+        avoidU += steerU * weight;
+        avoidV += steerV * weight;
+        if (distNow < minCloseDist) minCloseDist = distNow;
+      }
+
+      if (Math.hypot(avoidU, avoidV) > 1e-4) {
+        const combU = baseDirU + avoidU;
+        const combV = baseDirV + avoidV;
+        const combLen = Math.hypot(combU, combV);
+        if (combLen > 1e-4) {
+          const baseAngle = Math.atan2(baseDirU, baseDirV);
+          const combAngle = Math.atan2(combU / combLen, combV / combLen);
+          const maxDeflectRad = ((minCloseDist < 0.85 ? 105 : 75) * Math.PI) / 180;
+          const delta = Math.max(
+            -maxDeflectRad,
+            Math.min(maxDeflectRad, wrapOffballAngle(combAngle - baseAngle))
+          );
+          const finalAngle = baseAngle + delta;
+          dirU = Math.sin(finalAngle);
+          dirV = Math.cos(finalAngle);
+        }
+      }
+    }
+
     const desiredHeadingNorm = Math.atan2(dirU, dirV);
     const angleErrDeg = (Math.abs(wrapOffballAngle(desiredHeadingNorm - selfHeadingNorm)) * 180) / Math.PI;
-
-    const walkDist = oCfg.walkDistanceThreshold ?? 3.0;
     const sprintTurnDeg = oCfg.sprintMaxTurnAngleDeg ?? 30;
 
     // 3-regime motor policy (W / J / R); sharp reversals (> reverseStopAngleDeg) while in J/R are
@@ -979,7 +1163,6 @@ export class OffballAgentMover {
     //   - W (sprint = false, moveMag = 0.40 < stickJogThreshold): ONLY when !urgent AND close target (< walkDistanceThreshold).
     //   - J (sprint = false, moveMag = 1.0): default cruising gait in all other cases.
     const sprint = isUrgent && angleErrDeg <= sprintTurnDeg;
-    const shouldWalk = !isUrgent && dist < walkDist;
     const moveMag = shouldWalk ? 0.40 : 1.0;
 
     return {
@@ -1075,7 +1258,8 @@ export class OffballAgent {
     opponentsWorld = [],
     intelligence = Config.sport?.defaultIntelligence ?? 3,
     fieldLength = Config.fullField.length,
-    fieldWidth = Config.fullField.width
+    fieldWidth = Config.fullField.width,
+    goalSides = [-1, 1]
   }) {
     const oCfg = Config.offballAgent || {};
     const plannerFreq = computeOffballPlannerFreqHz(intelligence);
@@ -1177,13 +1361,25 @@ export class OffballAgent {
       const selfHeadingNorm = teamSide >= 0
         ? wrapOffballAngle(worldHeading)
         : wrapOffballAngle(worldHeading + Math.PI);
+      const obstaclesNorm = buildMoverObstaclesNorm({
+        selfId,
+        teammatesWorld,
+        opponentsWorld,
+        excludeObstacleId: null, // All players (including opposing carrier in B) + goalposts are obstacles
+        teamSide,
+        fieldLength,
+        fieldWidth,
+        goalSides
+      });
       this.heldAction = this.mover.observeAndMove(
         {
           targetNorm: effectiveTargetNorm,
           urgent: effectiveUrgent,
           selfNorm,
           selfHeadingNorm,
-          ballNorm
+          selfSpeed,
+          ballNorm,
+          obstaclesNorm
         },
         { fieldLength, fieldWidth }
       );

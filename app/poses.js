@@ -98,6 +98,9 @@ export class DynamicPoseController {
     if (!transitionConfig) return false;
 
     let duration = transitionConfig.duration;
+    let customCurve = transitionConfig.customCurve || null;
+    let maxTurnRateOverride = null;
+    let tackleSide = null;
     let variant = null;
     let variantConfig = null;
     let contactT = 0.5;
@@ -110,7 +113,17 @@ export class DynamicPoseController {
     let flightDuration = 0;
     let jumpApex = 0;
 
-    if (
+    if (options.variant === 'tackle' && transitionConfig.tackleVariant) {
+      variant = 'tackle';
+      variantConfig = transitionConfig.tackleVariant;
+      customCurve = 'standingTackle';
+      tackleSide = (options.tackleSide === 'left' || options.tackleSide === 'right')
+        ? options.tackleSide
+        : this.preferredFoot;
+      duration = variantConfig.duration ?? 0.46;
+      contactT = variantConfig.strikePeak ?? 0.38;
+      maxTurnRateOverride = Number.isFinite(variantConfig.maxTurnRate) ? variantConfig.maxTurnRate : 0.4;
+    } else if (
       transitionConfig.customCurve === 'releaseBall' ||
       transitionConfig.customCurve === 'firstTouchKick' ||
       transitionConfig.customCurve === 'firstTouchRunKick'
@@ -200,6 +213,9 @@ export class DynamicPoseController {
       // Land in jogging phase where the planted strong foot finishes push-off (sin = -1)
       // and the weak leg completes the first forward jog drive (sin = +1).
       toPhase = this.preferredFoot === 'left' ? Math.PI * 1.5 : Math.PI * 0.5;
+    } else if (customCurve === 'standingTackle' && targetPoseName === 'walking') {
+      // Align landing walking phase so chosen tackling leg transitions smoothly from forward plant into stance push-off
+      toPhase = (tackleSide || this.preferredFoot) === 'left' ? Math.PI * 0.5 : Math.PI * 1.5;
     }
 
     const startAtContact = Boolean(options.startAtContact);
@@ -216,8 +232,11 @@ export class DynamicPoseController {
       liveCatch: startAtContact,
       liveFirstTouch: Boolean(options.liveFirstTouch),
       duration,
-      arcDip: transitionConfig.arcDip,
-      customCurve: transitionConfig.customCurve || null,
+      arcDip: customCurve === 'standingTackle' ? 0.0 : transitionConfig.arcDip,
+      customCurve,
+      maxTurnRate: maxTurnRateOverride,
+      tackleSide,
+      tackleResolved: false,
       transitionConfig,
       variant,
       variantConfig,
@@ -283,6 +302,24 @@ export class DynamicPoseController {
     tr.customCurve = nextCfg.customCurve || null;
     tr.transitionConfig = nextCfg;
 
+    this.#notifyStateChange();
+    return nextTo;
+  }
+
+  /**
+   * Promotes an active standingTackle transition (to S or W) in-place so the tackler recovers
+   * directly into Sb or Wb when winning clean ball possession during the tackle strike window.
+   */
+  promoteTackleTransitionToBall() {
+    const tr = this.transition;
+    if (!tr || tr.customCurve !== 'standingTackle') return null;
+    const nextTo = tr.toPose === 'standing'
+      ? 'standingBall'
+      : tr.toPose === 'walking'
+        ? 'walkingBall'
+        : null;
+    if (!nextTo) return null;
+    tr.toPose = nextTo;
     this.#notifyStateChange();
     return nextTo;
   }
@@ -484,6 +521,28 @@ export class DynamicPoseController {
           this.#notifyStateChange();
         }
         return motionState;
+      }
+
+      if (tr.customCurve === 'standingTackle') {
+        const isTargetMoving = (Config.poses[tr.toPose]?.translationalSpeed || 0) > 0;
+        let targetState = toState;
+        if (isTargetMoving) {
+          const toFreq = this.#getPoseFrequency(tr.toPose);
+          if (rawT <= 0.56) {
+            tr.livePhase = tr.toPhase;
+          } else {
+            tr.livePhase = (tr.livePhase + TWO_PI * toFreq * dt) % TWO_PI;
+          }
+          targetState = this.#evaluatePose(tr.toPose, tr.livePhase);
+        }
+        const tackleState = this.#evaluateStandingTackle(fromState, targetState, rawT, tr);
+        if (rawT >= 1) {
+          this.currentPose = tr.toPose;
+          this.phase = isTargetMoving ? tr.livePhase : tr.toPhase;
+          this.transition = null;
+          this.#notifyStateChange();
+        }
+        return tackleState;
       }
 
       if (tr.customCurve === 'shiftGait') {
@@ -3412,6 +3471,201 @@ export class DynamicPoseController {
       rightElbowPitch: pose.elbowBaseFlexion + elbowOscRight,
       translationalSpeed: pose.translationalSpeed * legScale * this.#getPoseSpeedScale(poseName)
     };
+  }
+
+  /**
+   * Procedural 3-phase elongated forward-lateral standing tackle (S->S, W->W, J->W, R->W):
+   *   1. Plant & Lateral Push-Off (0..52%): weak plant foot turns slightly outward on the turf and
+   *      pushes off laterally & backward while matching root (translationalSpeed, lateralSpeed) to
+   *      the exact plant-ankle kinematic derivative so the plant foot stays glued to the turf with
+   *      zero slip; the whole mannequin translates forward and laterally toward the strong side
+   *      (to the right for right strong foot, left for left strong foot).
+   *   2. Peak Outward Lunge (24..54%, peak ~38%): strong leg opens wide forward-outward to the
+   *      strong side with inside-of-foot block face; pelvis rotates ~24 deg CCW (right foot) to open
+   *      the strong hip while chest counter-rotates slightly to stay aligned with the original travel axis.
+   *   3. Recovery (54..100%): steps cleanly onto the lunging foot and blends smoothly into S/W
+   *      (or promoted Sb/Wb on clean steal), decelerating from J/R down into W.
+   */
+  #evaluateStandingTackle(fromState, toState, t, tr) {
+    const d = this.bodyDimensions;
+    const isLeftStrong = (tr.tackleSide || this.preferredFoot) === 'left';
+    const strongSide = isLeftStrong ? 'left' : 'right';
+    const weakSide = isLeftStrong ? 'right' : 'left';
+    const strongSign = isLeftStrong ? 1 : -1;
+    const weakSign = -strongSign;
+    // +1 => CCW from above for right strong foot; -1 => CW mirror for left strong foot
+    const ccwSign = -strongSign;
+
+    const legScale = d ? (d.hipHeight / REFERENCE_LEG_LENGTH) : 1.0;
+    const fromSpeed = Math.abs(fromState.translationalSpeed || 0);
+    const toSpeed = Math.abs(toState.translationalSpeed || 0);
+    const speedNorm = Math.min(1, fromSpeed / Math.max(1, (Config.poses.running?.translationalSpeed ?? 6.8) * legScale));
+
+    const clamp01 = (v) => Math.max(0, Math.min(1, v));
+    const lungeEnv = (u) => {
+      const cu = clamp01(u);
+      const lIn = smoothstep(clamp01(cu / 0.34));
+      const lOut = 1 - smoothstep(clamp01((cu - 0.50) / 0.50));
+      return lIn * lOut;
+    };
+
+    const weakHipKey = `${weakSide}HipPitch`;
+    const weakKneeKey = `${weakSide}KneePitch`;
+    const weakRollKey = `${weakSide}HipRoll`;
+
+    // Evaluate exact plant-leg kinematics at normalized time u in [0, 1] so root velocity matches
+    // -d(ankleLocalX, ankleLocalZ)/dt during the plant/push-off phase (eliminating initial plant-foot slip!).
+    const evalPlantKinematics = (u) => {
+      const cu = clamp01(u);
+      const env = lungeEnv(cu);
+      // Monotone lateral & longitudinal drive during plant stance (0..0.52), recovering smoothly after 0.52
+      const pushU = smoothstep(clamp01(cu / 0.52));
+      const recU = smoothstep(clamp01((cu - 0.52) / 0.48));
+      const plantBase = lerp(fromState[weakHipKey], toState[weakHipKey], smoothstep(cu));
+
+      const pelvisPitch = lerp(lerp(fromState.pelvisPitch, toState.pelvisPitch, smoothstep(cu)), 0.16 + 0.08 * speedNorm, env);
+      const pelvisYaw = lerp(lerp(fromState.pelvisYaw || 0, toState.pelvisYaw || 0, smoothstep(cu)), 0.38 * ccwSign, env);
+      // Lateral push-off stance: plant leg abducts strongly outward (+weakSign) while staying near-vertical
+      // in pitch so the pelvis genuinely drives laterally toward the strong side with zero plant-foot slip!
+      const weakHip = lerp(lerp(fromState[weakHipKey], -0.18 - 0.10 * speedNorm, pushU), plantBase, recU);
+      const weakKnee = lerp(lerp(fromState[weakKneeKey], 0.34 + 0.12 * speedNorm, env), toState[weakKneeKey], recU * 0.85);
+      const weakRoll = lerp(lerp(fromState[weakRollKey], weakSign * 0.56, pushU), toState[weakRollKey], recU);
+
+      if (!d) {
+        return { pelvisPitch, pelvisYaw, weakHip, weakKnee, weakRoll, ankleLocalX: 0, ankleLocalZ: 0, actualAnkleDrop: 0 };
+      }
+
+      const spread = Math.abs(weakRoll);
+      const thighWorldPitch = pelvisPitch - weakHip;
+      const shinWorldPitch = thighWorldPitch + weakKnee;
+
+      const legReachZ =
+        -d.thighLength * Math.sin(thighWorldPitch) * Math.cos(spread) -
+        d.shinLength * Math.sin(shinWorldPitch) * Math.cos(spread);
+      const legReachX =
+        weakSign * (
+          d.thighLength * Math.cos(thighWorldPitch) * Math.sin(spread) +
+          d.shinLength * Math.cos(shinWorldPitch) * Math.sin(spread)
+        );
+
+      const hipX = weakSign * d.hipOffset * Math.cos(pelvisYaw);
+      const hipZ = -weakSign * d.hipOffset * Math.sin(pelvisYaw) - (d.pelvisHeight * 0.5) * Math.sin(pelvisPitch);
+
+      const cosY = Math.cos(pelvisYaw);
+      const sinY = Math.sin(pelvisYaw);
+      const ankleLocalX = hipX + legReachX * cosY + legReachZ * sinY;
+      const ankleLocalZ = hipZ - legReachX * sinY + legReachZ * cosY;
+
+      const actualAnkleDrop =
+        (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch) +
+        d.thighLength * Math.cos(thighWorldPitch) * Math.cos(spread) +
+        d.shinLength * Math.cos(shinWorldPitch) * Math.cos(spread);
+
+      return { pelvisPitch, pelvisYaw, weakHip, weakKnee, weakRoll, ankleLocalX, ankleLocalZ, actualAnkleDrop };
+    };
+
+    const curr = evalPlantKinematics(t);
+    const eps = 0.004;
+    const prev = evalPlantKinematics(Math.max(0, t - eps));
+    const dtEps = Math.max(1e-4, (t - Math.max(0, t - eps)) * tr.duration);
+
+    const lunge = lungeEnv(t);
+    const reachPulse = Math.sin(Math.PI * clamp01((t - 0.14) / 0.48));
+    const plantReleaseBlend = smoothstep(clamp01((t - 0.46) / 0.14));
+
+    // Lock plant (weak) foot to turf during push-off (0..50%): strictly pushes toward strong side
+    // (negative local X = right for right strong foot, positive = left for left strong foot) and
+    // NEVER reverses during recovery; then during 50..88% weight transfers onto the wide strong foot
+    // planted on the strong side so the pelvis glides smoothly over the landing foot!
+    const rawLockedLat = (prev.ankleLocalX - curr.ankleLocalX) / dtEps;
+    const pushLatMag = Math.max(0, Math.min(2.6 * legScale, strongSign * rawLockedLat));
+    const landingTransferMag = 1.15 * legScale * Math.sin(Math.PI * clamp01((t - 0.46) / 0.42));
+    const lateralSpeed = strongSign * (pushLatMag * (1 - plantReleaseBlend) + landingTransferMag);
+
+    const rawLockedFwd = Math.max(0, (prev.ankleLocalZ - curr.ankleLocalZ) / dtEps);
+    let transSpeed;
+    if (fromSpeed < 0.25) {
+      // Standing tackle (S -> S): plant-locked forward lunge step, stopping cleanly in S
+      transSpeed = lerp(Math.min(2.2 * legScale, rawLockedFwd), 0, plantReleaseBlend);
+    } else if (fromSpeed <= toSpeed + 0.35) {
+      // Walking tackle (W -> W): plant-locked forward step blending back into W
+      transSpeed = lerp(Math.min(2.8 * legScale, Math.max(toSpeed * 0.65, rawLockedFwd)), toSpeed, plantReleaseBlend);
+    } else {
+      // Jogging / Sprinting tackle (J/R -> W): firm braking deceleration from J/R down into W
+      transSpeed = lerp(fromSpeed, toSpeed, smoothstep(clamp01(t / 0.72)));
+    }
+
+    const base = lerpPoseState(fromState, toState, smoothstep(t));
+
+    // Torso: pelvis opens ~24 deg CCW (right strong foot) to drive the strong leg outward-forward,
+    // while chest counter-rotates slightly (-8 deg relative -> ~16 deg net CCW) so upper torso stays
+    // aligned with the original travel direction; head stays locked straight forward.
+    const pelvisYaw = curr.pelvisYaw;
+    const chestYaw = lerp(base.chestYaw || 0, -0.14 * ccwSign, lunge);
+    const headYaw = lerp(base.headYaw || 0, -0.28 * ccwSign, lunge);
+
+    const pelvisPitch = curr.pelvisPitch;
+    const chestPitch = lerp(base.chestPitch, 0.20 + 0.08 * speedNorm, lunge);
+    const pelvisRoll = lerp(base.pelvisRoll || 0, 0.09 * strongSign, lunge);
+    const headPitch = lerp(base.headPitch, -0.30 - 0.06 * speedNorm, lunge);
+
+    let pelvisOffsetY = lerp(base.pelvisOffsetY, -(0.13 + 0.03 * speedNorm) * legScale, lunge);
+    if (d) {
+      const nominalAnkleDrop = d.pelvisHeight * 0.5 + d.thighLength + d.shinLength;
+      const plantedPelvisY = curr.actualAnkleDrop - nominalAnkleDrop;
+      pelvisOffsetY = lerp(plantedPelvisY, toState.pelvisOffsetY, plantReleaseBlend);
+    }
+
+    const state = {
+      ...base,
+      pelvisOffsetX: base.pelvisOffsetX || 0,
+      pelvisOffsetY,
+      pelvisOffsetZ: base.pelvisOffsetZ || 0,
+      pelvisPitch,
+      pelvisYaw,
+      pelvisRoll,
+      chestPitch,
+      chestYaw,
+      headPitch,
+      headYaw,
+      translationalSpeed: transSpeed,
+      lateralSpeed
+    };
+
+    // Strong (tackling) leg: elongated forward-outward lunge to the strong side (~32 deg outward in world space)
+    state[`${strongSide}HipPitch`] = lerp(base[`${strongSide}HipPitch`], 0.86 + 0.10 * reachPulse, lunge);
+    state[`${strongSide}HipSwingYaw`] = lerp(base[`${strongSide}HipSwingYaw`] || 0, 0.64 * ccwSign, lunge);
+    state[`${strongSide}HipYaw`] = 0;
+    state[`${strongSide}HipRoll`] = lerp(base[`${strongSide}HipRoll`], strongSign * 0.34, lunge);
+    state[`${strongSide}KneePitch`] = lerp(base[`${strongSide}KneePitch`], 0.22 - 0.06 * reachPulse, lunge);
+    state[`${strongSide}AnklePitch`] = lerp(base[`${strongSide}AnklePitch`], -0.20, lunge);
+    state[`${strongSide}AnkleYaw`] = lerp(base[`${strongSide}AnkleYaw`] || 0, -0.32 * ccwSign, lunge);
+    state[`${strongSide}AnkleRoll`] = lerp(base[`${strongSide}AnkleRoll`] || 0, 0, lunge);
+    state[`${strongSide}FlatFootBlend`] = lerp(base[`${strongSide}FlatFootBlend`] ?? base.flatFootBlend ?? 0, 0.0, lunge);
+
+    // Weak (plant) leg: foot rotated slightly outward (~22 deg) to brace & push off laterally toward strong side
+    state[`${weakSide}HipPitch`] = curr.weakHip;
+    state[`${weakSide}HipSwingYaw`] = 0;
+    state[`${weakSide}HipYaw`] = lerp(base[`${weakSide}HipYaw`] || 0, 0.22 * weakSign, lunge);
+    state[`${weakSide}HipRoll`] = curr.weakRoll;
+    state[`${weakSide}KneePitch`] = curr.weakKnee;
+    state[`${weakSide}AnklePitch`] = lerp(base[`${weakSide}AnklePitch`], 0.32, lunge);
+    state[`${weakSide}AnkleYaw`] = lerp(base[`${weakSide}AnkleYaw`] || 0, 0.36 * weakSign, lunge);
+    state[`${weakSide}AnkleRoll`] = 0;
+    state[`${weakSide}FlatFootBlend`] = lerp(base[`${weakSide}FlatFootBlend`] ?? base.flatFootBlend ?? 0, 0.92, 1 - plantReleaseBlend);
+
+    // Arms: athletic counter-balance kept cleanly clear of hips across all 135 physiques
+    state[`${weakSide}ShoulderPitch`] = lerp(base[`${weakSide}ShoulderPitch`], -0.72, lunge);
+    state[`${weakSide}ShoulderYaw`] = lerp(base[`${weakSide}ShoulderYaw`] || 0, 0.10 * weakSign, lunge);
+    state[`${weakSide}ShoulderRoll`] = lerp(base[`${weakSide}ShoulderRoll`], weakSign * 0.48, lunge);
+    state[`${weakSide}ElbowPitch`] = lerp(base[`${weakSide}ElbowPitch`], 0.62, lunge);
+
+    state[`${strongSide}ShoulderPitch`] = lerp(base[`${strongSide}ShoulderPitch`], 0.46, lunge);
+    state[`${strongSide}ShoulderYaw`] = lerp(base[`${strongSide}ShoulderYaw`] || 0, -0.10 * strongSign, lunge);
+    state[`${strongSide}ShoulderRoll`] = lerp(base[`${strongSide}ShoulderRoll`], strongSign * 0.48, lunge);
+    state[`${strongSide}ElbowPitch`] = lerp(base[`${strongSide}ElbowPitch`], 0.54, lunge);
+
+    return state;
   }
 
   #evaluateLeg(phi, pose) {

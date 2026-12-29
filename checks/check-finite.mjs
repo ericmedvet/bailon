@@ -65,6 +65,9 @@ for (const { hKey, prop } of [
       : trCfg.variants
         ? Object.keys(trCfg.variants).map((variant) => ({ variant, height: variant === 'high' ? 'HM' : 'LM', speed: 'M', angle: 'center' }))
         : [{}];
+    if (trCfg.tackleVariant) {
+      optionSets.push({ variant: 'tackle' });
+    }
 
     for (const opts of optionSets) {
       const ctrl = new DynamicPoseController(fromPose);

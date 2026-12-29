@@ -235,38 +235,43 @@ for (const { name, p } of trPhysiques) {
   const lv = buildPartLocalVerts(d);
   for (const [key, cfg] of Object.entries(Config.transitions)) {
     const [fromPose, toPose] = key.split('->');
-    const c = new DynamicPoseController(fromPose);
-    c.setBodyDimensions(d);
-    c.setPreferredFoot('right');
-    c.update(0);
-    c.requestPose(toPose, cfg.speeds ? { speed: 'M', kickSpeed: 'M', height: 'L', angle: 'center' } : {});
-    trTotal++;
-    let maxPen = 0;
-    let worstPair = '';
-    let elapsed = 0;
-    while (c.isTransitioning() && elapsed < 3.0) {
-      const pose = c.update(0.02);
-      elapsed += 0.02;
-      const tf = evalTransforms(pose, d);
-      const wv = {};
-      for (const part of [...armParts, ...hipParts]) wv[part] = worldVerts(lv[part], tf[part]);
-      for (const a of armParts) {
-        for (const h of hipParts) {
-          // During deep floor stand-up crouch (hipPitch > 1.5 rad), thighs intentionally tuck up to chest/arms;
-          // still strictly enforce arm-vs-pelvis on every frame.
-          if (h !== 'pelvis') {
-            const side = h === 'leftThigh' ? 'left' : 'right';
-            if ((pose[`${side}HipPitch`] || 0) > 1.5) continue;
+    const optRuns = [cfg.speeds ? { speed: 'M', kickSpeed: 'M', height: 'L', angle: 'center' } : {}];
+    if (cfg.tackleVariant) optRuns.push({ variant: 'tackle' });
+    for (const runOpts of optRuns) {
+      const c = new DynamicPoseController(fromPose);
+      c.setBodyDimensions(d);
+      c.setPreferredFoot('right');
+      c.update(0);
+      c.requestPose(toPose, runOpts);
+      trTotal++;
+      let maxPen = 0;
+      let worstPair = '';
+      let elapsed = 0;
+      while (c.isTransitioning() && elapsed < 3.0) {
+        const pose = c.update(0.02);
+        elapsed += 0.02;
+        const tf = evalTransforms(pose, d);
+        const wv = {};
+        for (const part of [...armParts, ...hipParts]) wv[part] = worldVerts(lv[part], tf[part]);
+        for (const a of armParts) {
+          for (const h of hipParts) {
+            // During deep floor stand-up crouch (hipPitch > 1.5 rad), thighs intentionally tuck up to chest/arms;
+            // still strictly enforce arm-vs-pelvis on every frame.
+            if (h !== 'pelvis') {
+              const side = h === 'leftThigh' ? 'left' : 'right';
+              if ((pose[`${side}HipPitch`] || 0) > 1.5) continue;
+            }
+            const pen = satPenetration(wv[a], tf[a].q, wv[h], tf[h].q);
+            if (pen > maxPen) { maxPen = pen; worstPair = `${a} vs ${h}`; }
           }
-          const pen = satPenetration(wv[a], tf[a].q, wv[h], tf[h].q);
-          if (pen > maxPen) { maxPen = pen; worstPair = `${a} vs ${h}`; }
         }
       }
-    }
-    if (maxPen > 0.02) { // 2 cm tolerance on dynamic transitions
-      trViolations++;
-      if (!trWorst[key] || maxPen > trWorst[key].pen) {
-        trWorst[key] = { pen: maxPen, pair: worstPair, phys: name };
+      const errKey = runOpts.variant === 'tackle' ? `${key} (TK)` : key;
+      if (maxPen > 0.02) { // 2 cm tolerance on dynamic transitions
+        trViolations++;
+        if (!trWorst[errKey] || maxPen > trWorst[errKey].pen) {
+          trWorst[errKey] = { pen: maxPen, pair: worstPair, phys: name };
+        }
       }
     }
   }
