@@ -568,14 +568,21 @@ export function listFormations() {
 }
 
 /**
- * Converts a world pitch position (x, z) to team-normalized coordinates (u, v) in [-1, 1]^2.
+ * Converts a world pitch position (x, z) to team-normalized coordinates (u, v).
+ * Clamps to [-1, 1]^2 by default (for formation/planner laws); pass `clamp = false` for
+ * motor tracking (mover) so players standing in the out-of-bounds apron keep exact metric distances.
  */
-export function worldToTeamNormalized(worldPos, side, fieldLength, fieldWidth) {
+export function worldToTeamNormalized(worldPos, side, fieldLength, fieldWidth, clamp = true) {
   const halfL = Math.max(1, fieldLength * 0.5);
   const halfW = Math.max(1, fieldWidth * 0.5);
+  const rawU = (side * worldPos.x) / halfL;
+  const rawV = (side * worldPos.z) / halfW;
+  if (!clamp) {
+    return { u: rawU, v: rawV };
+  }
   return {
-    u: clampFormationCoord((side * worldPos.x) / halfL, -1, 1),
-    v: clampFormationCoord((side * worldPos.z) / halfW, -1, 1)
+    u: clampFormationCoord(rawU, -1, 1),
+    v: clampFormationCoord(rawV, -1, 1)
   };
 }
 

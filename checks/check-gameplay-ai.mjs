@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { Config } from '../app/config.js';
+import { computeTvAutoFov } from '../app/math.js';
 import { ParamRegistry, CONFIGURABLE_PARAMS } from '../app/params.js';
 import {
+  CollisionEngine,
   resolveBallGoalCollisions,
   resolveMannequinGoalCollisions,
   resolveStandingTackleContact,
@@ -1773,7 +1775,7 @@ const halfW = 34.0;
   assert.equal(heavyCleanSteal?.isFoul, false);
   assert.equal(heavyCleanSteal?.fallPose, 'groundBack', 'Heavy clean frontal collision must cause physical fall without foul');
 
-  //     (e3) Off-ball tackle into opponent -> FOUL!
+  //     (e3) Hard off-ball tackle into opponent -> FOUL, while light off-ball graze -> NOT a foul!
   const offBallFoul = resolveStandingTackleContact({
     tackler: { x: 0.2, z: 0.9, heading: Math.PI, speed: 2.0, strength: 3, preferredFoot: 'right' },
     target: { x: 0.0, z: 0.0, heading: 0, speed: 1.0, strength: 3, technique: 3 },
@@ -1782,7 +1784,16 @@ const halfW = 34.0;
     tackleSide: 'right',
     fromPose: 'walking'
   });
-  assert.equal(offBallFoul?.isFoul, true, 'Tackling an opponent without the ball must be a foul');
+  assert.equal(offBallFoul?.isFoul, true, 'Direct closing tackle into an opponent without the ball must be a foul');
+  const lightOffBallGraze = resolveStandingTackleContact({
+    tackler: { x: 0.6, z: 0.6, heading: 0, speed: 1.2, strength: 3, preferredFoot: 'right' },
+    target: { x: 0.0, z: 0.0, heading: 0, speed: 1.2, strength: 3, technique: 3 },
+    targetHasBall: false,
+    ballWorldPos: null,
+    tackleSide: 'right',
+    fromPose: 'walking'
+  });
+  assert.equal(lightOffBallGraze, null, 'Light/grazing off-ball tackle must NOT trigger a phantom foul');
 
   // (f) CpuGamer PRESS Tackle (Tk):
   //     (f1) 5★ CPU facing opposing carrier head-on within reach -> enters Tk and fires A tap!
@@ -1954,26 +1965,72 @@ const halfW = 34.0;
   assert.equal(obsList.filter((o) => !o.isGoalpost).length, 1, 'Must exclude selfId and excludeObstacleId');
   assert.equal(obsList.filter((o) => o.isGoalpost).length, 4, 'Must include all 4 regulation goalposts');
 
-  // (f) CpuGamer Ch excludes the chased opponent carrier so defender pursues straight in (does NOT swerve away!)
+  // (f) CpuGamer Ch targets the closer ±60° (1.10 m -> +0.55 m fwd, ±0.953 m lat) side-approach point
+  //     of the chased opponent carrier (and flares to ±1.25 m lat when closely behind the carrier's spine)
   const cpuCh = new CpuGamer(3);
   cpuCh.reset(false);
-  const chInp = cpuCh.step(0.02, {
+  // Carrier B1 at (3, 0) running +X (vx=4, vz=0) -> pLeft=(3.55, -0.953), pRight=(3.55, +0.953).
+  // Chaser A1 at (0, +1.0) behind-right -> must choose pRight (3.55, +0.953) cleanly clear of spine!
+  const chObsBase = {
     teamSide: 1,
     hasTeamPossession: false,
     teamHasBallControl: false,
     activeHasBall: false,
-    ballPos: { x: 3.0, y: 0.11, z: 0.0 },
+    ballPos: { x: 3.4, y: 0.11, z: 0.0 },
     ballVel: { x: 0, z: 0 },
     ballCarrierId: 'B1',
     ballCarrierPos: { x: 3.0, z: 0.0 },
-    activePlayer: { id: 'A1', x: 0.0, z: 0.0, heading: Math.PI * 0.5, speed: 4.0, preferredFoot: 'right', isGk: false, sprintSpeed: 6.8 },
-    teammates: [{ id: 'A1', x: 0.0, z: 0.0, vx: 4.0, vz: 0, isGk: false }],
-    opponents: [{ id: 'B1', x: 3.0, z: 0.0, vx: 0, vz: 0, heading: -Math.PI * 0.5, isGk: false }],
+    activePlayer: { id: 'A1', x: 0.0, z: 1.0, heading: Math.PI * 0.5, speed: 4.0, preferredFoot: 'right', isGk: false, sprintSpeed: 6.8 },
+    teammates: [{ id: 'A1', x: 0.0, z: 1.0, vx: 4.0, vz: 0, isGk: false }],
+    opponents: [{ id: 'B1', x: 3.0, z: 0.0, vx: 4.0, vz: 0, heading: Math.PI * 0.5, isGk: false }],
     fieldLength: 105,
     fieldWidth: 68
-  });
+  };
+  const chInpR = cpuCh.step(0.02, chObsBase);
   assert.equal(cpuCh.actuatorCode, 'Ch');
-  assert.ok(chInp.moveX > 0.98 && Math.abs(chInp.moveZ) < 0.05, `Ch must pursue excluded carrier straight (${chInp.moveX}, ${chInp.moveZ})`);
+  assert.ok(
+    Math.abs(cpuCh._activeMoveTarget.x - 3.55) < 1e-3 &&
+    Math.abs(cpuCh._activeMoveTarget.z - 1.10 * Math.sqrt(3) * 0.5) < 1e-3,
+    `Ch must target carrier's closer +60° right flank (3.55, +0.953), got (${cpuCh._activeMoveTarget.x}, ${cpuCh._activeMoveTarget.z})`
+  );
+  assert.ok(chInpR.moveX > 0.95, `Ch must drive strongly forward toward side target (${chInpR.moveX}, ${chInpR.moveZ})`);
+
+  // Hysteresis check: if chaser shifts slightly to z = -0.05 (almost centered behind carrier),
+  // it keeps the previously chosen right side instead of oscillating left/right!
+  const chObsCenter = {
+    ...chObsBase,
+    activePlayer: { ...chObsBase.activePlayer, z: -0.05 }
+  };
+  cpuCh.step(0.20, chObsCenter);
+  assert.ok(
+    cpuCh._activeMoveTarget.z > 0.8,
+    `Side hysteresis must keep chosen right side when nearly centered (z=${cpuCh._activeMoveTarget.z})`
+  );
+
+  // Fresh chaser clearly on carrier's left side (z = -1.5) -> picks pLeft (3.55, -0.953)
+  const cpuChL = new CpuGamer(3);
+  cpuChL.reset(false);
+  cpuChL.step(0.02, {
+    ...chObsBase,
+    activePlayer: { ...chObsBase.activePlayer, z: -1.5 }
+  });
+  assert.ok(
+    Math.abs(cpuChL._activeMoveTarget.x - 3.55) < 1e-3 &&
+    Math.abs(cpuChL._activeMoveTarget.z + 1.10 * Math.sqrt(3) * 0.5) < 1e-3,
+    `Ch must pick carrier's left flank (3.55, -0.953) when closer, got (${cpuChL._activeMoveTarget.x}, ${cpuChL._activeMoveTarget.z})`
+  );
+
+  // Closely behind spine (1.5 m directly behind carrier at x=1.5, z=0.1) -> flares out to ±1.25 m lat to avoid back bump
+  const cpuChSpine = new CpuGamer(3);
+  cpuChSpine.reset(false);
+  cpuChSpine.step(0.02, {
+    ...chObsBase,
+    activePlayer: { ...chObsBase.activePlayer, x: 1.5, z: 0.1 }
+  });
+  assert.ok(
+    Math.abs(cpuChSpine._activeMoveTarget.z) > 1.20,
+    `Closely behind spine must flare laterally (>=1.25m) to avoid back collision, got z=${cpuChSpine._activeMoveTarget.z}`
+  );
 }
 
 // 16. Violent non-tackle opponent-vs-opponent collision fouls (evaluateCollisionFoul)
@@ -2031,6 +2088,354 @@ const halfW = 34.0;
     assert.equal(dCtrl.transition?.toPose, 'walking');
     assert.notEqual(dCtrl.transition?.customCurve, 'standingTackle');
   }
+
+  // (h) Regression: taker standing outside white lines in the +2m apron must NOT clamp onto line and stall!
+  const throwTaker = new OffballAgent();
+  const throwInp = throwTaker.stepWorld(0.02, {
+    worldPos: { x: 10.0, z: 35.6 }, // 1.6 m outside touchline (halfW = 34.0)
+    worldHeading: 0,
+    selfSpeed: 0,
+    ballWorldPos: { x: 10.0, y: 0.11, z: 33.93 },
+    fixedTargetWorld: { x: 10.0, z: 33.93 },
+    fixedTargetUrgent: false,
+    ignoreObstacles: true,
+    teamSide: 1,
+    fieldLength: 105,
+    fieldWidth: 68
+  });
+  assert.equal(throwInp.hasMove, true, 'Throw-in taker outside touchline in apron must move back to R1 (no clamp stall)');
+  assert.ok(throwInp.moveZ < -0.95, `Throw-in taker must head inward toward touchline (-Z), got moveZ=${throwInp.moveZ}`);
+
+  const cornerTaker = new OffballAgent();
+  const cornerInp = cornerTaker.stepWorld(0.02, {
+    worldPos: { x: 53.9, z: 35.4 }, // outside both goal line and touchline in apron
+    worldHeading: 0,
+    selfSpeed: 0,
+    ballWorldPos: { x: 52.36, y: 0.11, z: 33.86 },
+    fixedTargetWorld: { x: 52.36, z: 33.86 },
+    fixedTargetUrgent: false,
+    ignoreObstacles: true,
+    teamSide: 1,
+    fieldLength: 105,
+    fieldWidth: 68
+  });
+  assert.equal(cornerInp.hasMove, true, 'Corner taker in apron must move back to corner spot R1');
+  assert.ok(cornerInp.moveX < -0.5 && cornerInp.moveZ < -0.5, `Corner taker must head inward (-X,-Z), got (${cornerInp.moveX}, ${cornerInp.moveZ})`);
+}
+
+// 17. OffballAgentPlanner defensive Close / Step-Up state (C): B ~ I > C > M > T
+{
+  const toNorm = (x, z) => ({ u: x / halfL, v: z / halfW });
+  // Carrier at x = -10m (own half, u < 0), z = 0 running straight toward own goal (-52.5, 0) at 5 m/s
+  const carrierPos = toNorm(-10, 0);
+  const carrierVel = { u: -5.0, v: 0.0 };
+  // CM trails 2m behind carrier (closest -> takes B), LCB is 8m ahead between carrier & goal (2m off-axis -> takes C!),
+  // RCB is 20m ahead deeper near box (-> stays in T), plus an unmarked attacker near LCB to verify C > M!
+  const teammates = [
+    { id: 'GK',  posNorm: toNorm(-50, 0),  isGk: true,  sprintSpeed: 5.5 },
+    { id: 'CM',  posNorm: toNorm(-8, 0),   isGk: false, sprintSpeed: 6.5 },
+    { id: 'LCB', posNorm: toNorm(-18, 2),  isGk: false, sprintSpeed: 6.5 },
+    { id: 'RCB', posNorm: toNorm(-30, -1), isGk: false, sprintSpeed: 6.5 }
+  ];
+  const opponents = [
+    { id: 'O_CAR', posNorm: carrierPos, velNorm: carrierVel, speed: 5.0, isGk: false },
+    { id: 'O_ATT', posNorm: toNorm(-26, 3), velNorm: { u: -1.0, v: 0 }, speed: 1.0, isGk: false }
+  ];
+
+  const pCM = new OffballAgentPlanner();
+  const pLCB = new OffballAgentPlanner();
+  const pRCB = new OffballAgentPlanner();
+
+  const planCM = pCM.observeAndPlan({
+    ballNorm: carrierPos, hasTeamPossession: false, ballCarrierNorm: carrierPos,
+    formationId: '4-4-2', roleCode: 'LCM', isGk: false, selfId: 'CM',
+    teammates, opponents
+  }, fieldOpts);
+  assert.equal(pCM.stateCode, 'B', 'Closest teammate must still enter B');
+  assert.equal(planCM.urgent, true);
+
+  const planLCB = pLCB.observeAndPlan({
+    ballNorm: carrierPos, hasTeamPossession: false, ballCarrierNorm: carrierPos,
+    formationId: '4-4-2', roleCode: 'LCB', isGk: false, selfId: 'LCB',
+    teammates, opponents
+  }, fieldOpts);
+  assert.equal(pLCB.stateCode, 'C', 'Closest front defender along carrier->goal line must enter C (preempting M)');
+  assert.equal(planLCB.urgent, false, 'Close (C) must approach calmly in W/J (urgent=false)');
+  const lcbTargetU = planLCB.targetNorm.u * halfL;
+  assert.ok(
+    lcbTargetU > -18.0 && lcbTargetU < -10.0,
+    `C target must step up ahead of LCB (-18m) toward carrier (-10m) for <90° frontal approach, got ${lcbTargetU.toFixed(2)}m`
+  );
+
+  // Velocity-aware kinematic intercept: against a faster carrier (6 m/s) the closer must set a
+  // deeper intercept point (further back toward own goal) than against a slow walking carrier (1.5 m/s)
+  const pFast = new OffballAgentPlanner();
+  const pSlow = new OffballAgentPlanner();
+  const tmDeep = [
+    { id: 'CM',  posNorm: toNorm(-8, 0),  isGk: false, sprintSpeed: 6.5 },
+    { id: 'LCB', posNorm: toNorm(-24, 3), isGk: false, sprintSpeed: 6.5 }
+  ];
+  const planFast = pFast.observeAndPlan({
+    ballNorm: carrierPos, hasTeamPossession: false, ballCarrierNorm: carrierPos,
+    formationId: '4-4-2', roleCode: 'LCB', isGk: false, selfId: 'LCB',
+    teammates: tmDeep,
+    opponents: [{ id: 'O_CAR', posNorm: carrierPos, velNorm: { u: -6.0, v: 0 }, speed: 6.0, isGk: false }]
+  }, fieldOpts);
+  const planSlow = pSlow.observeAndPlan({
+    ballNorm: carrierPos, hasTeamPossession: false, ballCarrierNorm: carrierPos,
+    formationId: '4-4-2', roleCode: 'LCB', isGk: false, selfId: 'LCB',
+    teammates: tmDeep,
+    opponents: [{ id: 'O_CAR', posNorm: carrierPos, velNorm: { u: -1.5, v: 0 }, speed: 1.5, isGk: false }]
+  }, fieldOpts);
+  assert.equal(pFast.stateCode, 'C');
+  assert.equal(pSlow.stateCode, 'C');
+  assert.ok(
+    planFast.targetNorm.u < planSlow.targetNorm.u - 0.04,
+    `C target must sit further back toward own goal vs fast carrier (${(planFast.targetNorm.u * halfL).toFixed(1)}m) than slow carrier (${(planSlow.targetNorm.u * halfL).toFixed(1)}m)`
+  );
+
+  const planRCB = pRCB.observeAndPlan({
+    ballNorm: carrierPos, hasTeamPossession: false, ballCarrierNorm: carrierPos,
+    formationId: '4-4-2', roleCode: 'RCB', isGk: false, selfId: 'RCB',
+    teammates, opponents
+  }, fieldOpts);
+  assert.notEqual(pRCB.stateCode, 'C', 'Only the single best front defender may enter C');
+
+  // Must NOT trigger C when carrier is running AWAY from our own goal (velNorm.u = +5)
+  const pAway = new OffballAgentPlanner();
+  pAway.observeAndPlan({
+    ballNorm: carrierPos, hasTeamPossession: false, ballCarrierNorm: carrierPos,
+    formationId: '4-4-2', roleCode: 'LCB', isGk: false, selfId: 'LCB',
+    teammates,
+    opponents: [{ id: 'O_CAR', posNorm: carrierPos, velNorm: { u: +5.0, v: 0 }, speed: 5.0, isGk: false }]
+  }, fieldOpts);
+  assert.notEqual(pAway.stateCode, 'C', 'Carrier running away from own goal must NOT trigger C');
+
+  // Must NOT trigger C when carrier is still in opponent half (u > 0)
+  const oppHalfCarrier = toNorm(10, 0);
+  const pOppHalf = new OffballAgentPlanner();
+  pOppHalf.observeAndPlan({
+    ballNorm: oppHalfCarrier, hasTeamPossession: false, ballCarrierNorm: oppHalfCarrier,
+    formationId: '4-4-2', roleCode: 'LCB', isGk: false, selfId: 'LCB',
+    teammates: [
+      { id: 'CM', posNorm: toNorm(12, 0), isGk: false, sprintSpeed: 6.5 },
+      { id: 'LCB', posNorm: toNorm(2, 1), isGk: false, sprintSpeed: 6.5 }
+    ],
+    opponents: [{ id: 'O_CAR', posNorm: oppHalfCarrier, velNorm: carrierVel, speed: 5.0, isGk: false }]
+  }, fieldOpts);
+  assert.notEqual(pOppHalf.stateCode, 'C', 'Carrier in opponent half (u > 0) must NOT trigger C');
+}
+
+// 18. Penalty Kick set-piece (MatchRulesEngine R1/R3/R4) & CPU direct shooting on PENALTY / close FREE_KICK
+{
+  const mrPen = new MatchRulesEngine(fieldOpts);
+  // Foul on Team A inside Team B's penalty area (+X box: x >= 36.0, |z| <= 20.16) -> PENALTY at (+41.5, 0)
+  const penEv = mrPen.triggerFoul({ x: 44.0, z: 5.0 }, 'A');
+  assert.equal(mrPen.restartType, RESTART_TYPES.PENALTY, 'Foul inside defending penalty box must award PENALTY');
+  assert.ok(Math.abs(mrPen.restartPos.x - 41.5) < 1e-6 && Math.abs(mrPen.restartPos.z) < 1e-6);
+  assert.equal(penEv?.whistle?.kind, 'stoppage');
+
+  // Foul outside box (x = 30.0) -> normal FREE_KICK
+  const mrFk = new MatchRulesEngine(fieldOpts);
+  mrFk.triggerFoul({ x: 30.0, z: 5.0 }, 'A');
+  assert.equal(mrFk.restartType, RESTART_TYPES.FREE_KICK, 'Foul outside penalty box must remain FREE_KICK');
+
+  // Advance PENALTY from STOPPAGE_DRIFT -> RESTART_SETUP
+  const penPlayers = [
+    { id: 'A_TK', teamId: 'A', teamSide: 1,  isGk: false, x: 41.1, z: 0.0,  hasBall: true,  currentPose: 'standingBall', isTransitioning: false },
+    { id: 'A_TM', teamId: 'A', teamSide: 1,  isGk: false, x: 38.0, z: 2.0,  hasBall: false, currentPose: 'standing',     isTransitioning: false }, // inside box -> violates R3!
+    { id: 'B_GK', teamId: 'B', teamSide: -1, isGk: true,  x: 52.0, z: 0.0,  hasBall: false, currentPose: 'standing',     isTransitioning: false }, // defending GK -> allowed!
+    { id: 'B_DF', teamId: 'B', teamSide: -1, isGk: false, x: 34.0, z: 0.0,  hasBall: false, currentPose: 'standing',     isTransitioning: false }  // outside box, 7.5m < 9.15m arc -> violates R3!
+  ];
+  mrPen.step(3.0, { ballPos: { x: 44, y: 0.11, z: 5 }, ballMode: 'free', players: penPlayers });
+  assert.equal(mrPen.phase, MATCH_PHASES.RESTART_SETUP);
+  assert.equal(mrPen.isPlayerViolatingR3(penPlayers[1]), true, 'Teammate inside penalty box must violate R3');
+  assert.equal(mrPen.isPlayerViolatingR3(penPlayers[2]), false, 'Defending GK on goal line must NOT violate R3');
+  assert.equal(mrPen.isPlayerViolatingR3(penPlayers[3]), true, 'Defender inside 9.15m penalty arc must violate R3');
+  assert.equal(mrPen.checkR3Satisfied(penPlayers), false);
+
+  // R4 projection pushes both outfield players strictly outside box & >= 9.15m arc, and keeps defending GK on goal line
+  const penCtx = mrPen.getRestartContext();
+  const projTm = projectTargetForR4({ x: 40, z: 1 }, { id: 'A_TM', teamId: 'A', teamSide: 1, isGk: false, isTaker: false }, penCtx);
+  const projDf = projectTargetForR4({ x: 35, z: 1 }, { id: 'B_DF', teamId: 'B', teamSide: -1, isGk: false, isTaker: false }, penCtx);
+  const projGk = projectTargetForR4({ x: 48, z: 3 }, { id: 'B_GK', teamId: 'B', teamSide: -1, isGk: true, isTaker: false }, penCtx);
+  assert.ok(projTm.x <= 36.0 && Math.hypot(projTm.x - 41.5, projTm.z) >= 9.15, `Projected teammate must clear box & 9.15m arc (${projTm.x}, ${projTm.z})`);
+  assert.ok(projDf.x <= 36.0 && Math.hypot(projDf.x - 41.5, projDf.z) >= 9.15, `Projected defender must clear box & 9.15m arc (${projDf.x}, ${projDf.z})`);
+  assert.ok(projGk.x > 51.0 && Math.abs(projGk.z) < 0.1, `Defending GK must stay centered on goal line (${projGk.x}, ${projGk.z})`);
+
+  // Move both outfield players to their projected R4 positions -> R3 satisfied -> RESTART_READY!
+  penPlayers[1].x = projTm.x; penPlayers[1].z = projTm.z;
+  penPlayers[3].x = projDf.x; penPlayers[3].z = projDf.z;
+  const readyEv = mrPen.step(0.02, { ballPos: { x: 41.5, y: 0.11, z: 0 }, ballMode: 'in-control', players: penPlayers });
+  assert.equal(mrPen.phase, MATCH_PHASES.RESTART_READY);
+  assert.equal(readyEv.whistle?.kind, 'ready');
+
+  // CPU taker on PENALTY must shoot (B) toward goal rather than passing!
+  const cpuPen = new CpuGamer(3);
+  cpuPen.reset(true);
+  let penShotFired = false;
+  for (let i = 0; i < 6; i++) {
+    const inp = cpuPen.step(0.02, {
+      teamSide: 1, hasTeamPossession: true, teamHasBallControl: true, activeHasBall: true,
+      restartLocked: true, restartType: 'PENALTY',
+      ballPos: { x: 41.5, y: 0.11, z: 0 }, ballVel: { x: 0, z: 0 },
+      activePlayer: { id: 'A_TK', x: 41.1, z: 0, heading: Math.PI * 0.5, speed: 0, preferredFoot: 'right', isGk: false },
+      teammates: [
+        { id: 'A_TK', x: 41.1, z: 0, vx: 0, vz: 0, isGk: false },
+        { id: 'A_TM', x: 31.0, z: 4.0, vx: 0, vz: 0, isGk: false }
+      ],
+      opponents: [{ id: 'B_GK', x: 52.0, z: 0.0, vx: 0, vz: 0, isGk: true }],
+      fieldLength: 105, fieldWidth: 68
+    });
+    if (inp.shoot) {
+      penShotFired = true;
+      break;
+    }
+  }
+  assert.equal(penShotFired, true, 'CPU taker on PENALTY must fire B (shoot) at goal');
+
+  // CPU taker on close unblocked FREE_KICK (20 m from goal) must also attempt a direct shot (B)!
+  const cpuFkShot = new CpuGamer(3);
+  cpuFkShot.reset(true);
+  const fkShotInp = cpuFkShot.step(0.02, {
+    teamSide: 1, hasTeamPossession: true, teamHasBallControl: true, activeHasBall: true,
+    restartLocked: true, restartType: 'FREE_KICK',
+    ballPos: { x: 32.5, y: 0.11, z: 0 }, ballVel: { x: 0, z: 0 },
+    activePlayer: { id: 'A_TK', x: 32.1, z: 0, heading: Math.PI * 0.5, speed: 0, preferredFoot: 'right', isGk: false },
+    teammates: [
+      { id: 'A_TK', x: 32.1, z: 0, vx: 0, vz: 0, isGk: false },
+      { id: 'A_TM', x: 25.0, z: 10.0, vx: 0, vz: 0, isGk: false }
+    ],
+    opponents: [{ id: 'B_GK', x: 52.0, z: 0.0, vx: 0, vz: 0, isGk: true }],
+    fieldLength: 105, fieldWidth: 68
+  });
+  assert.equal(fkShotInp.shoot, true, 'CPU taker on close unblocked FREE_KICK must shoot directly (B)');
+}
+
+// 19. Ball control swept-segment & post-midplane trap regression (Known Issue #2)
+{
+  const ce = new CollisionEngine();
+  const makeTrapMannequin = (id, x, z, heading, pose = 'standing') => {
+    const ctrl = new DynamicPoseController(pose);
+    return {
+      visible: true,
+      spawnConfig: { id },
+      rootPosition: { x, y: 0, z },
+      heading,
+      strength: 3,
+      technique: 3,
+      dimensions: { hipHeight: 0.88, totalHeight: 1.80 },
+      poseController: ctrl,
+      getCollisionProxy() {
+        return { x: this.rootPosition.x, z: this.rootPosition.z, radius: 0.26, yMin: 0, yMax: 1.80 };
+      },
+      getHorizontalVelocity(out = { x: 0, y: 0, z: 0 }) {
+        out.x = 0; out.y = 0; out.z = 0;
+        return out;
+      },
+      applyCollisionImpulse() {}
+    };
+  };
+
+  // (a) Fast pass grazing 0.55 m to the side that stepped slightly past the receiver's midplane in 1 frame
+  //     (prev = (-0.30, 0.55), curr = (+0.30, 0.55), vel = (+20, 0)): swept closest point is (0, 0.55) -> MUST CONTROL!
+  const mRecv = makeTrapMannequin('R1', 0, 0, -Math.PI * 0.5, 'standing'); // facing -X toward incoming ball
+  let capturedBy = null;
+  const fastBall = {
+    enabled: true,
+    mode: 'free',
+    radius: 0.11,
+    kickIgnoreTimer: 0,
+    lastKickerId: 'P1',
+    prevFreePosition: { x: -0.30, y: 0.11, z: 0.55 },
+    hasPrevFreePos: true,
+    freePosition: { x: 0.30, y: 0.11, z: 0.55 },
+    freeVelocity: { x: 20.0, y: 0, z: 0 },
+    captureByMannequin(m) {
+      capturedBy = m;
+      this.mode = 'in-control';
+    }
+  };
+  const trapEvents = ce.resolveBallMannequinCollisions(fastBall, [mRecv], 0.016);
+  assert.equal(trapEvents.length, 1, 'Fast swept pass passing within controlDist must be intercepted');
+  assert.equal(trapEvents[0].controlled, true, 'Frontal receiver must control swept close-range pass');
+  assert.equal(capturedBy, mRecv);
+
+  // (b) Ball already 0.65 m BEHIND the receiver flying away (not crossing midstep) must NOT be vacuumed backward
+  const mBack = makeTrapMannequin('R2', 0, 0, Math.PI * 0.5, 'standing'); // facing +X
+  const awayBall = {
+    enabled: true,
+    mode: 'free',
+    radius: 0.11,
+    kickIgnoreTimer: 0,
+    lastKickerId: 'P1',
+    prevFreePosition: { x: -0.65, y: 0.11, z: 0.0 },
+    hasPrevFreePos: true,
+    freePosition: { x: -0.95, y: 0.11, z: 0.0 },
+    freeVelocity: { x: -12.0, y: 0, z: 0 },
+    captureByMannequin() {
+      this.mode = 'in-control';
+    }
+  };
+  const awayEvents = ce.resolveBallMannequinCollisions(awayBall, [mBack], 0.016);
+  assert.equal(awayEvents.length, 0, 'Ball already behind back flying away must NOT be vacuumed');
+}
+
+// 20. CpuGamer GK back-pass risk penalty (opponent <= 10 m from GK OR closer to GK than passer)
+{
+  const makeGkObs = (passerX, oppX, oppZ) => ({
+    teamSide: 1,
+    hasTeamPossession: true,
+    teamHasBallControl: true,
+    activeHasBall: true,
+    ballPos: { x: passerX, y: 0.11, z: 0 },
+    ballVel: { x: 0, z: 0 },
+    activePlayer: { id: 'DF1', x: passerX, z: 0, heading: -Math.PI * 0.5, speed: 0, preferredFoot: 'right', technique: 3, isGk: false },
+    teammates: [
+      { id: 'DF1', x: passerX, z: 0, vx: 0, vz: 0, heading: -Math.PI * 0.5, isGk: false },
+      { id: 'GK1', x: -50.0,   z: 0, vx: 0, vz: 0, heading: Math.PI * 0.5,  isGk: true }
+    ],
+    opponents: [
+      { id: 'O_PRESS', x: passerX + 4.0, z: 0,    vx: 0, vz: 0, isGk: false }, // applies pressure on DF1
+      { id: 'O_FWD',   x: oppX,          z: oppZ, vx: 0, vz: 0, isGk: false },
+      { id: 'O_MID1',  x: 10,            z: -10,  vx: 0, vz: 0, isGk: false },
+      { id: 'O_MID2',  x: 10,            z: 10,   vx: 0, vz: 0, isGk: false },
+      { id: 'O_DEF1',  x: 25,            z: -8,   vx: 0, vz: 0, isGk: false },
+      { id: 'O_DEF2',  x: 25,            z: 8,    vx: 0, vz: 0, isGk: false }
+    ],
+    fieldLength: 105,
+    fieldWidth: 68
+  });
+
+  const runAfterCooldown = (obs) => {
+    const cpu = new CpuGamer(3);
+    cpu.reset(true);
+    cpu.step(0.02, obs);
+    cpu.step(0.35, obs); // clear initial reception passCooldown (~0.29 s)
+    return cpu;
+  };
+
+  // (a) Opponent within 10 m of GK (8.5 m away, off-line so s_lane is clear) -> heavily penalized, refuses GK pass!
+  const cpuGkNear = runAfterCooldown(makeGkObs(-36.0, -49.0, 8.5));
+  assert.notEqual(cpuGkNear.actuatorCode, 'Pa', 'CPU must refuse back-pass to GK when an opponent is within 10 m of GK');
+
+  // (b) Opponent > 10 m from GK (13.6 m away) but STILL closer to GK than passer (20 m) -> refuses GK pass!
+  const cpuGkCloser = runAfterCooldown(makeGkObs(-30.0, -48.0, 13.5));
+  assert.notEqual(cpuGkCloser.actuatorCode, 'Pa', 'CPU must refuse back-pass to GK when an opponent is closer to GK than passer');
+
+  // (c) Safe back-pass: passer 12 m from GK, nearest opponent 16 m from GK -> allowed!
+  const cpuGkSafe = runAfterCooldown(makeGkObs(-38.0, -34.0, 16.0));
+  assert.equal(cpuGkSafe.actuatorCode, 'Pa', 'CPU may still pass back to GK when GK is clearly open (>10 m and passer is closer)');
+}
+
+// 21. TV-Auto camera depth-adaptive FOV ramp (1st quarter W, 2nd quarter linear, 3rd/4th quarters N)
+{
+  const W = 68.0; // halfW = 34.0 (+34 near camera, -34 far touchline)
+  assert.equal(computeTvAutoFov(34.0, W, 34, 22), 34, 'Near touchline (d=0.00) must use tvWideFov');
+  assert.equal(computeTvAutoFov(17.0, W, 34, 22), 34, 'End of 1st depth quarter (d=0.25) must use tvWideFov');
+  assert.equal(computeTvAutoFov(8.5,  W, 34, 22), 28, 'Midpoint of 2nd depth quarter (d=0.375) must linearly interpolate midpoint FOV');
+  assert.equal(computeTvAutoFov(0.0,  W, 34, 22), 22, 'Centerline / start of 3rd quarter (d=0.50) must reach tvNarrowFov');
+  assert.equal(computeTvAutoFov(-34.0, W, 34, 22), 22, 'Far touchline (d=1.00) must hold tvNarrowFov');
 }
 
 console.log('[PASS] Gameplay, ParamRegistry, goal physics & OffballAgent/CpuGamer/MatchRules/Tackle/Formations unit tests OK');

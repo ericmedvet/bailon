@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Config } from './config.js';
+import { computeTvAutoFov } from './math.js';
 
 function createRedGoalNetTexture(repeatU, repeatV) {
   if (typeof document === 'undefined') return null;
@@ -187,7 +188,7 @@ export class SceneRenderer {
 
     this.baseFov = Config.visual?.cameraFov ?? 42;
     this.camera = new THREE.PerspectiveCamera(this.baseFov, width / height, 0.1, 260);
-    this.cameraMode = 'field'; // 'field' | 'broadcast' (stadium) | 'tvWide' | 'tvNarrow' | 'follow'
+    this.cameraMode = 'field'; // 'field' | 'broadcast' (stadium) | 'tvWide' | 'tvNarrow' | 'tvAuto' | 'follow'
     this.followTarget = false;
     this._followOffset = new THREE.Vector3(0, 3.6, 5.4);
     this._desiredCamPos = new THREE.Vector3();
@@ -314,7 +315,8 @@ export class SceneRenderer {
       this.cameraMode === 'field' ||
       this.cameraMode === 'broadcast' ||
       this.cameraMode === 'tvWide' ||
-      this.cameraMode === 'tvNarrow'
+      this.cameraMode === 'tvNarrow' ||
+      this.cameraMode === 'tvAuto'
     ) {
       this.resetCameraView();
     }
@@ -604,17 +606,27 @@ export class SceneRenderer {
     this.syncActiveCameraFov();
   }
 
-  syncActiveCameraFov() {
+  syncActiveCameraFov(targetPosition = null, dt = 0) {
     let targetFov = this.baseFov;
     if (this.cameraMode === 'tvWide') {
       targetFov = Config.visual?.tvWideFov ?? 34;
     } else if (this.cameraMode === 'tvNarrow') {
       targetFov = Config.visual?.tvNarrowFov ?? 22;
+    } else if (this.cameraMode === 'tvAuto') {
+      const wideFov = Config.visual?.tvWideFov ?? 34;
+      const narrowFov = Config.visual?.tvNarrowFov ?? 22;
+      const bz = targetPosition && Number.isFinite(targetPosition.z) ? targetPosition.z : 0;
+      targetFov = computeTvAutoFov(bz, this.fieldWidth, wideFov, narrowFov);
     }
     const clamped = Math.max(12, Math.min(85, Number(targetFov) || 42));
-    if (this.camera && Math.abs(this.camera.fov - clamped) > 0.01) {
-      this.camera.fov = clamped;
-      this.camera.updateProjectionMatrix();
+    if (this.camera) {
+      const nextFov = (this.cameraMode === 'tvAuto' && dt > 0)
+        ? (this.camera.fov + (clamped - this.camera.fov) * (1 - Math.exp(-dt * 4.5)))
+        : clamped;
+      if (Math.abs(this.camera.fov - nextFov) > 0.01) {
+        this.camera.fov = nextFov;
+        this.camera.updateProjectionMatrix();
+      }
     }
   }
 
@@ -624,6 +636,7 @@ export class SceneRenderer {
       mode !== 'broadcast' &&
       mode !== 'tvWide' &&
       mode !== 'tvNarrow' &&
+      mode !== 'tvAuto' &&
       mode !== 'follow'
     ) {
       return;
@@ -637,7 +650,7 @@ export class SceneRenderer {
     this._tvSmoothedVel.z = 0;
     this._tvPrevTarget = targetPosition ? { x: targetPosition.x || 0, z: targetPosition.z || 0 } : null;
     this._tvLastRenderMs = null;
-    this.syncActiveCameraFov();
+    this.syncActiveCameraFov(targetPosition, 0);
 
     if (mode === 'field') {
       this.resetCameraView();
@@ -646,7 +659,7 @@ export class SceneRenderer {
       this.camera.position.copy(camPos);
       this.controls.target.copy(lookAt);
       this.controls.update();
-    } else if (mode === 'tvWide' || mode === 'tvNarrow') {
+    } else if (mode === 'tvWide' || mode === 'tvNarrow' || mode === 'tvAuto') {
       const { camPos, lookAt } = this.#computeTvDollyPose(targetPosition, 0);
       this.camera.position.copy(camPos);
       this.controls.target.copy(lookAt);
@@ -734,7 +747,7 @@ export class SceneRenderer {
       this.controls.update();
       return;
     }
-    if (this.cameraMode === 'tvWide' || this.cameraMode === 'tvNarrow') {
+    if (this.cameraMode === 'tvWide' || this.cameraMode === 'tvNarrow' || this.cameraMode === 'tvAuto') {
       this._tvSmoothedVel.x = 0;
       this._tvSmoothedVel.z = 0;
       this._tvPrevTarget = null;
@@ -766,8 +779,8 @@ export class SceneRenderer {
       const { camPos, lookAt } = this.#computeBroadcastPose(targetPosition);
       this.camera.position.lerp(camPos, 0.12);
       this.controls.target.lerp(lookAt, 0.10);
-    } else if (this.cameraMode === 'tvWide' || this.cameraMode === 'tvNarrow') {
-      this.syncActiveCameraFov();
+    } else if (this.cameraMode === 'tvWide' || this.cameraMode === 'tvNarrow' || this.cameraMode === 'tvAuto') {
+      this.syncActiveCameraFov(targetPosition, dt);
       const { camPos, lookAt } = this.#computeTvDollyPose(targetPosition, dt);
       const posAlpha = 1 - Math.exp(-dt * 4.8);
       const lookAlpha = 1 - Math.exp(-dt * 6.0);

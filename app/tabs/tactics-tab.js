@@ -23,6 +23,7 @@ import { CpuGamer } from '../cpu-gamer.js';
 import {
   MatchRulesEngine,
   MATCH_PHASES,
+  RESTART_TYPES,
   projectTargetForR4
 } from '../match-rules.js';
 import {
@@ -805,15 +806,25 @@ export class TacticsTab {
       if (mrStep.assignTakerBall) {
         const takerActor = this.actors.find((a) => a.id === mrStep.assignTakerBall);
         if (takerActor) {
-          // Orient taker cleanly toward pitch center / opponent goal and place pelvis behind the
-          // stationary restart spot so the ball itself remains pinned exactly at R1!
+          // Orient taker cleanly: toward opponent goal on PENALTY or close FREE_KICK,
+          // otherwise toward pitch center / attacking half; place pelvis behind R1 so ball stays pinned on R1!
           const rPos = this.matchRules.restartPos;
-          const toCenterX = -rPos.x;
-          const toCenterZ = -rPos.z;
-          const toCenterDist = Math.hypot(toCenterX, toCenterZ);
-          const heading = toCenterDist > 1.0
-            ? Math.atan2(toCenterX, toCenterZ)
-            : (takerActor.teamSide > 0 ? Math.PI * 0.5 : -Math.PI * 0.5);
+          const oppGoalX = takerActor.teamSide * this.fieldLength * 0.5;
+          const distToOppGoal = Math.hypot(oppGoalX - rPos.x, 0 - rPos.z);
+          const faceGoal =
+            this.matchRules.restartType === RESTART_TYPES.PENALTY ||
+            (this.matchRules.restartType === RESTART_TYPES.FREE_KICK && distToOppGoal <= 30.0);
+          let heading;
+          if (faceGoal) {
+            heading = Math.atan2(oppGoalX - rPos.x, 0 - rPos.z);
+          } else {
+            const toCenterX = -rPos.x;
+            const toCenterZ = -rPos.z;
+            const toCenterDist = Math.hypot(toCenterX, toCenterZ);
+            heading = toCenterDist > 1.0
+              ? Math.atan2(toCenterX, toCenterZ)
+              : (takerActor.teamSide > 0 ? Math.PI * 0.5 : -Math.PI * 0.5);
+          }
           takerActor.mannequin.heading = heading;
           const footAnchor = takerActor.mannequin.getPreferredFootLocalAnchor();
           const ballR = this.tacticsBall?.radius ?? Config.ball.radius;
@@ -1060,6 +1071,7 @@ export class TacticsTab {
     let movingCount = 0;
     let sprintingCount = 0;
     let blockCount = 0;
+    let closeCount = 0;
     let interceptCount = 0;
     let markCount = 0;
     let receiveCount = 0;
@@ -1124,6 +1136,7 @@ export class TacticsTab {
         // during RESTART_SETUP & RESTART_READY, all other players run normal OffballAgentPlanner with R4 target projection!
         let fixedTargetWorld = null;
         let fixedTargetUrgent = false;
+        let ignoreObstacles = false;
         let targetPostProcess = null;
         let effectiveBallPos = this.ballWorldPos;
         let effectiveCarrierPos = ballCarrierWorldPos;
@@ -1138,17 +1151,20 @@ export class TacticsTab {
               actor.mannequin.rootPosition.z - restartCtx.restartPos.z
             );
             fixedTargetUrgent = dTaker > 2.2;
+            ignoreObstacles = dTaker < 2.5;
           } else {
             const playerMeta = {
               id: actor.id,
               teamId: actor.teamId,
               teamSide: actor.teamSide,
+              isGk: actor.role.line === 'gk',
               isTaker: false
             };
             const playerSnap = {
               id: actor.id,
               teamId: actor.teamId,
               teamSide: actor.teamSide,
+              isGk: actor.role.line === 'gk',
               x: actor.mannequin.rootPosition.x,
               z: actor.mannequin.rootPosition.z
             };
@@ -1174,6 +1190,7 @@ export class TacticsTab {
           ballCarrierWorldPos: effectiveCarrierPos,
           fixedTargetWorld,
           fixedTargetUrgent,
+          ignoreObstacles,
           targetPostProcess,
           teamSide: actor.teamSide,
           hasTeamPossession,
@@ -1191,6 +1208,7 @@ export class TacticsTab {
         if (input.hasMove) movingCount++;
         if (input.sprint) sprintingCount++;
         if (actor.agent.stateCode === 'B') blockCount++;
+        if (actor.agent.stateCode === 'C') closeCount++;
         if (actor.agent.stateCode === 'I') interceptCount++;
         if (actor.agent.stateCode === 'M') markCount++;
         if (actor.agent.stateCode === 'R') receiveCount++;
@@ -1310,7 +1328,7 @@ export class TacticsTab {
       this.statusReadoutEl.textContent =
         `${matchLine}` +
         `Ball: ${carrierLabel} (${this.ballWorldPos.x.toFixed(1)}m, ${this.ballWorldPos.z.toFixed(1)}m)\n` +
-        `States: B=${blockCount} I=${interceptCount} M=${markCount} R=${receiveCount} L=${laneCount} F=${freeCount}\n` +
+        `States: B=${blockCount} C=${closeCount} I=${interceptCount} M=${markCount} R=${receiveCount} L=${laneCount} F=${freeCount}\n` +
         `Moving: ${movingCount}/22  |  Collisions: ${this.collisionCount}${gamerSuffix}${tackleSuffix}`;
     }
   }
@@ -1606,8 +1624,13 @@ export class TacticsTab {
   #syncActorBadge(actor) {
     const isCarrier = actor === this.ballCarrierActor;
     const mode = this.teamGamerModes[actor.teamId];
-    const isCpuActive = mode === 'cpu' && actor === this.teamActiveActors[actor.teamId];
-    const isHumanActive = mode === 'human' && actor === this.teamActiveActors[actor.teamId];
+    const mPhase = this.matchRulesEnabled ? this.matchRules.phase : MATCH_PHASES.LIVE;
+    const gamersPaused = mPhase === MATCH_PHASES.STOPPAGE_DRIFT || mPhase === MATCH_PHASES.RESTART_SETUP;
+    const isRestartReadyOtherTeam =
+      mPhase === MATCH_PHASES.RESTART_READY && this.matchRules.restartTeam !== actor.teamId;
+    const gamerActiveOnActor = !gamersPaused && !isRestartReadyOtherTeam && actor === this.teamActiveActors[actor.teamId];
+    const isCpuActive = mode === 'cpu' && gamerActiveOnActor;
+    const isHumanActive = mode === 'human' && gamerActiveOnActor;
 
     let stateCode;
     if (isCpuActive) {

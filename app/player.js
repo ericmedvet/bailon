@@ -1210,6 +1210,25 @@ export class PlayerController {
       currentPose === 'jogging' ||
       currentPose === 'running';
 
+    // Helper: resolve an upright no-ball pose ready to strike a first-touch kick immediately,
+    // cleanly completing any in-progress locomotion transition (S<->W<->J<->R) so an armed receiver
+    // NEVER lets a close pass sail through while mid-transition!
+    const resolveFirstTouchStrikePose = () => {
+      if (!ctrl.isTransitioning()) {
+        return canFirstTouchNow ? currentPose : null;
+      }
+      if (typeof ctrl.canPromoteLocomotionTransitionToBall === 'function' && ctrl.canPromoteLocomotionTransitionToBall()) {
+        const tr = ctrl.transition;
+        const prog = tr.duration > 0 ? (tr.elapsed / tr.duration) : 1;
+        const snapPose = prog >= 0.5 ? tr.toPose : tr.fromPose;
+        const savedPhase = tr.livePhase ?? ctrl.phase;
+        ctrl.reset(snapPose);
+        ctrl.phase = savedPhase;
+        return snapPose;
+      }
+      return null;
+    };
+
     if (this.pendingFirstTouch) {
       const pend = this.pendingFirstTouch;
       pend.remaining -= dt;
@@ -1238,15 +1257,13 @@ export class PlayerController {
           pend.loftLabel = aim.loftLabel;
           m.heading = pend.lockedHeading;
         }
-        if (
-          !ctrl.isTransitioning() &&
-          canFirstTouchNow &&
-          ballProx.horizDist <= ftStrikeRange &&
-          ballProx.height <= ftMaxHeight
-        ) {
-          this.pendingFirstTouch = null;
-          if (this.#executeFirstTouchKick(currentPose, ball, ballProx.worldPos, pend, kickContext)) {
-            return;
+        if (ballProx.horizDist <= ftStrikeRange && ballProx.height <= ftMaxHeight) {
+          const strikePose = resolveFirstTouchStrikePose();
+          if (strikePose) {
+            this.pendingFirstTouch = null;
+            if (this.#executeFirstTouchKick(strikePose, ball, ballProx.worldPos, pend, kickContext)) {
+              return;
+            }
           }
         }
       }
@@ -1325,7 +1342,7 @@ export class PlayerController {
         activePoseName === 'walking' ||
         activePoseName === 'jogging' ||
         activePoseName === 'running';
-      const autoFireRange = pCfg.firstTouchAutoFireRange ?? 0.75;
+      const autoFireRange = Math.max(1.15, pCfg.firstTouchAutoFireRange ?? 1.15);
       const inFirstTouchWindow = Boolean(
         canArmFirstTouchPose &&
         ballProx &&
@@ -1434,27 +1451,26 @@ export class PlayerController {
               m.heading = this.lockedHeading;
             }
 
-            // Auto-fire first-touch kick if the ball arrives right at the player's foot while still holding
-            if (
-              !ctrl.isTransitioning() &&
-              canFirstTouchNow &&
-              ballProx.horizDist <= autoFireRange &&
-              ballProx.height <= ftMaxHeight
-            ) {
-              const snapshot = {
-                action: this.chargeAction,
-                charge: Math.max(0.10, this.chargeLevel),
-                lockedHeading: this.lockedHeading,
-                aimAngleRad: this.aimAngleRad,
-                loftFactor: this.loftFactor,
-                loftLabel: this.loftLabel
-              };
-              this.chargeAction = null;
-              this.chargeMode = null;
-              this.chargeLevel = 0;
-              this.firstTouchAimLocked = false;
-              if (this.#executeFirstTouchKick(currentPose, ball, ballProx.worldPos, snapshot, kickContext)) {
-                return;
+            // Auto-fire first-touch kick if the ball arrives within foot strike range while still holding A/B
+            // (completing any locomotion transition cleanly so close passes never sail through the receiver!)
+            if (ballProx.horizDist <= autoFireRange && ballProx.height <= ftMaxHeight) {
+              const strikePose = resolveFirstTouchStrikePose();
+              if (strikePose) {
+                const snapshot = {
+                  action: this.chargeAction,
+                  charge: Math.max(0.10, this.chargeLevel),
+                  lockedHeading: this.lockedHeading,
+                  aimAngleRad: this.aimAngleRad,
+                  loftFactor: this.loftFactor,
+                  loftLabel: this.loftLabel
+                };
+                this.chargeAction = null;
+                this.chargeMode = null;
+                this.chargeLevel = 0;
+                this.firstTouchAimLocked = false;
+                if (this.#executeFirstTouchKick(strikePose, ball, ballProx.worldPos, snapshot, kickContext)) {
+                  return;
+                }
               }
             }
           } else {

@@ -15,6 +15,7 @@ export const OFFBALL_PLANNER_STATES = {
   TARGET:    { id: 'TARGET',    code: 'T', label: 'Target' },
   BLOCK:     { id: 'BLOCK',     code: 'B', label: 'Block Opponent' },
   INTERCEPT: { id: 'INTERCEPT', code: 'I', label: 'Intercept Ball' },
+  CLOSE:     { id: 'CLOSE',     code: 'C', label: 'Close Carrier' },
   MARK:      { id: 'MARK',      code: 'M', label: 'Mark Opponent' },
   RECEIVE:   { id: 'RECEIVE',   code: 'R', label: 'Receive Ball' },
   LANE:      { id: 'LANE',      code: 'L', label: 'Passing Lane' },
@@ -101,19 +102,21 @@ export function computeOffballPlannerFreqHz(intelligenceRating = Config.sport?.d
  *       selfId: string,
  *       selfNorm: { u, v },
  *       teammates: [{ id, posNorm, isGk, sprintSpeed }],
- *       opponents: [{ id, posNorm, speed, isGk }]
+ *       opponents: [{ id, posNorm, velNorm, speed, isGk }]
  *     }
  *   - Action A_plan = { targetNorm: { u, v }, urgent: boolean }
- *     (normalized target position p* in [-1, 1]^2 + binary urgency flag: false in T/M/L/F, true in B/I/R)
+ *     (normalized target position p* in [-1, 1]^2 + binary urgency flag: false in T/C/M/L/F, true in B/I/R)
  *
  * Finite-state machine with deterministic total transition priority order:
  *   - Goalkeepers (isGk): T
- *   - Out of possession (!hasTeamPossession): B ~ I  >  M  >  T (direct defensive transitions)
+ *   - Out of possession (!hasTeamPossession): B ~ I  >  C  >  M  >  T (direct defensive transitions)
  *   - In possession (hasTeamPossession):      R ~ L  >  F  >  T (direct offensive transitions)
  * States:
  *   - T (Target, urgent=false): tactical formation law
  *   - B (Block, urgent=true): closest n non-GK teammates to opponent ball carrier (exit n+1)
  *   - I (Intercept, urgent=true): closest reachable non-GK teammate onto free-ball segment
+ *   - C (Close, urgent=false): single front defender between an own-half advancing carrier and own goal,
+ *     stepping up along the carrier->goal segment at <90° angle (W/J) to confront the carrier head-on
  *   - M (Mark, urgent=false): Voronoi-closest non-GK teammate to an unmarked non-carrier opponent
  *     in the defensive mark zone, targeting a goal-side shadow position
  *   - R (Receive, urgent=true): first non-GK teammate along an incoming free ball's forward ray
@@ -746,6 +749,7 @@ export class OffballAgentPlanner {
     // -------------------------------------------------------------------------
     // Priority 1a: State B (Block opponent ball carrier, urgent = true) when ballCarrierNorm != null
     // -------------------------------------------------------------------------
+    let blockExcludedIds = null;
     if (ballCarrierNorm !== null) {
       const cu = ballCarrierNorm.u * halfL;
       const cv = ballCarrierNorm.v * halfW;
@@ -764,6 +768,8 @@ export class OffballAgentPlanner {
         ? (myRank > 0 && myRank <= exitRank)
         : (myRank > 0 && myRank <= pressCount);
 
+      blockExcludedIds = new Set(ranked.slice(0, pressCount).map((e) => e.id));
+
       if (blockActive) {
         this.state = OFFBALL_PLANNER_STATES.BLOCK.id;
         this.markedOpponentId = null;
@@ -773,6 +779,28 @@ export class OffballAgentPlanner {
             v: clampNormCoord(ballCarrierNorm.v)
           },
           urgent: true
+        };
+      }
+
+      // -----------------------------------------------------------------------
+      // Priority 1c: State C (Close / Step-Up on own-half advancing carrier, urgent = false)
+      // -----------------------------------------------------------------------
+      const closePlan = this.#evaluateClose(
+        selfId,
+        outfieldTeammates,
+        opponents,
+        ballCarrierNorm,
+        blockExcludedIds,
+        halfL,
+        halfW,
+        oCfg
+      );
+      if (closePlan) {
+        this.state = OFFBALL_PLANNER_STATES.CLOSE.id;
+        this.markedOpponentId = null;
+        return {
+          targetNorm: closePlan.targetNorm,
+          urgent: false
         };
       }
     } else {
@@ -869,6 +897,129 @@ export class OffballAgentPlanner {
       urgent: false
     };
   }
+
+  /**
+   * State C (Close / Step-Up, urgent = false):
+   * Activates when the opposing ball carrier is inside our own half (u <= 0, exit hysteresis +0.05)
+   * and advancing toward our own goal (-halfL, 0). Among non-GK teammates NOT already pressing in B
+   * who lie between the carrier and own goal along the carrier->goal segment, selects the single best
+   * stepping-up defender minimizing (d_perp + closeDepthWeight * s) and targets a point ahead of them
+   * along the segment (s* < s) so they confront the carrier head-on (< 90° angle) in W/J.
+   */
+  #evaluateClose(selfId, outfieldTeammates, opponents, ballCarrierNorm, blockExcludedIds, halfL, halfW, oCfg) {
+    if (!ballCarrierNorm || !opponents || opponents.length === 0) return null;
+
+    const wasClosing = this.state === OFFBALL_PLANNER_STATES.CLOSE.id;
+    const maxCarrierU = wasClosing ? 0.05 : 0.0;
+    if (ballCarrierNorm.u > maxCarrierU) return null;
+
+    const cu = ballCarrierNorm.u * halfL;
+    const cv = ballCarrierNorm.v * halfW;
+
+    // Locate the opposing ball carrier in opponents to read their linear velocity vector
+    let carrier = null;
+    let bestCarrierDist = 1.35;
+    for (const opp of opponents) {
+      const d = Math.hypot(opp.posNorm.u * halfL - cu, opp.posNorm.v * halfW - cv);
+      if (d < bestCarrierDist) {
+        bestCarrierDist = d;
+        carrier = opp;
+      }
+    }
+    if (!carrier || !carrier.velNorm) return null;
+
+    const cVu = carrier.velNorm.u || 0;
+    const cVv = carrier.velNorm.v || 0;
+    const cSpeed = Math.hypot(cVu, cVv);
+    const minSpeed = wasClosing ? 0.8 : (oCfg.closeCarrierMinSpeed ?? 1.2);
+    if (cSpeed < minSpeed) return null;
+
+    // Vector from carrier to our own goal center (-halfL, 0)
+    const goalU = -halfL;
+    const goalV = 0;
+    const gU = goalU - cu;
+    const gV = goalV - cv;
+    const segLen = Math.hypot(gU, gV);
+    if (segLen < 2.5) return null;
+
+    const dirGU = gU / segLen;
+    const dirGV = gV / segLen;
+    const coneDeg = (oCfg.closeGoalConeDeg ?? 60) + (wasClosing ? 10 : 0);
+    const align = (cVu * dirGU + cVv * dirGV) / cSpeed;
+    if (align < Math.cos((coneDeg * Math.PI) / 180)) return null;
+
+    const maxCorridor = Math.max(2.0, oCfg.closeMaxCorridorDist ?? 14.0);
+    const depthWeight = Math.max(0.0, oCfg.closeDepthWeight ?? 0.35);
+
+    let best = null;
+    for (const tm of outfieldTeammates) {
+      if (blockExcludedIds && blockExcludedIds.has(tm.id)) continue;
+      const pu = tm.posNorm.u * halfL;
+      const pv = tm.posNorm.v * halfW;
+      const dx = pu - cu;
+      const dz = pv - cv;
+      // Longitudinal projection s along carrier -> own goal segment
+      const s = dx * dirGU + dz * dirGV;
+      if (s < 1.5 || s > segLen - 1.0) continue;
+
+      const dPerp = Math.abs(dx * (-dirGV) + dz * dirGU);
+      if (dPerp > maxCorridor) continue;
+
+      const score = dPerp + depthWeight * s;
+      if (
+        !best ||
+        score < best.score - 1e-6 ||
+        (Math.abs(score - best.score) <= 1e-6 && tm.id < best.id)
+      ) {
+        best = { id: tm.id, s, dPerp, score };
+      }
+    }
+
+    if (!best || best.id !== selfId) return null;
+
+    // Compute kinematic-intercept step-up point sStar along carrier -> own-goal segment:
+    // find the earliest sStar in [sMin, sMax] where the closing defender (at jogging pace vClose)
+    // reaches the carrier's line at least `leadMarginSec` BEFORE the carrier advancing at vAlong,
+    // keeping sStar <= best.s - 0.35 so the defender always steps forward (< 90° frontal angle).
+    const vAlong = Math.max(0.5, cVu * dirGU + cVv * dirGV);
+    const vClose = Config.poses?.jogging?.translationalSpeed ?? 4.0;
+    const leadMarginSec = 0.45;
+    const sMax = Math.max(1.0, best.s - 0.35);
+    const sMin = Math.min(sMax, 2.0);
+
+    let lo = sMin;
+    let hi = sMax;
+    const arrivesInTime = (sCand) => {
+      const tCarrier = sCand / vAlong;
+      const tDef = Math.hypot(best.s - sCand, best.dPerp) / vClose;
+      return (tDef + leadMarginSec) <= tCarrier;
+    };
+
+    let sStar;
+    if (arrivesInTime(lo)) {
+      sStar = lo;
+    } else if (!arrivesInTime(hi)) {
+      // Fast carrier very close: step directly onto the perpendicular line slightly ahead of self
+      sStar = hi;
+    } else {
+      for (let it = 0; it < 12; it++) {
+        const mid = 0.5 * (lo + hi);
+        if (arrivesInTime(mid)) hi = mid;
+        else lo = mid;
+      }
+      sStar = hi;
+    }
+
+    const tu = cu + dirGU * sStar;
+    const tv = cv + dirGV * sStar;
+
+    return {
+      targetNorm: {
+        u: clampNormCoord(tu / halfL),
+        v: clampNormCoord(tv / halfW)
+      }
+    };
+  }
 }
 
 /**
@@ -893,7 +1044,7 @@ export function buildMoverObstaclesNorm({
     const vx = Number.isFinite(p.vx) ? p.vx : 0;
     const vz = Number.isFinite(p.vz) ? p.vz : 0;
     obstacles.push({
-      posNorm: worldToTeamNormalized(wp, teamSide, fieldLength, fieldWidth),
+      posNorm: worldToTeamNormalized(wp, teamSide, fieldLength, fieldWidth, false),
       velNorm: { u: teamSide * vx, v: teamSide * vz },
       isGoalpost: false
     });
@@ -1246,6 +1397,7 @@ export class OffballAgent {
     ballCarrierWorldPos = null,
     fixedTargetWorld = null,
     fixedTargetUrgent = false,
+    ignoreObstacles = false,
     targetPostProcess = null,
     teamSide = 1,
     hasTeamPossession = false,
@@ -1277,7 +1429,7 @@ export class OffballAgent {
       this.targetUrgent = Boolean(fixedTargetUrgent);
       this.targetWorld.x = fixedTargetWorld.x;
       this.targetWorld.z = fixedTargetWorld.z;
-      this.targetNorm = worldToTeamNormalized(fixedTargetWorld, teamSide, fieldLength, fieldWidth);
+      this.targetNorm = worldToTeamNormalized(fixedTargetWorld, teamSide, fieldLength, fieldWidth, false);
     } else if (!this._initialized || this._plannerAccum >= plannerPeriod) {
       this._plannerAccum = this._initialized ? (this._plannerAccum % plannerPeriod) : 0;
       const ballNorm = worldToTeamNormalized(ballWorldPos, teamSide, fieldLength, fieldWidth);
@@ -1301,6 +1453,10 @@ export class OffballAgent {
       const opponents = opponentsWorld.map((opp) => ({
         id: opp.id,
         posNorm: worldToTeamNormalized(opp.worldPos, teamSide, fieldLength, fieldWidth),
+        velNorm: {
+          u: teamSide * (Number(opp.vx) || 0),
+          v: teamSide * (Number(opp.vz) || 0)
+        },
         speed: Math.abs(Number(opp.speed) || 0),
         isGk: Boolean(opp.isGk)
       }));
@@ -1352,25 +1508,29 @@ export class OffballAgent {
     }
 
     // 2. Mover tick (higher frequency f_move; ZOH holds heldAction between ticks)
+    //    Uses unclamped normalized coordinates so players in the out-of-bounds apron compute true
+    //    metric vectors back to touchline/corner restart spots instead of clamping onto the line!
     if (!this._initialized || this._moverAccum >= moverPeriod) {
       this._moverAccum = this._initialized ? (this._moverAccum % moverPeriod) : 0;
-      const selfNorm = worldToTeamNormalized(worldPos, teamSide, fieldLength, fieldWidth);
+      const selfNorm = worldToTeamNormalized(worldPos, teamSide, fieldLength, fieldWidth, false);
       const ballNorm = ballWorldPos
-        ? worldToTeamNormalized(ballWorldPos, teamSide, fieldLength, fieldWidth)
+        ? worldToTeamNormalized(ballWorldPos, teamSide, fieldLength, fieldWidth, false)
         : null;
       const selfHeadingNorm = teamSide >= 0
         ? wrapOffballAngle(worldHeading)
         : wrapOffballAngle(worldHeading + Math.PI);
-      const obstaclesNorm = buildMoverObstaclesNorm({
-        selfId,
-        teammatesWorld,
-        opponentsWorld,
-        excludeObstacleId: null, // All players (including opposing carrier in B) + goalposts are obstacles
-        teamSide,
-        fieldLength,
-        fieldWidth,
-        goalSides
-      });
+      const obstaclesNorm = ignoreObstacles
+        ? null
+        : buildMoverObstaclesNorm({
+            selfId,
+            teammatesWorld,
+            opponentsWorld,
+            excludeObstacleId: null, // All players (including opposing carrier in B) + goalposts are obstacles
+            teamSide,
+            fieldLength,
+            fieldWidth,
+            goalSides
+          });
       this.heldAction = this.mover.observeAndMove(
         {
           targetNorm: effectiveTargetNorm,

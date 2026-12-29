@@ -387,6 +387,10 @@ export const Config = {
     avoidPlayerClearance: 1.05,   // Target minimum predicted clearance (m) from other players
     avoidPostClearance: 0.65,     // Target minimum predicted clearance (m) from goalposts
     blockPressCount: 1,           // Number of closest non-GK teammates (n) entering Block (B); exit hysteresis n+1
+    closeCarrierMinSpeed: 1.2,    // Min opponent carrier speed (m/s) toward own goal to trigger Close (C)
+    closeGoalConeDeg: 60,         // Max angle (deg) between carrier velocity and carrier->own-goal vector for Close (C)
+    closeMaxCorridorDist: 14.0,   // Max lateral distance (m) from carrier->own-goal segment for Close (C)
+    closeDepthWeight: 0.35,       // Weight on projection depth s in (d_perp + w*s) choosing the stepping-up defender in C
     interceptReceiverRadius: 2.0, // Receiver circle radius (m) truncating estimated ball trajectory in Intercept (I)
     markDistance: 2.0,            // Distance (m) below which an opponent is considered marked by another teammate
     markZoneFraction: 0.30,       // Longitudinal defensive zone from own goal (0..1; 0.30 -> u <= -0.40) enabling Mark (M)

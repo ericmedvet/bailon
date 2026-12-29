@@ -85,6 +85,8 @@ export class Ball {
     this.releasedFlight = null;
     this.lastLaunchedTransition = null;
     this.freePosition = new THREE.Vector3(0, this.radius, 0);
+    this.prevFreePosition = new THREE.Vector3(0, this.radius, 0);
+    this.hasPrevFreePos = false;
     this.freeVelocity = new THREE.Vector3(0, 0, 0);
     this.bounceAtFieldBounds = false;
     this.hasGoals = false;
@@ -163,6 +165,8 @@ export class Ball {
     this.fieldWidth = fieldWidth;
 
     this.freePosition.set(position.x, Math.max(this.radius, position.y), position.z);
+    this.prevFreePosition.copy(this.freePosition);
+    this.hasPrevFreePos = false;
     this.freeVelocity.set(velocity.x, velocity.y, velocity.z);
     this.hasPrevPos = false;
     this.#applyWorldTransform(this.freePosition, 0);
@@ -812,6 +816,8 @@ export class Ball {
 
   #stepFreePhysics(dt) {
     if (dt <= 0) return;
+    this.prevFreePosition.copy(this.freePosition);
+    this.hasPrevFreePos = true;
     const fp = Config.ball.freePhysics;
     const gravity = Config.physics.gravity;
     const r = this.radius;

@@ -588,11 +588,30 @@ export class CollisionEngine {
     // Smooth vertical capsule axis from yBot to yTop
     const yBot = Math.min(proxy.radius, proxy.yMax * 0.5);
     const yTop = Math.max(yBot, proxy.yMax - proxy.radius);
-    const closestY = Math.max(yBot, Math.min(yTop, bp.y));
 
-    const dx = bp.x - proxy.x;
-    const dy = bp.y - closestY;
-    const dz = bp.z - proxy.z;
+    // Swept-segment closest point along prevFreePosition -> freePosition so fast short-range passes
+    // (15–22 m/s, 0.35–0.70 m/frame) never tunnel through or skip past the receiver's capture envelope.
+    let cx = bp.x;
+    let cy = bp.y;
+    let cz = bp.z;
+    let tSwept = 1.0;
+    if (ball.hasPrevFreePos && ball.prevFreePosition) {
+      const p0 = ball.prevFreePosition;
+      const sx = bp.x - p0.x;
+      const sz = bp.z - p0.z;
+      const segLenSq = sx * sx + sz * sz;
+      if (segLenSq > 1e-6) {
+        tSwept = Math.max(0, Math.min(1, ((proxy.x - p0.x) * sx + (proxy.z - p0.z) * sz) / segLenSq));
+        cx = p0.x + sx * tSwept;
+        cy = p0.y + (bp.y - p0.y) * tSwept;
+        cz = p0.z + sz * tSwept;
+      }
+    }
+
+    const closestY = Math.max(yBot, Math.min(yTop, cy));
+    const dx = cx - proxy.x;
+    const dy = cy - closestY;
+    const dz = cz - proxy.z;
     const dist = Math.hypot(dx, dy, dz);
     const cfg = Config.collisions;
     const reboundDist = proxy.radius + ball.radius;
@@ -624,13 +643,18 @@ export class CollisionEngine {
 
     const vRelDotN = relVx * nx + relVy * ny + relVz * nz;
     const ballHorizSpeed = Math.hypot(bv.x, bv.z);
-    // Allow picking up a nearly-stationary ball within reach even when grazing tangentially
-    if (vRelDotN > 0.15 && ballHorizSpeed > 0.8) return null;
 
     // Relative arrival angle alpha in [0, 180] deg wrt mannequin front:
     // 0 deg = arriving straight into front, 90 deg = side, 180 deg = straight from behind
     const fx = Math.sin(m.heading);
     const fz = Math.cos(m.heading);
+    // Reject only when the ball is ALREADY behind the player's back and flying away (never reject
+    // a pass that passed beside/in front of the receiver's feet or crossed the swept segment!).
+    const fwdProj = dx * fx + dz * fz;
+    const crossedMidStep = tSwept > 0.01 && tSwept < 0.99;
+    const escapingBehind = vRelDotN > 0.25 && ballHorizSpeed > 0.8 && fwdProj < -0.35 && !crossedMidStep;
+    if (escapingBehind) return null;
+
     const hRelLen = Math.hypot(relVx, relVz);
     let arrX, arrZ;
     if (hRelLen > 0.15) {
@@ -649,7 +673,7 @@ export class CollisionEngine {
     const cosAlpha = Math.max(-1, Math.min(1, fx * arrX + fz * arrZ));
     const arrivalDeg = (Math.acos(cosAlpha) * 180) / Math.PI;
     const relSpeed = Math.hypot(relVx, relVy, relVz);
-    const ballHeight = bp.y;
+    const ballHeight = cy;
     const isHigh = ballHeight >= m.dimensions.hipHeight;
 
     const ctrl = m.poseController;
@@ -713,7 +737,7 @@ export class CollisionEngine {
       }
       const tr = ctrl.transition;
       const remainingDuration = tr ? Math.max(0.24, tr.duration - tr.elapsed) : 0.40;
-      ball.captureByMannequin(m, { x: bp.x, y: bp.y, z: bp.z }, remainingDuration);
+      ball.captureByMannequin(m, { x: cx, y: cy, z: cz }, remainingDuration);
       return {
         type: 'ball',
         mannequin: m,
@@ -729,8 +753,10 @@ export class CollisionEngine {
       };
     }
 
-    // Physical damped rebound only occurs on actual capsule contact (not in the extended control reach zone)
-    if (dist >= reboundDist || vRelDotN > 0.15) return null;
+    // Physical damped rebound only occurs on actual instantaneous capsule contact while closing
+    const instY = Math.max(yBot, Math.min(yTop, bp.y));
+    const instDist = Math.hypot(bp.x - proxy.x, bp.y - instY, bp.z - proxy.z);
+    if (instDist >= reboundDist || vRelDotN > 0.15) return null;
 
     const pushOut = reboundDist - dist + 0.012;
     bp.x += nx * pushOut;
@@ -1147,7 +1173,11 @@ export function resolveStandingTackleContact({
 
   // --- Axis 1: Ball outcome (steal | dislodge | miss) & independent isFoul ---
   if (!targetHasBall) {
-    if (distBody > reachRadius * 0.92) return null;
+    // Off-ball fouls require genuine close body contact (decoupled from large ball reachRadius)
+    // AND meaningful reckless impact (either a fall or brisk closing speed >= 2.6 m/s).
+    const offBallBodyLimit = Math.min(reachRadius * 0.92, 0.72);
+    if (distBody > offBallBodyLimit) return null;
+    if (!fallPose && effClosing < 2.6) return null;
     return {
       outcome: 'miss',
       isFoul: true,
@@ -1163,8 +1193,8 @@ export function resolveStandingTackleContact({
     };
   }
 
-  // Rear challenge into carrier's heels/back -> foul!
-  if (sAdv < -0.15 || (approachDeg > 130 && sAdv < 0.15)) {
+  // Rear challenge clearly into carrier's heels/back -> foul!
+  if (sAdv < -0.35 || (approachDeg > 148 && sAdv < 0.0)) {
     return {
       outcome: 'miss',
       isFoul: true,
@@ -1196,7 +1226,7 @@ export function resolveStandingTackleContact({
     outcome = 'dislodge';
   } else {
     outcome = 'miss';
-    isFoul = (fromPose === 'running' && approachDeg > 85);
+    isFoul = (fromPose === 'running' && approachDeg > 115);
   }
 
   return {

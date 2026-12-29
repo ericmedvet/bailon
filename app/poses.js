@@ -271,7 +271,7 @@ export class DynamicPoseController {
    */
   canPromoteLocomotionTransitionToBall() {
     const tr = this.transition;
-    if (!tr) return false;
+    if (!tr || tr.customCurve === 'standingTackle') return false;
     const map = { standing: 'standingBall', walking: 'walkingBall', jogging: 'joggingBall', running: 'runningBall' };
     const nextFrom = map[tr.fromPose];
     const nextTo = map[tr.toPose];
@@ -3523,13 +3523,13 @@ export class DynamicPoseController {
       const recU = smoothstep(clamp01((cu - 0.52) / 0.48));
       const plantBase = lerp(fromState[weakHipKey], toState[weakHipKey], smoothstep(cu));
 
-      const pelvisPitch = lerp(lerp(fromState.pelvisPitch, toState.pelvisPitch, smoothstep(cu)), 0.16 + 0.08 * speedNorm, env);
-      const pelvisYaw = lerp(lerp(fromState.pelvisYaw || 0, toState.pelvisYaw || 0, smoothstep(cu)), 0.38 * ccwSign, env);
-      // Lateral push-off stance: plant leg abducts strongly outward (+weakSign) while staying near-vertical
-      // in pitch so the pelvis genuinely drives laterally toward the strong side with zero plant-foot slip!
-      const weakHip = lerp(lerp(fromState[weakHipKey], -0.18 - 0.10 * speedNorm, pushU), plantBase, recU);
-      const weakKnee = lerp(lerp(fromState[weakKneeKey], 0.34 + 0.12 * speedNorm, env), toState[weakKneeKey], recU * 0.85);
-      const weakRoll = lerp(lerp(fromState[weakRollKey], weakSign * 0.56, pushU), toState[weakRollKey], recU);
+      const pelvisPitch = lerp(lerp(fromState.pelvisPitch, toState.pelvisPitch, smoothstep(cu)), 0.32 + 0.08 * speedNorm, env);
+      const pelvisYaw = lerp(lerp(fromState.pelvisYaw || 0, toState.pelvisYaw || 0, smoothstep(cu)), 0.44 * ccwSign, env);
+      // Deep lateral push-off stance: plant leg bends lower and abducts strongly outward (+weakSign)
+      // so the pelvis drops and drives noticeably laterally toward the strong side with zero slip!
+      const weakHip = lerp(lerp(fromState[weakHipKey], -0.24 - 0.10 * speedNorm, pushU), plantBase, recU);
+      const weakKnee = lerp(lerp(fromState[weakKneeKey], 0.54 + 0.12 * speedNorm, env), toState[weakKneeKey], recU * 0.85);
+      const weakRoll = lerp(lerp(fromState[weakRollKey], weakSign * 0.68, pushU), toState[weakRollKey], recU);
 
       if (!d) {
         return { pelvisPitch, pelvisYaw, weakHip, weakKnee, weakRoll, ankleLocalX: 0, ankleLocalZ: 0, actualAnkleDrop: 0 };
@@ -3597,19 +3597,18 @@ export class DynamicPoseController {
 
     const base = lerpPoseState(fromState, toState, smoothstep(t));
 
-    // Torso: pelvis opens ~24 deg CCW (right strong foot) to drive the strong leg outward-forward,
-    // while chest counter-rotates slightly (-8 deg relative -> ~16 deg net CCW) so upper torso stays
-    // aligned with the original travel direction; head stays locked straight forward.
+    // Torso: unmistakable athletic forward bend (~45–50° combined pelvis+chest lean) with strong hip opening
+    // toward the tackling leg while chest stays oriented forward and eyes stay level on the ball.
     const pelvisYaw = curr.pelvisYaw;
-    const chestYaw = lerp(base.chestYaw || 0, -0.14 * ccwSign, lunge);
-    const headYaw = lerp(base.headYaw || 0, -0.28 * ccwSign, lunge);
+    const chestYaw = lerp(base.chestYaw || 0, -0.16 * ccwSign, lunge);
+    const headYaw = lerp(base.headYaw || 0, -0.32 * ccwSign, lunge);
 
     const pelvisPitch = curr.pelvisPitch;
-    const chestPitch = lerp(base.chestPitch, 0.20 + 0.08 * speedNorm, lunge);
-    const pelvisRoll = lerp(base.pelvisRoll || 0, 0.09 * strongSign, lunge);
-    const headPitch = lerp(base.headPitch, -0.30 - 0.06 * speedNorm, lunge);
+    const chestPitch = lerp(base.chestPitch, 0.42 + 0.08 * speedNorm, lunge);
+    const pelvisRoll = lerp(base.pelvisRoll || 0, 0.14 * strongSign, lunge);
+    const headPitch = lerp(base.headPitch, -0.56 - 0.08 * speedNorm, lunge);
 
-    let pelvisOffsetY = lerp(base.pelvisOffsetY, -(0.13 + 0.03 * speedNorm) * legScale, lunge);
+    let pelvisOffsetY = lerp(base.pelvisOffsetY, -(0.22 + 0.04 * speedNorm) * legScale, lunge);
     if (d) {
       const nominalAnkleDrop = d.pelvisHeight * 0.5 + d.thighLength + d.shinLength;
       const plantedPelvisY = curr.actualAnkleDrop - nominalAnkleDrop;
@@ -3632,38 +3631,39 @@ export class DynamicPoseController {
       lateralSpeed
     };
 
-    // Strong (tackling) leg: elongated forward-outward lunge to the strong side (~32 deg outward in world space)
-    state[`${strongSide}HipPitch`] = lerp(base[`${strongSide}HipPitch`], 0.86 + 0.10 * reachPulse, lunge);
-    state[`${strongSide}HipSwingYaw`] = lerp(base[`${strongSide}HipSwingYaw`] || 0, 0.64 * ccwSign, lunge);
+    // Strong (tackling) leg: bold, widely splayed & nearly-straight lunging leg out to the tackling side
+    state[`${strongSide}HipPitch`] = lerp(base[`${strongSide}HipPitch`], 1.10 + 0.14 * reachPulse, lunge);
+    state[`${strongSide}HipSwingYaw`] = lerp(base[`${strongSide}HipSwingYaw`] || 0, 0.80 * ccwSign, lunge);
     state[`${strongSide}HipYaw`] = 0;
-    state[`${strongSide}HipRoll`] = lerp(base[`${strongSide}HipRoll`], strongSign * 0.34, lunge);
-    state[`${strongSide}KneePitch`] = lerp(base[`${strongSide}KneePitch`], 0.22 - 0.06 * reachPulse, lunge);
-    state[`${strongSide}AnklePitch`] = lerp(base[`${strongSide}AnklePitch`], -0.20, lunge);
-    state[`${strongSide}AnkleYaw`] = lerp(base[`${strongSide}AnkleYaw`] || 0, -0.32 * ccwSign, lunge);
+    state[`${strongSide}HipRoll`] = lerp(base[`${strongSide}HipRoll`], strongSign * 0.56, lunge);
+    state[`${strongSide}KneePitch`] = lerp(base[`${strongSide}KneePitch`], 0.12 - 0.06 * reachPulse, lunge);
+    state[`${strongSide}AnklePitch`] = lerp(base[`${strongSide}AnklePitch`], -0.26, lunge);
+    state[`${strongSide}AnkleYaw`] = lerp(base[`${strongSide}AnkleYaw`] || 0, -0.36 * ccwSign, lunge);
     state[`${strongSide}AnkleRoll`] = lerp(base[`${strongSide}AnkleRoll`] || 0, 0, lunge);
     state[`${strongSide}FlatFootBlend`] = lerp(base[`${strongSide}FlatFootBlend`] ?? base.flatFootBlend ?? 0, 0.0, lunge);
 
-    // Weak (plant) leg: foot rotated slightly outward (~22 deg) to brace & push off laterally toward strong side
+    // Weak (plant) leg: foot rotated outward (~24 deg) to brace & push off laterally toward strong side
     state[`${weakSide}HipPitch`] = curr.weakHip;
     state[`${weakSide}HipSwingYaw`] = 0;
-    state[`${weakSide}HipYaw`] = lerp(base[`${weakSide}HipYaw`] || 0, 0.22 * weakSign, lunge);
+    state[`${weakSide}HipYaw`] = lerp(base[`${weakSide}HipYaw`] || 0, 0.24 * weakSign, lunge);
     state[`${weakSide}HipRoll`] = curr.weakRoll;
     state[`${weakSide}KneePitch`] = curr.weakKnee;
-    state[`${weakSide}AnklePitch`] = lerp(base[`${weakSide}AnklePitch`], 0.32, lunge);
-    state[`${weakSide}AnkleYaw`] = lerp(base[`${weakSide}AnkleYaw`] || 0, 0.36 * weakSign, lunge);
+    state[`${weakSide}AnklePitch`] = lerp(base[`${weakSide}AnklePitch`], 0.38, lunge);
+    state[`${weakSide}AnkleYaw`] = lerp(base[`${weakSide}AnkleYaw`] || 0, 0.38 * weakSign, lunge);
     state[`${weakSide}AnkleRoll`] = 0;
     state[`${weakSide}FlatFootBlend`] = lerp(base[`${weakSide}FlatFootBlend`] ?? base.flatFootBlend ?? 0, 0.92, 1 - plantReleaseBlend);
 
-    // Arms: athletic counter-balance kept cleanly clear of hips across all 135 physiques
-    state[`${weakSide}ShoulderPitch`] = lerp(base[`${weakSide}ShoulderPitch`], -0.72, lunge);
-    state[`${weakSide}ShoulderYaw`] = lerp(base[`${weakSide}ShoulderYaw`] || 0, 0.10 * weakSign, lunge);
-    state[`${weakSide}ShoulderRoll`] = lerp(base[`${weakSide}ShoulderRoll`], weakSign * 0.48, lunge);
-    state[`${weakSide}ElbowPitch`] = lerp(base[`${weakSide}ElbowPitch`], 0.62, lunge);
+    // Arms: tackling-side arm stretches boldly forward over the lunging leg (negative pitch = forward),
+    // while plant-side arm sweeps backward & outward for unmistakable athletic counterbalance.
+    state[`${strongSide}ShoulderPitch`] = lerp(base[`${strongSide}ShoulderPitch`], -1.12, lunge);
+    state[`${strongSide}ShoulderYaw`] = lerp(base[`${strongSide}ShoulderYaw`] || 0, 0.18 * strongSign, lunge);
+    state[`${strongSide}ShoulderRoll`] = lerp(base[`${strongSide}ShoulderRoll`], strongSign * 0.54, lunge);
+    state[`${strongSide}ElbowPitch`] = lerp(base[`${strongSide}ElbowPitch`], 0.26, lunge);
 
-    state[`${strongSide}ShoulderPitch`] = lerp(base[`${strongSide}ShoulderPitch`], 0.46, lunge);
-    state[`${strongSide}ShoulderYaw`] = lerp(base[`${strongSide}ShoulderYaw`] || 0, -0.10 * strongSign, lunge);
-    state[`${strongSide}ShoulderRoll`] = lerp(base[`${strongSide}ShoulderRoll`], strongSign * 0.48, lunge);
-    state[`${strongSide}ElbowPitch`] = lerp(base[`${strongSide}ElbowPitch`], 0.54, lunge);
+    state[`${weakSide}ShoulderPitch`] = lerp(base[`${weakSide}ShoulderPitch`], 0.68, lunge);
+    state[`${weakSide}ShoulderYaw`] = lerp(base[`${weakSide}ShoulderYaw`] || 0, -0.14 * weakSign, lunge);
+    state[`${weakSide}ShoulderRoll`] = lerp(base[`${weakSide}ShoulderRoll`], weakSign * 0.58, lunge);
+    state[`${weakSide}ElbowPitch`] = lerp(base[`${weakSide}ElbowPitch`], 0.58, lunge);
 
     return state;
   }

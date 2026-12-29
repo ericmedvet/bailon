@@ -19,7 +19,8 @@ export const RESTART_TYPES = {
   THROW_IN:  'THROW_IN',
   CORNER:    'CORNER',
   GOAL_KICK: 'GOAL_KICK',
-  FREE_KICK: 'FREE_KICK'
+  FREE_KICK: 'FREE_KICK',
+  PENALTY:   'PENALTY'
 };
 
 const RESTART_LABELS = {
@@ -27,16 +28,29 @@ const RESTART_LABELS = {
   THROW_IN:  'Throw-In',
   CORNER:    'Corner',
   GOAL_KICK: 'Goal Kick',
-  FREE_KICK: 'Free Kick'
+  FREE_KICK: 'Free Kick',
+  PENALTY:   'Penalty'
 };
 
 const KICKOFF_CIRCLE_RADIUS = 9.15;
 const FREE_KICK_RADIUS = 9.15;
+const PENALTY_ARC_RADIUS = 9.15;
 const THROW_IN_RADIUS = 5.0;
+const PENALTY_SPOT_DEPTH = 11.0;
 const PENALTY_BOX_DEPTH = 16.5;
 const PENALTY_BOX_HALF_WIDTH = 20.16;
 const SIX_YARD_DEPTH = 5.5;
 const SIX_YARD_HALF_WIDTH = 9.16;
+
+function isInsidePenaltyBox(x, z, defendingTeamSide, halfL, margin = 0) {
+  const boxHalfW = PENALTY_BOX_HALF_WIDTH + margin;
+  const boxDepth = PENALTY_BOX_DEPTH + margin;
+  if (Math.abs(z) > boxHalfW) return false;
+  if (defendingTeamSide >= 0) {
+    return x <= -halfL + boxDepth;
+  }
+  return x >= halfL - boxDepth;
+}
 
 function clampMatchVal(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
@@ -212,6 +226,44 @@ export function projectTargetForR4(rawTarget, playerMeta, restartCtx) {
       return { x, z };
     }
 
+    case RESTART_TYPES.PENALTY: {
+      // Defending side: +1 if Team A defends -X goal (Team B taking penalty), -1 if Team B defends +X goal (Team A taking)
+      const defendingSide = restartCtx.restartTeam === 'A' ? -1 : 1;
+      // Defending GK stands centered on their goal line facing the penalty taker
+      if (isOpponent && playerMeta.isGk) {
+        return {
+          x: -defendingSide * (halfL - 0.55),
+          z: 0
+        };
+      }
+      // R3/R4: ALL other non-taker players (both teams) must stay outside the defending penalty box
+      // AND at distance >= 9.15 m from the penalty spot (the regulation penalty arc).
+      const penMargin = 0.50;
+      const outBox = projectOutsidePenaltyBox(x, z, defendingSide, halfL, halfW, penMargin);
+      let px = outBox.x;
+      let pz = outBox.z;
+      const minR = PENALTY_ARC_RADIUS + penMargin;
+      const dx = px - rx;
+      const dz = pz - rz;
+      const dist = Math.hypot(dx, dz);
+      if (dist < minR) {
+        // Push radially outward from the penalty spot away from goal (along defendingSide toward midfield)
+        const minOutX = PENALTY_BOX_DEPTH - PENALTY_SPOT_DEPTH + penMargin;
+        const dirX = (dx * defendingSide >= 0.5) ? dx : (defendingSide * minOutX);
+        const dirZ = dz;
+        const len = Math.hypot(dirX, dirZ) || 1;
+        px = clampMatchVal(rx + (dirX / len) * minR, -limX, limX);
+        pz = clampMatchVal(rz + (dirZ / len) * minR, -limZ, limZ);
+        // Re-ensure strictly outside front line of penalty box
+        if (defendingSide >= 0) {
+          px = Math.max(px, -halfL + PENALTY_BOX_DEPTH + penMargin);
+        } else {
+          px = Math.min(px, halfL - PENALTY_BOX_DEPTH - penMargin);
+        }
+      }
+      return { x: px, z: pz };
+    }
+
     case RESTART_TYPES.THROW_IN: {
       if (isOpponent) {
         return projectOutsideCircleInPitch(x, z, rx, rz, THROW_IN_RADIUS + margin, limX, limZ);
@@ -298,14 +350,30 @@ export class MatchRulesEngine {
   isPlayerViolatingR3(player) {
     if (this.phase !== MATCH_PHASES.RESTART_SETUP) return false;
     if (player.id === this.takerId) return false;
-    if (this.restartType !== RESTART_TYPES.KICKOFF) return false;
 
-    // Own half check
-    if (player.teamSide * player.x > 0.20) return true;
-    // Defending team outside 9.15 m center circle
-    if (player.teamId !== this.restartTeam) {
-      if (Math.hypot(player.x, player.z) < KICKOFF_CIRCLE_RADIUS - 0.25) return true;
+    if (this.restartType === RESTART_TYPES.KICKOFF) {
+      // Own half check
+      if (player.teamSide * player.x > 0.20) return true;
+      // Defending team outside 9.15 m center circle
+      if (player.teamId !== this.restartTeam) {
+        if (Math.hypot(player.x, player.z) < KICKOFF_CIRCLE_RADIUS - 0.25) return true;
+      }
+      return false;
     }
+
+    if (this.restartType === RESTART_TYPES.PENALTY) {
+      // Defending goalkeeper stays on their goal line; all other non-takers must be outside
+      // the defending penalty box AND >= 9.15 m from the penalty spot.
+      if (player.isGk && player.teamId !== this.restartTeam) return false;
+      const halfL = this.fieldLength * 0.5;
+      const defendingSide = this.restartTeam === 'A' ? -1 : 1;
+      if (isInsidePenaltyBox(player.x, player.z, defendingSide, halfL, -0.20)) return true;
+      if (Math.hypot(player.x - this.restartPos.x, player.z - this.restartPos.z) < PENALTY_ARC_RADIUS - 0.25) {
+        return true;
+      }
+      return false;
+    }
+
     return false;
   }
 
@@ -333,28 +401,57 @@ export class MatchRulesEngine {
           if (Math.hypot(p.x, p.z) < KICKOFF_CIRCLE_RADIUS - 0.25) return false;
         }
       }
+    } else if (this.restartType === RESTART_TYPES.PENALTY) {
+      const halfL = this.fieldLength * 0.5;
+      const defendingSide = this.restartTeam === 'A' ? -1 : 1;
+      for (const p of players) {
+        if (p.id === this.takerId) continue;
+        if (p.isGk && p.teamId !== this.restartTeam) continue;
+        if (isInsidePenaltyBox(p.x, p.z, defendingSide, halfL, -0.20)) return false;
+        if (Math.hypot(p.x - this.restartPos.x, p.z - this.restartPos.z) < PENALTY_ARC_RADIUS - 0.25) {
+          return false;
+        }
+      }
     }
     return true;
   }
 
   /**
-   * Hook for Phase (c) standing/slide tackle fouls: stops play cleanly and awards a free kick
-   * to `fouledTeam` at `spot`.
+   * Stops play cleanly on a foul and awards either a PENALTY (if inside the offending team's
+   * penalty box, placed at the 11 m penalty spot) or a FREE_KICK at `spot`.
    */
   triggerFoul(spot, fouledTeam) {
     if (this.phase !== MATCH_PHASES.LIVE) return null;
     const halfL = this.fieldLength * 0.5;
     const halfW = this.fieldWidth * 0.5;
     const offendingTeam = fouledTeam === 'A' ? 'B' : 'A';
+    const offendingSide = offendingTeam === 'A' ? 1 : -1;
     this.foulCount[offendingTeam] = (this.foulCount[offendingTeam] || 0) + 1;
     const stopDur = Math.max(0.2, Config.matchRules?.outStoppageSec ?? 2.5);
+
+    const sx = clampMatchVal(spot?.x ?? 0, -halfL + 0.5, halfL - 0.5);
+    const sz = clampMatchVal(spot?.z ?? 0, -halfW + 0.5, halfW - 0.5);
+
+    if (isInsidePenaltyBox(sx, sz, offendingSide, halfL, 0)) {
+      return this.#enterStoppage({
+        reason: 'PENALTY',
+        restartType: RESTART_TYPES.PENALTY,
+        restartTeam: fouledTeam,
+        restartPos: {
+          x: -offendingSide * (halfL - PENALTY_SPOT_DEPTH),
+          z: 0
+        },
+        durationSec: stopDur
+      });
+    }
+
     return this.#enterStoppage({
       reason: 'FREE_KICK',
       restartType: RESTART_TYPES.FREE_KICK,
       restartTeam: fouledTeam,
       restartPos: {
-        x: clampMatchVal(spot?.x ?? 0, -halfL + 1.0, halfL - 1.0),
-        z: clampMatchVal(spot?.z ?? 0, -halfW + 1.0, halfW - 1.0)
+        x: clampMatchVal(sx, -halfL + 1.0, halfL - 1.0),
+        z: clampMatchVal(sz, -halfW + 1.0, halfW - 1.0)
       },
       durationSec: stopDur
     });
