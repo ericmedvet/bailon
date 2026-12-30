@@ -124,6 +124,12 @@ export class PosesTab {
             this.incomingHeight = 'LM';
             options.height = 'LM';
             this.#updateTrajectoryStyles();
+          } else if (overrideOptions.variant === 'highSteep') {
+            if (this.incomingHeight !== 'H') {
+              this.incomingHeight = 'H';
+              options.height = 'H';
+              this.#updateTrajectoryStyles();
+            }
           } else if (overrideOptions.variant === 'high' && (this.incomingHeight === 'L' || this.incomingHeight === 'LM')) {
             this.incomingHeight = 'HM';
             options.height = 'HM';

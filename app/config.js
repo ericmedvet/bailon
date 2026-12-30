@@ -36,6 +36,14 @@ const TRAP_TO_STANDING_BALL_TRANSITION = {
   }
 };
 
+const TRAP_TO_STANDING_BALL_STEEP_TRANSITION = {
+  ...TRAP_TO_STANDING_BALL_TRANSITION,
+  variants: {
+    ...TRAP_TO_STANDING_BALL_TRANSITION.variants,
+    highSteep: { code: 'SHH', label: 'Stop High Steep (>30° Chest)', controlDuration: 0.74 }
+  }
+};
+
 const TRAP_IN_MOTION_TRANSITION = {
   ...TRAP_BALL_SHARED,
   duration: 1.00,
@@ -43,6 +51,14 @@ const TRAP_IN_MOTION_TRANSITION = {
   variants: {
     low:  { code: 'SL', label: 'Stop Low (Foot)',   controlDuration: 0.48 },
     high: { code: 'SH', label: 'Stop High (Chest)', controlDuration: 0.66 }
+  }
+};
+
+const TRAP_IN_MOTION_STEEP_TRANSITION = {
+  ...TRAP_IN_MOTION_TRANSITION,
+  variants: {
+    ...TRAP_IN_MOTION_TRANSITION.variants,
+    highSteep: { code: 'SHH', label: 'Stop High Steep (>30° Chest)', controlDuration: 0.70 }
   }
 };
 
@@ -76,7 +92,7 @@ const RELEASE_BALL_TRANSITION = {
 };
 
 const FIRST_TOUCH_KICK_TRANSITION = {
-  duration: 0.88,
+  duration: 0.68,
   arcDip: 0.0,
   customCurve: 'firstTouchKick',
   maxTurnRate: 0.8,
@@ -89,14 +105,14 @@ const FIRST_TOUCH_KICK_TRANSITION = {
     angle: 'center'
   },
   incomingSpeeds: {
-    L: { label: 'L', approachDuration: 0.85 },
-    M: { label: 'M', approachDuration: 0.52 },
-    H: { label: 'H', approachDuration: 0.38 }
+    L: { label: 'L', approachDuration: 0.68 },
+    M: { label: 'M', approachDuration: 0.42 },
+    H: { label: 'H', approachDuration: 0.30 }
   },
   speeds: {
-    L: { label: 'L', code: 'KPa', title: 'First-Touch Kick Pass',  kickType: 'pass',  windupDuration: 0.24, followThroughDuration: 0.30, flightDuration: 0.85 },
-    M: { label: 'M', code: 'KS',  title: 'First-Touch Kick Soft',  kickType: 'soft',  windupDuration: 0.28, followThroughDuration: 0.36, flightDuration: 0.52 },
-    H: { label: 'H', code: 'KPo', title: 'First-Touch Kick Power', kickType: 'power', windupDuration: 0.34, followThroughDuration: 0.44, flightDuration: 0.33 }
+    L: { label: 'L', code: 'KPa', title: 'First-Touch Kick Pass',  kickType: 'pass',  windupDuration: 0.16, followThroughDuration: 0.22, flightDuration: 0.85 },
+    M: { label: 'M', code: 'KS',  title: 'First-Touch Kick Soft',  kickType: 'soft',  windupDuration: 0.20, followThroughDuration: 0.26, flightDuration: 0.52 },
+    H: { label: 'H', code: 'KPo', title: 'First-Touch Kick Power', kickType: 'power', windupDuration: 0.24, followThroughDuration: 0.32, flightDuration: 0.33 }
   },
   angles: {
     left:   { label: 'Left',   rad: Math.PI / 4 },
@@ -112,7 +128,7 @@ const FIRST_TOUCH_KICK_TRANSITION = {
 };
 
 const FIRST_TOUCH_RUN_KICK_TRANSITION = {
-  duration: 1.18,
+  duration: 0.76,
   arcDip: 0.0,
   customCurve: 'firstTouchRunKick',
   maxTurnRate: 0.8,
@@ -125,14 +141,14 @@ const FIRST_TOUCH_RUN_KICK_TRANSITION = {
     angle: 'center'
   },
   incomingSpeeds: {
-    L: { label: 'L', approachDuration: 1.00 },
-    M: { label: 'M', approachDuration: 0.72 },
-    H: { label: 'H', approachDuration: 0.54 }
+    L: { label: 'L', approachDuration: 0.74 },
+    M: { label: 'M', approachDuration: 0.48 },
+    H: { label: 'H', approachDuration: 0.34 }
   },
   speeds: {
-    L: { label: 'L', code: 'KPa', title: 'Airborne Run Kick Pass',  kickType: 'pass',  windupDuration: 0.44, followThroughDuration: 0.44, flightDuration: 0.85, jumpApex: 0.22 },
-    M: { label: 'M', code: 'KS',  title: 'Airborne Run Kick Soft',  kickType: 'soft',  windupDuration: 0.48, followThroughDuration: 0.50, flightDuration: 0.52, jumpApex: 0.36 },
-    H: { label: 'H', code: 'KPo', title: 'Airborne Run Kick Power', kickType: 'power', windupDuration: 0.54, followThroughDuration: 0.58, flightDuration: 0.33, jumpApex: 0.52 }
+    L: { label: 'L', code: 'KPa', title: 'In-Stride Run Kick Pass',  kickType: 'pass',  windupDuration: 0.22, followThroughDuration: 0.26, flightDuration: 0.85, jumpApex: 0.00 },
+    M: { label: 'M', code: 'KS',  title: 'In-Stride Run Kick Soft',  kickType: 'soft',  windupDuration: 0.25, followThroughDuration: 0.30, flightDuration: 0.52, jumpApex: 0.06 },
+    H: { label: 'H', code: 'KPo', title: 'In-Stride Run Kick Power', kickType: 'power', windupDuration: 0.29, followThroughDuration: 0.35, flightDuration: 0.33, jumpApex: 0.13 }
   },
   angles: {
     left:   { label: 'Left',   rad: Math.PI / 4 },
@@ -312,10 +328,10 @@ export const Config = {
     agilityTurnMinFactor: 0.40,      // 1★ Agility turn-rate multiplier (linear 1★..5★ -> min..1.0)
     ballPossessionTurnFactor: 0.78,  // Turn-rate multiplier when in ball possession (Sb/SJb/Wb/Rb)
     juggleDoubleTapWindow: 0.38,     // Max seconds between two C taps in Sb to enter SJb
-    kickChargeDuration: 0.375,       // Seconds to reach 100% kick/pass charge
+    kickChargeDuration: 0.25,        // Seconds to reach 100% kick/pass charge
     maxKickAimAngleDeg: 45,          // Max left/right deflection from locked heading while charging
-    passMinSpeed: 6.5,               // m/s at tap
-    passMaxSpeed: 22.0,              // m/s at full charge (low driven ground pass)
+    passMinSpeed: 8.0,               // m/s at tap
+    passMaxSpeed: 30.0,              // m/s at full charge (low driven ground pass)
     passMaxSpeedHigh: 44.0,          // m/s at full charge (high lofted aerial pass, blended by loftFactor)
     shootMinSpeed: 10.0,             // m/s at tap
     shootMaxSpeedByStrength: [25.0, 27.5, 30.0, 32.5, 35.0], // Max shot speed for Strength 1..5 stars
@@ -349,6 +365,9 @@ export const Config = {
     walkStopKnockbackScale: 0.95,  // Recoil scale when walkers bump and stop (counteracts W->S braking drift)
     walkStopYawMax: 0.24,          // Small heading nudge (rad) when walkers bump and stop
     asymmetricFallThreshold: 3.8,  // Strength-weighted impact score above which S/W falls when hit by R
+    offBallFoulMinClosingSpeed: 5.5, // Min normal closing speed (m/s) for off-ball non-tackle collision foul
+    offBallFoulMinOffenderSpeed: 5.2, // Min pre-impact offender speed (m/s) for off-ball non-tackle collision foul
+    offBallFoulMinSpeedGap: 2.0,   // Min offender-over-victim speed gap (m/s) for off-ball non-tackle collision foul
     clearanceGraceTime: 0.10,      // Brief impact clash window (s) before smooth post-impact separation engages
     clearanceGain: 5.5,            // Smooth post-impact separation rate (1/s)
     clearanceMaxSpeed: 2.6,        // Max smooth separation speed (m/s)
@@ -1049,11 +1068,11 @@ export const Config = {
     'standingControlBall->groundFront':  FALL_TO_GROUND_FRONT_TRANSITION,
     'standingJugglingBall->groundFront': FALL_TO_GROUND_FRONT_TRANSITION,
 
-    'standing->standingBall': TRAP_TO_STANDING_BALL_TRANSITION,
-    'walking->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,
+    'standing->standingBall': TRAP_TO_STANDING_BALL_STEEP_TRANSITION,
+    'walking->standingBall':  TRAP_TO_STANDING_BALL_STEEP_TRANSITION,
     'jogging->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,
     'running->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,
-    'walking->walkingBall':   TRAP_IN_MOTION_TRANSITION,
+    'walking->walkingBall':   TRAP_IN_MOTION_STEEP_TRANSITION,
     'jogging->joggingBall':   TRAP_IN_MOTION_TRANSITION,
     'running->runningBall':   TRAP_IN_MOTION_TRANSITION,
     'runningCall->runningBall': TRAP_IN_MOTION_TRANSITION,

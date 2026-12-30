@@ -727,7 +727,15 @@ export class CollisionEngine {
     }
 
     if (controlled) {
-      const variant = isHigh ? 'high' : 'low';
+      const descentDeg = bv.y < -0.15
+        ? (Math.atan2(-bv.y, Math.max(1e-4, ballHorizSpeed)) * 180) / Math.PI
+        : 0;
+      const supportsSteep = !isPromotingLocomotion && Boolean(
+        Config.transitions[`${currentPose}->${targetBallPose}`]?.variants?.highSteep
+      );
+      const isHighSteep = isHigh && descentDeg > 30 && supportsSteep;
+      const variant = isHighSteep ? 'highSteep' : (isHigh ? 'high' : 'low');
+      const variantCode = isHighSteep ? 'SHH' : (isHigh ? 'SH' : 'SL');
       if (isPromotingLocomotion) {
         ctrl.promoteLocomotionTransitionToBall();
       } else {
@@ -750,7 +758,7 @@ export class CollisionEngine {
         difficulty: Number(difficulty.toFixed(2)),
         capacity: Number(capacity.toFixed(2)),
         targetPose: targetBallPose,
-        variantCode: isHigh ? 'SH' : 'SL'
+        variantCode
       };
     }
 
@@ -1230,6 +1238,12 @@ export function resolveStandingTackleContact({
     isFoul = (fromPose === 'running' && approachDeg > 115);
   }
 
+  // Goalkeeper protection: any standing tackle that knocks the opposing goalkeeper down is ALWAYS a foul
+  if (target.isGk && fallPose) {
+    isFoul = true;
+    outcome = 'miss';
+  }
+
   return {
     outcome,
     isFoul,
@@ -1274,10 +1288,30 @@ export function evaluateCollisionFoul(event, teamIdA, teamIdB) {
     z: m.rootPosition?.z ?? m.z ?? 0
   });
 
+  const speedA = Number(event.speedA) || 0;
+  const speedB = Number(event.speedB) || 0;
+  const neitherHasBall = !event.hadBallA && !event.hadBallB;
+  const cfg = Config.collisions || {};
+  const offBallMinClose = cfg.offBallFoulMinClosingSpeed ?? 5.5;
+  const offBallMinSpd = cfg.offBallFoulMinOffenderSpeed ?? 5.2;
+  const offBallMinGap = cfg.offBallFoulMinSpeedGap ?? 2.0;
+
+  // Off-ball non-tackle clashes require genuinely violent closing speed (suppressing accidental mid-speed bumps)
+  if (neitherHasBall) {
+    const closingSpd = Number.isFinite(event.vRelN) ? event.vRelN : Math.max(speedA, speedB);
+    if (closingSpd < offBallMinClose) return null;
+  }
+
   // Case 1: Only one player falls -> foul by the standing player unless the standing player had the ball
   if (aFell !== bFell) {
     const standingHadBall = aFell ? Boolean(event.hadBallB) : Boolean(event.hadBallA);
     if (standingHadBall) return null;
+
+    const offenderSpeed = aFell ? speedB : speedA;
+    const victimSpeed = aFell ? speedA : speedB;
+    if (neitherHasBall && (offenderSpeed < offBallMinSpd || (offenderSpeed - victimSpeed) < offBallMinGap)) {
+      return null;
+    }
 
     const victim = aFell ? mA : mB;
     const offender = aFell ? mB : mA;
@@ -1292,9 +1326,14 @@ export function evaluateCollisionFoul(event, teamIdA, teamIdB) {
   }
 
   // Case 2: Both players fall -> foul by the faster pre-impact player
-  const speedA = Number(event.speedA) || 0;
-  const speedB = Number(event.speedB) || 0;
   const eps = 1e-3;
+  if (neitherHasBall) {
+    const maxSpd = Math.max(speedA, speedB);
+    const spdDiff = Math.abs(speedA - speedB);
+    if (maxSpd < offBallMinSpd + 0.5 || spdDiff < offBallMinGap + 0.3) {
+      return null;
+    }
+  }
 
   let aIsOffender = null;
   if (speedA > speedB + eps) {

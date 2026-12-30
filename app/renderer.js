@@ -3,6 +3,249 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Config } from './config.js';
 import { computeTvAutoFov } from './math.js';
 
+let _cachedGrassMicroTexture = null;
+
+/**
+ * Generates a deterministic, seamlessly tileable 512x512 procedural grass micro-grain texture
+ * (mipmapped + anisotropic) for Option C hybrid turf rendering. Cached once per page session.
+ */
+function getProceduralGrassMicroTexture(maxAnisotropy = 8) {
+  if (_cachedGrassMicroTexture) return _cachedGrassMicroTexture;
+  if (typeof document === 'undefined') return null;
+
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  // Deterministic LCG PRNG for reproducible zero-asset turf grain
+  let seed = 0x51a7c3d9;
+  const rand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  // Base neutral-warm luminance around ~0.92 (multiplied cleanly onto Config.colors.fieldSurface in GLSL)
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  // Coarse 32x32 toroidal value-noise field for organic grass tuft clusters
+  const gridN = 32;
+  const grid = new Float32Array(gridN * gridN);
+  for (let i = 0; i < grid.length; i++) grid[i] = rand();
+  const sampleGrid = (u, v) => {
+    const gx = u * gridN;
+    const gy = v * gridN;
+    const x0 = Math.floor(gx) % gridN;
+    const y0 = Math.floor(gy) % gridN;
+    const x1 = (x0 + 1) % gridN;
+    const y1 = (y0 + 1) % gridN;
+    const fx = gx - Math.floor(gx);
+    const fy = gy - Math.floor(gy);
+    const sx = fx * fx * (3 - 2 * fx);
+    const sy = fy * fy * (3 - 2 * fy);
+    const a = grid[y0 * gridN + x0];
+    const b = grid[y0 * gridN + x1];
+    const c = grid[y1 * gridN + x0];
+    const d = grid[y1 * gridN + x1];
+    return (a + (b - a) * sx) * (1 - sy) + (c + (d - c) * sx) * sy;
+  };
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const clump = sampleGrid(u, v) - 0.5;
+      const fine = (rand() - 0.5) * 0.11;
+      const lum = Math.max(0.76, Math.min(1.06, 0.96 + clump * 0.09 + fine));
+      const warm = (sampleGrid((u + 0.37) % 1, (v + 0.61) % 1) - 0.5) * 0.035;
+      const idx = (y * size + x) * 4;
+      data[idx]     = Math.max(0, Math.min(255, Math.round((lum + warm) * 255)));
+      data[idx + 1] = Math.max(0, Math.min(255, Math.round((lum + 0.01) * 255)));
+      data[idx + 2] = Math.max(0, Math.min(255, Math.round((lum - warm * 0.8) * 255)));
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // Subtle toroidal micro-blades (wrapped at edges so tile seams never appear)
+  ctx.lineWidth = 1.0;
+  for (let i = 0; i < 4200; i++) {
+    const bx = rand() * size;
+    const by = rand() * size;
+    const len = 3.0 + rand() * 5.0;
+    const ang = (rand() - 0.5) * 1.1;
+    const dx = Math.sin(ang) * len;
+    const dy = Math.cos(ang) * len;
+    const bright = rand() > 0.48;
+    ctx.strokeStyle = bright ? 'rgba(255, 255, 240, 0.085)' : 'rgba(18, 42, 16, 0.095)';
+    for (const ox of [-size, 0, size]) {
+      const x0 = bx + ox;
+      if (x0 < -10 || x0 > size + 10) continue;
+      for (const oy of [-size, 0, size]) {
+        const y0 = by + oy;
+        if (y0 < -10 || y0 > size + 10) continue;
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x0 + dx, y0 + dy);
+        ctx.stroke();
+      }
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = Math.max(1, Math.min(16, maxAnisotropy || 8));
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+
+  _cachedGrassMicroTexture = tex;
+  return tex;
+}
+
+/**
+ * Creates a hybrid Option-C MeshStandardMaterial for the pitch slab:
+ *   - Hardware mipmapped + anisotropic procedural grass micro-grain (zero TV-camera shimmering)
+ *   - World-space GLSL mowing stripes, non-repeating 2-octave macro variation, subtle goal-mouth
+ *     wear, and distinct perimeter apron, preserving full Three.js PBR lighting and shadows.
+ */
+function createHybridPitchMaterial({ length, width, apron, hasGoals, goalSides = [], maxAnisotropy = 8 }) {
+  const grassTex = getProceduralGrassMicroTexture(maxAnisotropy);
+  const material = new THREE.MeshStandardMaterial({
+    color: Config.colors.fieldSurface,
+    roughness: 0.88,
+    metalness: 0.0
+  });
+
+  if (!grassTex) return material;
+
+  const isFullPitch = length >= 60 && width >= 40;
+  const stripeWidth = isFullPitch ? 5.25 : 5.0; // 20 exact balanced stripes on 105m full pitch
+  const hasGoalNeg = hasGoals && goalSides.includes(-1) ? 1.0 : 0.0;
+  const hasGoalPos = hasGoals && goalSides.includes(1) ? 1.0 : 0.0;
+
+  const uniforms = {
+    uGrassTex:    { value: grassTex },
+    uHalfL:       { value: length * 0.5 },
+    uHalfW:       { value: width * 0.5 },
+    uApron:       { value: apron },
+    uStripeWidth: { value: stripeWidth },
+    uTileMeters:  { value: 4.5 },
+    uHasGoalNeg:  { value: hasGoalNeg },
+    uHasGoalPos:  { value: hasGoalPos }
+  };
+
+  material.userData.pitchUniforms = uniforms;
+  material.customProgramCacheKey = () => 'bailon-pitch-turf-v1';
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying vec3 vPitchLocalPos;
+varying vec3 vPitchLocalNormal;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+vPitchLocalPos = position;
+vPitchLocalNormal = normal;`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying vec3 vPitchLocalPos;
+varying vec3 vPitchLocalNormal;
+uniform sampler2D uGrassTex;
+uniform float uHalfL;
+uniform float uHalfW;
+uniform float uApron;
+uniform float uStripeWidth;
+uniform float uTileMeters;
+uniform float uHasGoalNeg;
+uniform float uHasGoalPos;
+
+float pitchHash(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+float pitchNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = pitchHash(i);
+  float b = pitchHash(i + vec2(1.0, 0.0));
+  float c = pitchHash(i + vec2(0.0, 1.0));
+  float d = pitchHash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+if (vPitchLocalNormal.y > 0.5) {
+  vec2 wp = vPitchLocalPos.xz;
+
+  // 1. Hardware mipmapped + anisotropic procedural grass micro-grain (constant metric scale)
+  vec3 microTex = texture2D(uGrassTex, wp / max(0.5, uTileMeters)).rgb;
+
+  // 2. Crisp world-space mowing stripes aligned cleanly to halfway line (x = 0)
+  float stripeCoord = wp.x / max(1.0, uStripeWidth);
+  float stripeIdx = floor(stripeCoord);
+  float stripeFrac = fract(stripeCoord);
+  float stripeBand = mod(stripeIdx, 2.0);
+  float edgeW = clamp(0.16 / max(1.0, uStripeWidth), 0.01, 0.08);
+  float nextBand = 1.0 - stripeBand;
+  float stripeMix = mix(stripeBand, nextBand, smoothstep(1.0 - edgeW, 1.0, stripeFrac));
+  // Subtle light/dark mowed sheen difference (preserves clean readability of white lines & grid)
+  vec3 stripeTint = mix(vec3(0.955, 0.972, 0.952), vec3(1.045, 1.032, 1.015), stripeMix);
+
+  // 3. Non-repeating 2-octave world-space macro turf variation (eliminates visible tiling from Stadium cam)
+  float macro1 = pitchNoise(wp * 0.11 + vec2(7.3, 13.1));
+  float macro2 = pitchNoise(wp * 0.045 + vec2(31.7, 5.9));
+  float macroVal = (macro1 * 0.6 + macro2 * 0.4) - 0.5;
+  vec3 macroTint = vec3(1.0 + macroVal * 0.055, 1.0 + macroVal * 0.045, 1.0 - macroVal * 0.035);
+
+  // 4. Perimeter apron: slightly deeper cooler turf with softened stripe contrast outside white lines
+  float outX = max(0.0, abs(wp.x) - uHalfL);
+  float outZ = max(0.0, abs(wp.y) - uHalfW);
+  float inApron = uApron > 0.05 ? smoothstep(0.0, 0.28, max(outX, outZ)) : 0.0;
+  vec3 effectiveStripe = mix(stripeTint, vec3(0.915, 0.940, 0.925), inApron * 0.85);
+
+  // 5. Subtle goal-mouth wear right in front of active regulation goals
+  float wear = 0.0;
+  if (uHasGoalNeg > 0.5) {
+    vec2 gNeg = vec2((wp.x + uHalfL - 2.0) / 3.8, wp.y / 4.2);
+    wear = max(wear, exp(-dot(gNeg, gNeg) * 1.45));
+  }
+  if (uHasGoalPos > 0.5) {
+    vec2 gPos = vec2((wp.x - uHalfL + 2.0) / 3.8, wp.y / 4.2);
+    wear = max(wear, exp(-dot(gPos, gPos) * 1.45));
+  }
+  wear *= (1.0 - inApron) * (0.65 + 0.35 * macro1);
+
+  diffuseColor.rgb *= microTex * effectiveStripe * macroTint;
+  vec3 wornColor = diffuseColor.rgb * vec3(1.10, 0.98, 0.82);
+  diffuseColor.rgb = mix(diffuseColor.rgb, wornColor, wear * 0.24);
+}`
+      );
+  };
+
+  return material;
+}
+
 function createRedGoalNetTexture(repeatU, repeatV) {
   if (typeof document === 'undefined') return null;
   const size = 64;
@@ -333,9 +576,14 @@ export class SceneRenderer {
     this.fieldGroup = new THREE.Group();
 
     const slabGeometry = new THREE.BoxGeometry(slabLength, thickness, slabWidth);
-    const slabMaterial = new THREE.MeshStandardMaterial({
-      color: Config.colors.fieldSurface,
-      roughness: 0.85
+    const maxAniso = this.renderer?.capabilities?.getMaxAnisotropy?.() ?? 8;
+    const slabMaterial = createHybridPitchMaterial({
+      length,
+      width,
+      apron,
+      hasGoals,
+      goalSides,
+      maxAnisotropy: maxAniso
     });
     const slabMesh = new THREE.Mesh(slabGeometry, slabMaterial);
     slabMesh.position.set(0, -thickness * 0.5, 0);

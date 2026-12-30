@@ -88,8 +88,8 @@ function selectQuantizedPassLevel(targetDist, distMult = 1.12) {
     long: 0.56,
     veryLong: 0.82
   };
-  const minSpeed = pCfg.passMinSpeed ?? 6.5;
-  const maxSpeed = pCfg.passMaxSpeed ?? 22.0;
+  const minSpeed = pCfg.passMinSpeed ?? 8.0;
+  const maxSpeed = pCfg.passMaxSpeed ?? 30.0;
 
   // Aim slightly past feet (~1.12x) or settle gently on running line (~1.03x)
   const desiredDist = Math.max(2.5, targetDist * distMult);
@@ -99,7 +99,7 @@ function selectQuantizedPassLevel(targetDist, distMult = 1.12) {
 
   for (const [key, charge] of Object.entries(levels)) {
     const speed = minSpeed + charge * (maxSpeed - minSpeed);
-    const estDist = estimatePassDistance(speed, 0.02).totalDist;
+    const estDist = estimatePassDistance(speed, 0.0).totalDist;
     const err = Math.abs(estDist - desiredDist);
     if (err < bestErr) {
       bestErr = err;
@@ -108,7 +108,7 @@ function selectQuantizedPassLevel(targetDist, distMult = 1.12) {
     }
   }
 
-  const chargeDur = Math.max(0.15, pCfg.kickChargeDuration ?? 0.375);
+  const chargeDur = Math.max(0.15, pCfg.kickChargeDuration ?? 0.25);
   return {
     level: bestKey,
     charge: bestCharge,
@@ -130,7 +130,7 @@ function selectQuantizedLoftPassLevel(targetDist, targetHeight = 1.80) {
     long: 0.56,
     veryLong: 0.82
   };
-  const minSpeed = pCfg.passMinSpeed ?? 6.5;
+  const minSpeed = pCfg.passMinSpeed ?? 8.0;
   const maxHighSpeed = pCfg.passMaxSpeedHigh ?? 44.0;
   const catchY = Math.max(0.45, Math.min(1.15, (Number(targetHeight) || 1.80) * 0.48));
   const desiredDist = Math.max(10.0, targetDist);
@@ -153,7 +153,7 @@ function selectQuantizedLoftPassLevel(targetDist, targetHeight = 1.80) {
     }
   }
 
-  const chargeDur = Math.max(0.15, pCfg.kickChargeDuration ?? 0.375);
+  const chargeDur = Math.max(0.15, pCfg.kickChargeDuration ?? 0.25);
   return {
     level: bestKey,
     charge: bestCharge,
@@ -610,8 +610,8 @@ export class CpuGamerActuator {
     const fwdBonus = Number.isFinite(opts.progress?.fwdBonus) ? opts.progress.fwdBonus : 0.0;
     const backPenalty = Number.isFinite(opts.progress?.backPenalty) ? opts.progress.backPenalty : 0.0;
     const teamSide = obs.teamSide || 1;
-    const minPassSpeed = pCfg.passMinSpeed ?? 6.5;
-    const maxPassSpeed = pCfg.passMaxSpeed ?? 22.0;
+    const minPassSpeed = pCfg.passMinSpeed ?? 8.0;
+    const maxPassSpeed = pCfg.passMaxSpeed ?? 30.0;
     const maxHighPassSpeed = pCfg.passMaxSpeedHigh ?? 44.0;
     const active = obs.activePlayer;
     if (!active) return null;
@@ -1157,7 +1157,7 @@ export class CpuGamerActuator {
     const minSpeed = pCfg.shootMinSpeed ?? 10.0;
     const maxSpeedTable = pCfg.shootMaxSpeedByStrength || [25.0, 27.5, 30.0, 32.5, 35.0];
     const refMaxSpeed = maxSpeedTable[2] ?? 30.0;
-    const chargeDur = Math.max(0.15, pCfg.kickChargeDuration ?? 0.375);
+    const chargeDur = Math.max(0.15, pCfg.kickChargeDuration ?? 0.25);
 
     const targets = [
       { id: 'center',      x: goalX, z: 0.0 },

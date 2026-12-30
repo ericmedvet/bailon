@@ -46,7 +46,9 @@ const halfW = 34.0;
     assert.equal(reg.get(p.id), p.default, `Initial value must equal default for ${p.id}`);
   }
   assert.equal(Config.ball.freePhysics.airDrag, 0.40);
-  assert.equal(Config.player.passMaxSpeed, 22.0);
+  assert.equal(Config.player.kickChargeDuration, 0.25);
+  assert.equal(Config.player.passMinSpeed, 8.0);
+  assert.equal(Config.player.passMaxSpeed, 30.0);
   assert.equal(Config.player.passMaxSpeedHigh, 44.0);
   assert.equal(Config.player.shootMaxSpeedByStrength[2], 30.0);
   reg.set('offballAgent.markZoneFraction', 45);
@@ -2059,13 +2061,29 @@ const halfW = 34.0;
   assert.equal(fCarrierHolds, null, 'Standing ball carrier knocking over challenger must NOT be a foul');
 
   // (e) Both fall: faster player commits the foul -> awarded to slower player's team
+  //     When neither has the ball, requires genuinely reckless closing speed (>=5.5) and clear speed gap (>=2.3)
   const fBoth = evaluateCollisionFoul({
     mannequinA: mA, mannequinB: mB, hadBallA: false, hadBallB: false,
-    speedA: 7.4, speedB: 5.8, falls: [{ mannequin: mA }, { mannequin: mB }]
+    speedA: 7.4, speedB: 4.5, vRelN: 6.5, falls: [{ mannequin: mA }, { mannequin: mB }]
   }, 'A', 'B');
   assert.equal(fBoth?.fouledTeam, 'B');
   assert.equal(fBoth?.offenderMannequin, mA);
   assert.equal(fBoth?.spot.x, 10.5);
+
+  // (e2) Off-ball moderate/50-50 mutual clashes -> NOT a foul (fewer accidental off-ball fouls!)
+  assert.equal(evaluateCollisionFoul({
+    mannequinA: mA, mannequinB: mB, hadBallA: false, hadBallB: false,
+    speedA: 6.8, speedB: 5.8, vRelN: 6.0, falls: [{ mannequin: mA }, { mannequin: mB }]
+  }, 'A', 'B'), null, 'Mutual off-ball 50/50 sprint clash (small speed gap) must NOT be a foul');
+  assert.equal(evaluateCollisionFoul({
+    mannequinA: mA, mannequinB: mB, hadBallA: false, hadBallB: false,
+    speedA: 4.2, speedB: 1.5, vRelN: 4.0, falls: [{ mannequin: mB }]
+  }, 'A', 'B'), null, 'Moderate-speed off-ball jog bump causing a fall must NOT be a foul');
+  const fOffBallReckless = evaluateCollisionFoul({
+    mannequinA: mA, mannequinB: mB, hadBallA: false, hadBallB: false,
+    speedA: 6.8, speedB: 1.0, vRelN: 6.2, falls: [{ mannequin: mB }]
+  }, 'A', 'B');
+  assert.equal(fOffBallReckless?.fouledTeam, 'B', 'Reckless full-sprint off-ball plow into stationary opponent MUST still be a foul');
 
   // (f) Both fall at equal speed without ball -> no foul
   assert.equal(evaluateCollisionFoul({
@@ -2760,12 +2778,24 @@ const halfW = 34.0;
   const cpuHighThrough = new CpuGamer(4);
   cpuHighThrough.reset(true);
   const obsHighThrough = {
-    ...mkThroughObs([
+    teamSide: 1,
+    hasTeamPossession: true,
+    teamHasBallControl: true,
+    activeHasBall: true,
+    ballPos: { x: 0, y: 0.11, z: 0 },
+    ballVel: { x: 0, z: 0 },
+    activePlayer: { id: 'CM1', x: 0, z: 0, heading: Math.atan2(29.0, 12.0), speed: 1.0, preferredFoot: 'right', technique: 4, isGk: false },
+    teammates: [
+      { id: 'CM1', x:  0.0, z:  0.0, vx: 1.0, vz: 0, heading: Math.atan2(29.0, 12.0), isGk: false, isBraking: false },
+      { id: 'RW1', x: 14.0, z: 12.0, vx: 6.8, vz: 0, heading: Math.PI * 0.5, isGk: false, isBraking: false, height: 1.80 }
+    ],
+    opponents: [
       { id: 'O_PRESS', x: -3.0, z: -1.0, vx: 0, vz: 0, isGk: false },
-      { id: 'O_MID',   x:  7.0, z:  2.0, vx: 0, vz: 0, isGk: false },
-      { id: 'O_MARK',  x:  6.2, z:  8.2, vx: 0, vz: 0, heading: Math.PI * 0.5, isGk: false }
-    ]),
-    activePlayer: { id: 'CM1', x: 0, z: 0, heading: Math.atan2(25.0, 7.0), speed: 1.0, preferredFoot: 'right', technique: 4, isGk: false }
+      { id: 'O_MID',   x:  9.0, z:  4.0, vx: 0, vz: 0, isGk: false },
+      { id: 'O_MARK',  x: 13.2, z: 13.2, vx: 0, vz: 0, heading: Math.PI * 0.5, isGk: false }
+    ],
+    fieldLength: 105,
+    fieldWidth: 68
   };
   let highLeadFired = false;
   let highLeadPulledBack = false;
@@ -2795,6 +2825,112 @@ const halfW = 34.0;
   cpuBlockedThrough.step(0.02, obsBlockedThrough);
   cpuBlockedThrough.step(0.45, obsBlockedThrough);
   assert.notEqual(cpuBlockedThrough.actuatorCode, 'Pa', 'CPU must reject running-line through-ball when defenders cover Q');
+}
+
+// 26. Steep high chest-trap variant SHH (S->Sb, W->Sb, W->Wb: >30 deg descent angle, deeper knees, ~20 deg back lean, raised arms & head)
+{
+  for (const [fromPose, toPose] of [['standing', 'standingBall'], ['walking', 'standingBall'], ['walking', 'walkingBall']]) {
+    const shCtrl = new DynamicPoseController(fromPose);
+    const shhCtrl = new DynamicPoseController(fromPose);
+    assert.equal(shCtrl.requestPose(toPose, { variant: 'high' }), true, `${fromPose}->${toPose} SH must start`);
+    assert.equal(shhCtrl.requestPose(toPose, { variant: 'highSteep' }), true, `${fromPose}->${toPose} SHH must start`);
+
+    const shhPrep = shhCtrl.update(shhCtrl.transition.duration * (shhCtrl.transition.contactT - 0.16));
+    const shMid = shCtrl.update(shCtrl.transition.duration * shCtrl.transition.contactT);
+    const shhMid = shhCtrl.update(shhCtrl.transition.duration * 0.16);
+
+    assert.ok(
+      (shhMid.pelvisPitch + shhMid.chestPitch) < (shMid.pelvisPitch + shMid.chestPitch) - 0.14,
+      `${fromPose}->${toPose} SHH must lean torso noticeably further back than SH`
+    );
+    assert.ok(
+      shhMid.leftKneePitch > shMid.leftKneePitch + 0.15,
+      `${fromPose}->${toPose} SHH must bend knees deeper than SH`
+    );
+    const shhPrepWorldUpDeg = -((shhPrep.pelvisPitch + shhPrep.chestPitch + shhPrep.headPitch) * 180) / Math.PI;
+    const shhContactWorldUpDeg = -((shhMid.pelvisPitch + shhMid.chestPitch + shhMid.headPitch) * 180) / Math.PI;
+    assert.ok(
+      Math.abs(shhPrepWorldUpDeg - 15) < 2.5,
+      `${fromPose}->${toPose} SHH gaze must rise rapidly to ~15° up on approach, got ${shhPrepWorldUpDeg.toFixed(1)}°`
+    );
+    assert.ok(
+      Math.abs(shhContactWorldUpDeg - 5) < 2.0,
+      `${fromPose}->${toPose} SHH gaze must drop cleanly to ~5° up at contact, got ${shhContactWorldUpDeg.toFixed(1)}°`
+    );
+    assert.ok(
+      shhMid.leftShoulderPitch < -0.75 && shhMid.rightShoulderPitch < -0.75,
+      `${fromPose}->${toPose} SHH must raise arms forward toward shoulder height, got ${shhMid.leftShoulderPitch.toFixed(2)}`
+    );
+  }
+
+  // CollisionEngine automatic SH (shallow 15 deg drop) vs SHH (steep 45 deg drop) selection on S->Sb & W->Wb
+  const ce = new CollisionEngine();
+  const mkCatcher = (id, pose) => {
+    const pc = new DynamicPoseController(pose);
+    return {
+      visible: true,
+      spawnConfig: { id },
+      heading: 0,
+      rootPosition: { x: 0, y: 0, z: 0 },
+      dimensions: pc.bodyDimensions,
+      physique: Config.defaultPhysique,
+      poseController: pc,
+      strength: 3,
+      technique: 4,
+      lastTranslationalSpeed: pose === 'walking' ? 1.56 : 0,
+      getCollisionProxy() {
+        return { x: 0, z: 0, radius: 0.26, yMin: 0, yMax: this.dimensions.totalHeight };
+      },
+      getHorizontalVelocity(out = { x: 0, y: 0, z: 0 }) {
+        out.x = 0; out.y = 0; out.z = this.lastTranslationalSpeed;
+        return out;
+      },
+      applyCollisionImpulse() {}
+    };
+  };
+  const mkDropBall = (vy, vz) => ({
+    enabled: true,
+    mode: 'free',
+    radius: 0.11,
+    kickIgnoreTimer: 0,
+    lastKickerId: 'OTHER',
+    prevFreePosition: { x: 0, y: 1.50, z: 0.75 },
+    hasPrevFreePos: true,
+    freePosition: { x: 0, y: 1.25, z: 0.40 },
+    freeVelocity: { x: 0, y: vy, z: vz },
+    captureByMannequin() { this.mode = 'in-control'; }
+  });
+
+  // Shallow 15 deg descending ball -> SH
+  const mShallow = mkCatcher('CATCH_SH', 'standing');
+  const evShallow = ce.resolveBallMannequinCollisions(mkDropBall(-2.1, -8.0), [mShallow], 0.016);
+  assert.equal(evShallow.length, 1);
+  assert.equal(evShallow[0].variantCode, 'SH', 'High ball descending at ~15 deg (<=30 deg) must trigger SH');
+
+  // Steep 45 deg descending ball on S -> SHH
+  const mSteepS = mkCatcher('CATCH_SHH_S', 'standing');
+  const evSteepS = ce.resolveBallMannequinCollisions(mkDropBall(-7.0, -7.0), [mSteepS], 0.016);
+  assert.equal(evSteepS.length, 1);
+  assert.equal(evSteepS[0].variantCode, 'SHH', 'High ball descending at 45 deg (>30 deg) on S must trigger SHH');
+
+  // Steep 45 deg descending ball on W -> SHH (W->Wb)
+  const mSteepW = mkCatcher('CATCH_SHH_W', 'walking');
+  const evSteepW = ce.resolveBallMannequinCollisions(mkDropBall(-7.0, -7.0), [mSteepW], 0.016);
+  assert.equal(evSteepW.length, 1);
+  assert.equal(evSteepW[0].variantCode, 'SHH', 'High ball descending at 45 deg (>30 deg) on W must trigger SHH');
+
+  // Goalkeeper standing-tackle protection: a clean high-Q frontal tackle that knocks a GK down MUST be a foul
+  const gkTackleRes = resolveStandingTackleContact({
+    tackler: { x: 0, z: 0.55, heading: Math.PI, speed: 6.8, vx: 0, vz: -6.8, strength: 5, preferredFoot: 'right', hipHeight: 0.92 },
+    target:  { x: 0, z: 0.0,  heading: 0,       speed: 0.0, vx: 0, vz:  0.0, strength: 1, technique: 1, isGk: true },
+    targetHasBall: true,
+    ballWorldPos: { x: 0, y: 0.11, z: 0.25 },
+    tackleSide: 'right',
+    fromPose: 'running'
+  });
+  assert.ok(gkTackleRes && gkTackleRes.fallPose !== null, 'Strong sprint tackle on weak GK must trigger a fall');
+  assert.equal(gkTackleRes.isFoul, true, 'Any standing tackle that knocks the goalkeeper down must ALWAYS be a foul');
+  assert.equal(gkTackleRes.outcome, 'miss', 'Foul tackle knocking down GK must not award a clean steal');
 }
 
 console.log('[PASS] Gameplay, ParamRegistry, goal physics & OffballAgent/CpuGamer/MatchRules/Tackle/Formations unit tests OK');

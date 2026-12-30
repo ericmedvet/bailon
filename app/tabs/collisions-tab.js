@@ -293,7 +293,7 @@ export class CollisionsTab {
       this.soundEngine.emit({
         type: ev.controlled ? SOUND_EVENTS.BALL_CONTROL : SOUND_EVENTS.BALL_REBOUND,
         energy,
-        isHigh: ev.variantCode === 'SH',
+        isHigh: ev.variantCode === 'SH' || ev.variantCode === 'SHH',
         position: { x: pos?.x || 0, y: ev.ballHeight ?? pos?.y ?? 0.5, z: pos?.z || 0 }
       });
     }

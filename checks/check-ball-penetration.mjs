@@ -210,15 +210,7 @@ function evalTransitionBallLocal(tr, d, prefFoot = 'right') {
   const legScale = d.hipHeight / REFERENCE_LEG_LENGTH;
 
   if (tr.customCurve === 'firstTouchKick' || tr.customCurve === 'firstTouchRunKick') {
-    let strikeLiftY = 0;
-    if (tr.customCurve === 'firstTouchRunKick' && tr.jumpApex > 0) {
-      const kickStartTime = Math.max(0, (tr.approachDuration || 0) - (tr.windupDuration || 0));
-      const kickSpan = Math.max(0.05, tr.duration - kickStartTime);
-      const contactU = (tr.windupDuration || 0) / kickSpan;
-      const airU = Math.max(0, Math.min(1, (contactU - 0.28) / (0.80 - 0.28)));
-      strikeLiftY = tr.jumpApex * legScale * Math.sin(airU * Math.PI) * 0.86;
-    }
-    const strikeLocal = [footX, r + strikeLiftY, footZ + r + 0.06];
+    const strikeLocal = [footX, r, footZ + r + 0.06];
     const approachDur = Math.max(0.05, tr.approachDuration || tr.windupDuration || 0.45);
     if (tr.elapsed < approachDur) {
       const dist = tr.transitionConfig?.approachDistance ?? 5.0;
@@ -256,16 +248,24 @@ function evalTransitionBallLocal(tr, d, prefFoot = 'right') {
     const angleRad = tr.angleRad ?? 0;
     const hc = tr.heightConfig || {};
     const arrX = dist * Math.sin(angleRad), arrZ = dist * Math.cos(angleRad);
-    if (tr.variant === 'high') {
+    if (tr.variant === 'high' || tr.variant === 'highSteep') {
+      const isSteep = tr.variant === 'highSteep';
       const contactT = tr.contactT ?? 0.46;
-      const arrY = typeof hc.heightMult === 'number' ? d.totalHeight * hc.heightMult : d.hipHeight * (hc.hipMult ?? 1.12);
-      const arrival = [arrX, Math.max(r, arrY), arrZ];
-      const chest = [0, d.hipHeight + d.pelvisHeight * 0.65 + d.chestHeight * 0.68, d.torsoDepth * 0.5 + r + 0.05];
-      const dropFwd = tr.toPose === 'runningBall' ? 0.56 : tr.toPose === 'joggingBall' ? 0.48 : 0.24;
+      const arrY = isSteep
+        ? d.totalHeight * 2.15
+        : (typeof hc.heightMult === 'number' ? d.totalHeight * hc.heightMult : d.hipHeight * (hc.hipMult ?? 1.12));
+      const arcH = isSteep ? 0.95 : (hc.arc ?? 0.55);
+      const arrival = [isSteep ? arrX * 0.62 : arrX, Math.max(r, arrY), isSteep ? arrZ * 0.62 : arrZ];
+      const chest = [
+        0,
+        d.hipHeight + d.pelvisHeight * (isSteep ? 0.52 : 0.65) + d.chestHeight * (isSteep ? 0.64 : 0.68),
+        d.torsoDepth * 0.5 + r + (isSteep ? 0.08 : 0.05)
+      ];
+      const dropFwd = tr.toPose === 'runningBall' ? 0.56 : tr.toPose === 'joggingBall' ? 0.48 : (tr.toPose === 'walkingBall' && isSteep ? 0.40 : 0.24);
       const dropPt = [footX * 0.85, r, footZ + r + dropFwd * legScale];
       if (rawT <= contactT) {
         const u = rawT / Math.max(0.001, contactT);
-        return [lerp(arrival[0], chest[0], u), lerp(arrival[1], chest[1], u) + (hc.arc ?? 0.55) * Math.sin(u * Math.PI), lerp(arrival[2], chest[2], u)];
+        return [lerp(arrival[0], chest[0], u), lerp(arrival[1], chest[1], u) + arcH * Math.sin(u * Math.PI), lerp(arrival[2], chest[2], u)];
       }
       const dropEndT = contactT + Math.max(0.001, 1 - contactT) * 0.70;
       if (rawT <= dropEndT) {

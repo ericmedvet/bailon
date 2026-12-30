@@ -356,24 +356,32 @@ export class Ball {
     const arrivalX = distance * Math.sin(angleRad);
     const arrivalZ = distance * Math.cos(angleRad);
 
-    if (variant === 'high') {
+    if (variant === 'high' || variant === 'highSteep') {
+      const isSteep = variant === 'highSteep';
       const contactT = tr.contactT ?? 0.46;
-      const defaultArrivalY = typeof heightCfg.heightMult === 'number'
-        ? d.totalHeight * heightCfg.heightMult
-        : d.hipHeight * (heightCfg.hipMult ?? 1.12);
-      const arcHeight = heightCfg.arc ?? 0.55;
+      const defaultArrivalY = isSteep
+        ? d.totalHeight * 2.15
+        : (typeof heightCfg.heightMult === 'number'
+          ? d.totalHeight * heightCfg.heightMult
+          : d.hipHeight * (heightCfg.hipMult ?? 1.12));
+      const arcHeight = isSteep ? 0.95 : (heightCfg.arc ?? 0.55);
 
       const arrival = tr.arrivalLocalPos
         ? new THREE.Vector3(tr.arrivalLocalPos.x, tr.arrivalLocalPos.y, tr.arrivalLocalPos.z)
-        : new THREE.Vector3(arrivalX, Math.max(this.radius, defaultArrivalY), arrivalZ);
+        : new THREE.Vector3(
+            isSteep ? arrivalX * 0.62 : arrivalX,
+            Math.max(this.radius, defaultArrivalY),
+            isSteep ? arrivalZ * 0.62 : arrivalZ
+          );
       const chestContact = new THREE.Vector3(
         0,
-        d.hipHeight + d.pelvisHeight * 0.65 + d.chestHeight * 0.68,
-        d.torsoDepth * 0.5 + this.radius + 0.05
+        d.hipHeight + d.pelvisHeight * (isSteep ? 0.52 : 0.65) + d.chestHeight * (isSteep ? 0.64 : 0.68),
+        d.torsoDepth * 0.5 + this.radius + (isSteep ? 0.08 : 0.05)
       );
       const dropForward =
         tr.toPose === 'runningBall' ? 0.56 :
-        tr.toPose === 'joggingBall' ? 0.48 : 0.24;
+        tr.toPose === 'joggingBall' ? 0.48 :
+        (tr.toPose === 'walkingBall' && isSteep) ? 0.40 : 0.24;
       const dropPoint = new THREE.Vector3(
         footAnchorLocal.x * 0.85,
         this.radius,
@@ -641,22 +649,10 @@ export class Ball {
     const tr = poseController.transition;
     if (tr.customCurve === 'firstTouchKick' || tr.customCurve === 'firstTouchRunKick') {
       const footAnchorLocal = this.owner.getPreferredFootLocalAnchor();
-      const d = this.owner.dimensions;
-      const legScale = d.hipHeight / REFERENCE_LEG_LENGTH;
-      // For airborne R -> R volleys, meet the kicking foot at its mid-air jump height
-      let strikeLiftY = 0;
-      if (tr.customCurve === 'firstTouchRunKick' && tr.jumpApex > 0) {
-        const kickStartTime = Math.max(0, (tr.approachDuration || 0) - (tr.windupDuration || 0));
-        const kickSpan = Math.max(0.05, tr.duration - kickStartTime);
-        const contactU = (tr.windupDuration || 0) / kickSpan;
-        const takeoffU = 0.28;
-        const landU = 0.80;
-        const airU = Math.max(0, Math.min(1, (contactU - takeoffU) / (landU - takeoffU)));
-        strikeLiftY = tr.jumpApex * legScale * Math.sin(airU * Math.PI) * 0.86;
-      }
+      // In-stride R -> R strikes meet the ball cleanly at ground/ankle level (any small hop happens post-strike)
       const strikeLocal = new THREE.Vector3(
         footAnchorLocal.x,
-        this.radius + strikeLiftY,
+        this.radius,
         footAnchorLocal.z + this.radius + 0.06
       );
       const approachDuration = Math.max(0.05, tr.approachDuration || tr.windupDuration || 0.45);

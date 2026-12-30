@@ -1407,7 +1407,8 @@ export class TacticsTab {
             vx: Math.sin(om.heading) * oSpd,
             vz: Math.cos(om.heading) * oSpd,
             strength: om.strength,
-            technique: om.technique
+            technique: om.technique,
+            isGk: target.role.line === 'gk'
           },
           targetHasBall,
           ballWorldPos: ballPos,
@@ -1618,7 +1619,7 @@ export class TacticsTab {
         this.soundEngine.emit({
           type: ev.controlled ? SOUND_EVENTS.BALL_CONTROL : SOUND_EVENTS.BALL_REBOUND,
           energy,
-          isHigh: ev.variantCode === 'SH',
+          isHigh: ev.variantCode === 'SH' || ev.variantCode === 'SHH',
           position: {
             x: this.ballWorldPos.x,
             y: ev.ballHeight ?? 0.35,

@@ -195,14 +195,14 @@ export function solveIdealPassSpeed(
   targetDist,
   elevRad = 0,
   loftFactor = 0,
-  minSpeed = 6.5,
-  maxSpeed = 22.0,
+  minSpeed = 8.0,
+  maxSpeed = 30.0,
   targetHeight = 1.80,
   groundDistMult = 1.12
 ) {
   const d = Math.max(0.5, Number(targetDist) || 0.5);
-  const loBound = Math.max(1.0, Number(minSpeed) || 6.5);
-  const hiBound = Math.max(loBound, Number(maxSpeed) || 22.0);
+  const loBound = Math.max(1.0, Number(minSpeed) || 8.0);
+  const hiBound = Math.max(loBound, Number(maxSpeed) || 30.0);
   const loft = Math.max(0, Math.min(1, Number(loftFactor) || 0));
   const isAerial = elevRad > 0.06 && loft > 0.12;
   const catchY = Math.max(0.45, Math.min(1.15, (Number(targetHeight) || 1.80) * 0.48));
@@ -330,8 +330,8 @@ export function computeAssistedKickHeading({
   totalSpeed,
   elevRad = 0,
   loftFactor = 0,
-  minSpeed = Config.player?.passMinSpeed ?? 6.5,
-  maxSpeed = Config.player?.passMaxSpeed ?? 22.0,
+  minSpeed = Config.player?.passMinSpeed ?? 8.0,
+  maxSpeed = Config.player?.passMaxSpeed ?? 30.0,
   technique = Config.sport?.defaultTechnique ?? 3,
   teammates = [],
   targetGoal = null,
@@ -1347,7 +1347,7 @@ export class PlayerController {
         this.#updateChargeAim(input);
 
         if (stillHolding) {
-          const chargeDur = Math.max(0.15, pCfg.kickChargeDuration ?? 0.375);
+          const chargeDur = Math.max(0.15, pCfg.kickChargeDuration ?? 0.25);
           this.chargeLevel = Math.min(1.0, this.chargeLevel + dt / chargeDur);
           m.heading = this.lockedHeading;
         } else {
@@ -1493,7 +1493,7 @@ export class PlayerController {
           }
 
           if (stillHolding) {
-            const chargeDur = Math.max(0.15, pCfg.kickChargeDuration ?? 0.375);
+            const chargeDur = Math.max(0.15, pCfg.kickChargeDuration ?? 0.25);
             this.chargeLevel = Math.min(1.0, this.chargeLevel + dt / chargeDur);
             if (this.firstTouchAimLocked) {
               m.heading = this.lockedHeading;
@@ -1714,8 +1714,8 @@ export class PlayerController {
 
     let kickSpeedKey;
     let totalSpeed;
-    const minPassSpeed = pCfg.passMinSpeed ?? 6.5;
-    let maxPassSpeed = pCfg.passMaxSpeed ?? 22.0;
+    const minPassSpeed = pCfg.passMinSpeed ?? 8.0;
+    let maxPassSpeed = pCfg.passMaxSpeed ?? 30.0;
     if (isShoot) {
       kickSpeedKey = charge >= 0.45 ? 'H' : 'M';
       const maxTable = pCfg.shootMaxSpeedByStrength || [25.0, 27.5, 30.0, 32.5, 35.0];
@@ -1723,7 +1723,7 @@ export class PlayerController {
       totalSpeed = lerp(pCfg.shootMinSpeed ?? 10.0, maxShoot, charge);
     } else {
       kickSpeedKey = charge >= 0.60 ? 'M' : 'L';
-      const maxPassLow = pCfg.passMaxSpeed ?? 22.0;
+      const maxPassLow = pCfg.passMaxSpeed ?? 30.0;
       const maxPassHigh = pCfg.passMaxSpeedHigh ?? 44.0;
       maxPassSpeed = lerp(maxPassLow, maxPassHigh, Math.max(0, Math.min(1, loftFactor || 0)));
       totalSpeed = lerp(minPassSpeed, maxPassSpeed, charge);

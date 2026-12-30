@@ -634,7 +634,7 @@ export class PlayTab {
             this.soundEngine.emit({
               type: ev.controlled ? SOUND_EVENTS.BALL_CONTROL : SOUND_EVENTS.BALL_REBOUND,
               energy,
-              isHigh: ev.variantCode === 'SH',
+              isHigh: ev.variantCode === 'SH' || ev.variantCode === 'SHH',
               position: { x: mPos.x, y: ev.ballHeight ?? 0.5, z: mPos.z }
             });
           }

@@ -684,7 +684,9 @@ export class DynamicPoseController {
   #evaluateTrapToStandingBall(fromState, toState, t, tr) {
     const d = this.bodyDimensions;
     const variant = tr.variant || 'low';
-    const contactT = tr.contactT ?? (variant === 'high' ? 0.46 : 0.50);
+    const isChestTrap = variant === 'high' || variant === 'highSteep';
+    const isSteepChest = variant === 'highSteep';
+    const contactT = tr.contactT ?? (isChestTrap ? 0.46 : 0.50);
     const settleToStance = smoothstep(Math.min(1, t / Math.max(0.15, contactT)));
     const base = lerpPoseState(fromState, toState, settleToStance);
     const speedFactor = Math.min(1, (fromState.translationalSpeed || 0) / 4.0);
@@ -705,7 +707,7 @@ export class DynamicPoseController {
 
     const brakeBrace = speedFactor * Math.sin(Math.min(1, t / Math.max(0.2, contactT + 0.15)) * Math.PI);
 
-    if (variant === 'high') {
+    if (isChestTrap) {
       const prepLead = Math.min(contactT, 0.36 / Math.max(tr.duration, 0.2));
       const prepStart = Math.max(0, contactT - prepLead);
       const afterContact = Math.max(0.05, 1 - contactT);
@@ -715,15 +717,52 @@ export class DynamicPoseController {
       const absorb = Math.sin(Math.min(1, Math.max(0, (t - contactT) / (afterContact * 0.42))) * Math.PI);
       const footTap = Math.sin(Math.min(1, Math.max(0, (t - (contactT + afterContact * 0.46)) / (afterContact * 0.48))) * Math.PI);
 
-      const pelvisPitch = base.pelvisPitch - 0.15 * open - 0.06 * absorb - 0.05 * brakeBrace;
-      const chestPitch = base.chestPitch - 0.18 * open - 0.08 * absorb - 0.05 * brakeBrace;
-      const standKnee = base.leftKneePitch + 0.18 * open + 0.10 * absorb + 0.14 * brakeBrace;
-      const standHip = base.leftHipPitch + 0.08 * open + 0.06 * absorb + 0.08 * brakeBrace;
+      // SHH (steep >30° descending ball): deeper bent knees, ~20° backward torso lean, head tilted upward
+      // tracking the falling ball, and arms extended forward with hands lifted near shoulder height.
+      const pelvisPitch = isSteepChest
+        ? (base.pelvisPitch - 0.22 * open - 0.08 * absorb - 0.05 * brakeBrace)
+        : (base.pelvisPitch - 0.15 * open - 0.06 * absorb - 0.05 * brakeBrace);
+      const chestPitch = isSteepChest
+        ? (base.chestPitch - 0.34 * open - 0.10 * absorb - 0.05 * brakeBrace)
+        : (base.chestPitch - 0.18 * open - 0.08 * absorb - 0.05 * brakeBrace);
+      const standKnee = isSteepChest
+        ? (base.leftKneePitch + 0.44 * open + 0.18 * absorb + 0.14 * brakeBrace)
+        : (base.leftKneePitch + 0.18 * open + 0.10 * absorb + 0.14 * brakeBrace);
+      const standHip = isSteepChest
+        ? (base.leftHipPitch + 0.22 * open + 0.10 * absorb + 0.08 * brakeBrace)
+        : (base.leftHipPitch + 0.08 * open + 0.06 * absorb + 0.08 * brakeBrace);
       const spread = base.leftHipRoll;
 
       const prefHip = standHip + 0.22 * footTap;
       const prefKnee = standKnee + 0.10 * footTap;
       const standingPelvisY = computeStandingPelvisOffsetY(pelvisPitch, standHip, standKnee, spread);
+
+      // World-space gaze curve for SHH: rises rapidly to +15° up on steep ball approach, drops rapidly
+      // to +5° up by chest contact, then returns slowly to natural base gaze by transition end.
+      let headPitch;
+      if (isSteepChest) {
+        const uPrep = Math.max(0, Math.min(1, (t - prepStart) / Math.max(0.05, contactT - prepStart)));
+        const uPost = Math.max(0, Math.min(1, (t - contactT) / afterContact));
+        const gazeIn = smoothstep(Math.min(1, uPrep / 0.35));
+        const gazeOut = 1 - smoothstep(Math.max(0, (uPost - 0.22) / 0.78));
+        const gazeEnv = gazeIn * gazeOut;
+        const dropTo5 = smoothstep(Math.max(0, (uPrep - 0.48) / 0.52));
+        const targetUpRad = lerp((15 * Math.PI) / 180, (5 * Math.PI) / 180, dropTo5);
+        const worldCompensatedLocal = -targetUpRad - (pelvisPitch + chestPitch);
+        headPitch = lerp(base.headPitch, worldCompensatedLocal, gazeEnv);
+      } else {
+        headPitch = base.headPitch + 0.14 * open + 0.06 * absorb + 0.20 * footTap;
+      }
+
+      const shoulderPitch = isSteepChest
+        ? lerp(base.leftShoulderPitch, -1.02, open) - 0.08 * absorb
+        : (base.leftShoulderPitch - 0.22 * open);
+      const shoulderRollDelta = isSteepChest
+        ? (0.46 * open + 0.10 * absorb)
+        : (0.38 * open + 0.10 * absorb);
+      const elbowPitch = isSteepChest
+        ? lerp(base.leftElbowPitch, 0.56, open) + 0.10 * absorb
+        : (base.leftElbowPitch - 0.16 * open);
 
       return {
         ...base,
@@ -732,17 +771,17 @@ export class DynamicPoseController {
         pelvisYaw: base.pelvisYaw * (1 - open) - 0.06 * prefSign * footTap,
         chestPitch,
         chestYaw: base.chestYaw * (1 - open),
-        headPitch: base.headPitch + 0.14 * open + 0.06 * absorb + 0.20 * footTap,
+        headPitch,
         leftHipPitch: isLeftPreferred ? prefHip : standHip,
         leftKneePitch: isLeftPreferred ? prefKnee : standKnee,
         rightHipPitch: isLeftPreferred ? standHip : prefHip,
         rightKneePitch: isLeftPreferred ? standKnee : prefKnee,
-        leftShoulderPitch: base.leftShoulderPitch - 0.22 * open,
-        leftShoulderRoll: base.leftShoulderRoll + 0.38 * open + 0.10 * absorb,
-        leftElbowPitch: base.leftElbowPitch - 0.16 * open,
-        rightShoulderPitch: base.rightShoulderPitch - 0.22 * open,
-        rightShoulderRoll: base.rightShoulderRoll - 0.38 * open - 0.10 * absorb,
-        rightElbowPitch: base.rightElbowPitch - 0.16 * open,
+        leftShoulderPitch: shoulderPitch,
+        leftShoulderRoll: base.leftShoulderRoll + shoulderRollDelta,
+        leftElbowPitch: elbowPitch,
+        rightShoulderPitch: shoulderPitch,
+        rightShoulderRoll: base.rightShoulderRoll - shoulderRollDelta,
+        rightElbowPitch: elbowPitch,
         flatFootBlend: lerp(fromState.flatFootBlend, 1.0, settleToStance),
         translationalSpeed
       };
@@ -1567,107 +1606,68 @@ export class DynamicPoseController {
   }
 
   #evaluateFirstTouchRunKick(fromState, targetState, t, tr) {
-    const d = this.bodyDimensions;
     const legScale = this.#getLegScale();
     const kickType = tr.kickType || 'soft';
-    const contactT = tr.contactT ?? 0.49;
-    const jumpApex = (tr.jumpApex ?? 0.36) * legScale;
+    const contactT = tr.contactT ?? 0.45;
+    const jumpApex = (tr.jumpApex ?? 0.06) * legScale;
     const isLeftPreferred = this.preferredFoot === 'left';
     const prefSign = isLeftPreferred ? 1 : -1;
     const prefSide = isLeftPreferred ? 'left' : 'right';
     const standSide = isLeftPreferred ? 'right' : 'left';
 
-    // Distinct 4-beat airborne volley timing over t in [0, 1] with strict C0 continuity across all boundaries:
-    // 1. Extended forward gather stride & knee-bend takeoff on non-kicking foot (0.00 -> takeoffT)
-    // 2. Airborne windup (takeoffT -> contactT)
-    // 3. Airborne strike & follow-through (contactT -> landT)
-    // 4. Landing absorption cushion & resume running (landT -> 1.00)
-    const takeoffT = 0.28;
-    const landT = 0.80;
-    const gatherU = Math.min(1, t / takeoffT);
-    const gatherEntry = smoothstep(Math.min(1, t / 0.16));
-    const gatherExit = 1 - smoothstep((t - takeoffT * 0.78) / 0.12);
-    const gatherBlend = gatherEntry * gatherExit;
-    const crouchEnv = t < takeoffT ? Math.sin(gatherU * Math.PI) : 0;
-    const airU = t <= takeoffT ? 0 : t >= landT ? 1 : (t - takeoffT) / (landT - takeoffT);
-    const airEnv = t > takeoffT && t < landT ? Math.sin(airU * Math.PI) : 0;
-    const landU = t <= landT ? 0 : Math.min(1, (t - landT) / (1 - landT));
-    const landCushionEnv = t > landT ? Math.sin(landU * Math.PI) : 0;
-
-    // Kick swing envelopes mapped cleanly from takeoff into landing
-    const kickStartT = takeoffT * 0.65;
-    const kickT = t <= kickStartT ? 0 : (t - kickStartT) / Math.max(0.05, 1 - kickStartT);
-    const mappedContactT = (contactT - kickStartT) / Math.max(0.05, 1 - kickStartT);
+    // Credible grounded in-stride sprint strike (R -> R) with strict C0 continuity:
+    //   1. Plant & load (0.00 -> contactT): non-kicking foot plants firmly beside the ball while
+    //      torso leans slightly over the ball and the strong leg cocks & whips cleanly through impact.
+    //   2. Follow-through skip (contactT -> landT): pure grounded stride on KPa (jumpApex = 0),
+    //      or a brief, low, natural athletic follow-through hop (6-13 cm) on KS / KPo after impact.
+    //   3. Stride recovery (landT -> 1.00): smooth weight transfer straight back into full sprint R.
     const baseKick = this.#evaluateReleaseBall(
       fromState,
       targetState,
-      kickT,
-      { ...tr, contactT: mappedContactT, extraOppArmLift: true },
+      t,
+      { ...tr, contactT, extraOppArmLift: true },
       true
     );
 
-    const jumpScale = kickType === 'power' ? 1.0 : kickType === 'soft' ? 0.68 : 0.40;
+    const powerScale = kickType === 'power' ? 1.0 : kickType === 'soft' ? 0.55 : 0.0;
+    const hopStartT = Math.min(0.70, contactT + 0.04);
+    const landT = Math.min(0.88, hopStartT + (kickType === 'power' ? 0.34 : 0.28));
+
+    const plantEnv = t <= contactT
+      ? Math.sin(Math.min(1, t / Math.max(0.08, contactT)) * Math.PI)
+      : 0;
+    const hopU = (t <= hopStartT || t >= landT)
+      ? 0
+      : (t - hopStartT) / Math.max(0.05, landT - hopStartT);
+    const hopEnv = (jumpApex > 1e-4 && t > hopStartT && t < landT) ? Math.sin(hopU * Math.PI) : 0;
+    const landU = t <= landT ? 0 : Math.min(1, (t - landT) / Math.max(0.05, 1 - landT));
+    const landEnv = (jumpApex > 1e-4 && t > landT) ? Math.sin(landU * Math.PI) : 0;
 
     const standHipKey = `${standSide}HipPitch`;
     const standKneeKey = `${standSide}KneePitch`;
     const standAnkleKey = `${standSide}AnklePitch`;
     const standFlatKey = `${standSide}FlatFootBlend`;
 
-    const prefHipKey = `${prefSide}HipPitch`;
-    const prefKneeKey = `${prefSide}KneePitch`;
+    // Keep plant leg grounded during strike, then trail naturally with a mild knee bend during any post-strike hop
+    const standHip = baseKick[standHipKey] - (0.14 + 0.14 * powerScale) * hopEnv;
+    const standKnee = baseKick[standKneeKey] + (0.10 + 0.10 * powerScale) * plantEnv + (0.28 + 0.18 * powerScale) * hopEnv + 0.18 * landEnv;
+    const standAnkle = baseKick[standAnkleKey] - (0.22 + 0.12 * powerScale) * hopEnv;
 
-    // Non-kicking leg (standSide): smooth continuous curve from fromState -> extended forward plant
-    // -> knee-bend load -> takeoff push-off -> mid-air tuck -> landing absorption -> targetState
-    const takeoffHip = 0.24;
-    const takeoffKnee = 0.28;
-    const takeoffAnkle = -0.32;
+    // Slight forward athletic lean over the ball on strike, brief low hop lift after contact
+    const pelvisPitch = baseKick.pelvisPitch + (0.06 + 0.04 * powerScale) * plantEnv + 0.05 * landEnv;
+    const chestPitch = baseKick.chestPitch + (0.07 + 0.05 * powerScale) * plantEnv + 0.05 * landEnv;
+    const plantDip = (0.025 + 0.020 * powerScale) * legScale * plantEnv;
+    const landDip = (0.025 + 0.020 * powerScale) * legScale * landEnv;
+    const pelvisOffsetY = baseKick.pelvisOffsetY - plantDip + jumpApex * hopEnv - landDip;
 
-    const gatherPlantHip = lerp(1.36 + 0.08 * jumpScale, takeoffHip, smoothstep((gatherU - 0.34) / 0.66));
-    const loadKneeBell = Math.sin(Math.max(0, Math.min(1, (gatherU - 0.30) / 0.66)) * Math.PI);
-    const gatherPlantKnee = lerp(0.14, takeoffKnee, gatherU) + (0.86 + 0.20 * jumpScale) * loadKneeBell;
-    const gatherPlantAnkle = lerp(0.18, takeoffAnkle, smoothstep((gatherU - 0.56) / 0.44));
-
-    const airTuckHip = kickType === 'power' ? 0.42 : kickType === 'soft' ? 0.28 : 0.20;
-    const airTuckKnee = kickType === 'power' ? 1.50 : kickType === 'soft' ? 1.24 : 0.96;
-
-    // Post-takeoff baseline starts at exact takeoff values (zero jump at t = takeoffT!) and blends to targetState by landing
-    const postTakeoffT = t <= takeoffT ? 0 : smoothstep((t - takeoffT) / (1 - takeoffT));
-    const standBaseHip = lerp(takeoffHip, targetState[standHipKey], postTakeoffT);
-    const standBaseKnee = lerp(takeoffKnee, targetState[standKneeKey], postTakeoffT);
-    const standBaseAnkle = lerp(takeoffAnkle, targetState[standAnkleKey], postTakeoffT);
-
-    const standHip = t < takeoffT
-      ? lerp(fromState[standHipKey], gatherPlantHip, gatherEntry)
-      : lerp(standBaseHip, airTuckHip, airEnv);
-    const standKnee = t < takeoffT
-      ? lerp(fromState[standKneeKey], gatherPlantKnee, gatherEntry)
-      : lerp(standBaseKnee, airTuckKnee, airEnv) + (0.42 + 0.16 * jumpScale) * landCushionEnv;
-    const standAnkle = t < takeoffT
-      ? lerp(fromState[standAnkleKey], gatherPlantAnkle, gatherEntry)
-      : lerp(standBaseAnkle, -0.34, airEnv);
-
-    // Kicking leg (prefSide): smoothly trails behind during gather stride, then runs the airborne kick
-    const gatherTrailHip = -0.52 - 0.14 * jumpScale;
-    const gatherTrailKnee = 1.02 + 0.16 * jumpScale;
-    const prefHip = lerp(baseKick[prefHipKey], gatherTrailHip, gatherBlend * 0.85);
-    const prefKnee = lerp(baseKick[prefKneeKey], gatherTrailKnee, gatherBlend * 0.85) + 0.24 * landCushionEnv;
-
-    const pelvisPitch = baseKick.pelvisPitch + (0.10 + 0.05 * jumpScale) * crouchEnv + 0.08 * landCushionEnv;
-    const chestPitch = baseKick.chestPitch + (0.12 + 0.05 * jumpScale) * crouchEnv + 0.08 * landCushionEnv;
-
-    // Smooth crouch dip (bounded so pelvis never drops abruptly) + parabolic jump lift + landing cushion
-    const airBaseY = lerp(fromState.pelvisOffsetY, targetState.pelvisOffsetY, smoothstep(t));
-    const crouchDip = (0.10 + 0.06 * jumpScale) * legScale * Math.sin(Math.max(0, Math.min(1, (gatherU - 0.22) / 0.72)) * Math.PI);
-    const landPelvisDrop = (0.07 + 0.05 * jumpScale) * legScale * landCushionEnv;
-    const pelvisOffsetY = airBaseY - crouchDip + jumpApex * airEnv - landPelvisDrop;
+    // Keep forward sprint momentum continuous across the strike (brief ~10% plant check, no mid-air stall)
+    const runSpeed = targetState.translationalSpeed || fromState.translationalSpeed || 6.8 * legScale;
+    const translationalSpeed = runSpeed * (0.94 - (0.08 + 0.04 * powerScale) * plantEnv - 0.06 * landEnv);
 
     const oppSide = isLeftPreferred ? 'right' : 'left';
     const oppSign = -prefSign;
     const oppPitchKey = `${oppSide}ShoulderPitch`;
     const oppRollKey = `${oppSide}ShoulderRoll`;
-
-    const runSpeed = targetState.translationalSpeed || fromState.translationalSpeed || 5.0 * legScale;
-    const translationalSpeed = runSpeed * (0.94 - 0.10 * crouchEnv - 0.10 * landCushionEnv);
 
     return {
       ...baseKick,
@@ -1677,30 +1677,63 @@ export class DynamicPoseController {
       [standHipKey]: standHip,
       [standKneeKey]: standKnee,
       [standAnkleKey]: standAnkle,
-      [standFlatKey]: crouchEnv * 0.75 + landCushionEnv * 0.7,
-      [prefHipKey]: prefHip,
-      [prefKneeKey]: prefKnee,
-      [oppPitchKey]: lerp(baseKick[oppPitchKey], -0.88, crouchEnv * 0.45),
-      [oppRollKey]: baseKick[oppRollKey] + oppSign * 0.22 * crouchEnv,
+      [standFlatKey]: Math.max(baseKick[standFlatKey] || 0, plantEnv * 0.85 * (1 - hopEnv)),
+      [oppPitchKey]: lerp(baseKick[oppPitchKey], -0.78, plantEnv * 0.35),
+      [oppRollKey]: baseKick[oppRollKey] + oppSign * 0.14 * plantEnv,
       translationalSpeed
     };
   }
 
   #evaluateTrapInMotion(gaitState, t, tr) {
     const variant = tr.variant || 'low';
-    const contactT = tr.contactT ?? (variant === 'high' ? 0.46 : 0.50);
+    const isChestTrap = variant === 'high' || variant === 'highSteep';
+    const isSteepChest = variant === 'highSteep';
+    const contactT = tr.contactT ?? (isChestTrap ? 0.46 : 0.50);
     const isLeftPreferred = this.preferredFoot === 'left';
     const prefSign = isLeftPreferred ? 1 : -1;
     const prepLead = Math.min(contactT, 0.30 / Math.max(tr.duration, 0.2));
     const prepStart = Math.max(0, contactT - prepLead);
     const afterContact = Math.max(0.05, 1 - contactT);
 
-    if (variant === 'high') {
+    if (isChestTrap) {
       const open =
         smoothstep((t - prepStart) / Math.max(0.05, contactT - prepStart)) *
         (1 - smoothstep((t - (contactT + afterContact * 0.20)) / (afterContact * 0.55)));
       const absorb = Math.sin(Math.min(1, Math.max(0, (t - contactT) / (afterContact * 0.42))) * Math.PI);
       const dropLook = Math.sin(Math.min(1, Math.max(0, (t - (contactT + afterContact * 0.25)) / (afterContact * 0.65))) * Math.PI);
+
+      if (isSteepChest) {
+        const legScale = this.#getLegScale();
+        const speedScale = 1 - 0.34 * open - 0.10 * absorb;
+        const pelvisPitch = gaitState.pelvisPitch - 0.22 * open - 0.08 * absorb;
+        const chestPitch = gaitState.chestPitch - 0.34 * open - 0.10 * absorb;
+        const uPrep = Math.max(0, Math.min(1, (t - prepStart) / Math.max(0.05, contactT - prepStart)));
+        const uPost = Math.max(0, Math.min(1, (t - contactT) / afterContact));
+        const gazeIn = smoothstep(Math.min(1, uPrep / 0.35));
+        const gazeOut = 1 - smoothstep(Math.max(0, (uPost - 0.22) / 0.78));
+        const gazeEnv = gazeIn * gazeOut;
+        const dropTo5 = smoothstep(Math.max(0, (uPrep - 0.48) / 0.52));
+        const targetUpRad = lerp((15 * Math.PI) / 180, (5 * Math.PI) / 180, dropTo5);
+        const headPitch = lerp(gaitState.headPitch, -targetUpRad - (pelvisPitch + chestPitch), gazeEnv);
+        return {
+          ...gaitState,
+          pelvisOffsetY: gaitState.pelvisOffsetY - (0.060 * open + 0.025 * absorb) * legScale,
+          pelvisPitch,
+          chestPitch,
+          headPitch,
+          leftHipPitch: gaitState.leftHipPitch + 0.14 * open + 0.06 * absorb,
+          rightHipPitch: gaitState.rightHipPitch + 0.14 * open + 0.06 * absorb,
+          leftKneePitch: gaitState.leftKneePitch + 0.30 * open + 0.12 * absorb,
+          rightKneePitch: gaitState.rightKneePitch + 0.30 * open + 0.12 * absorb,
+          leftShoulderPitch: lerp(gaitState.leftShoulderPitch, -1.02, open) - 0.08 * absorb,
+          leftShoulderRoll: gaitState.leftShoulderRoll + 0.46 * open + 0.10 * absorb,
+          leftElbowPitch: lerp(gaitState.leftElbowPitch, 0.56, open) + 0.10 * absorb,
+          rightShoulderPitch: lerp(gaitState.rightShoulderPitch, -1.02, open) - 0.08 * absorb,
+          rightShoulderRoll: gaitState.rightShoulderRoll - 0.46 * open - 0.10 * absorb,
+          rightElbowPitch: lerp(gaitState.rightElbowPitch, 0.56, open) + 0.10 * absorb,
+          translationalSpeed: gaitState.translationalSpeed * speedScale
+        };
+      }
 
       const speedScale = 1 - 0.28 * open - 0.08 * absorb;
       return {
