@@ -250,6 +250,64 @@ const FALL_RUN_TO_GROUND_FRONT_TRANSITION = {
   }
 };
 
+function buildOmniLocomotionTransitions() {
+  const omniWalk = ['walkingLeft', 'walkingRight', 'walkingBack'];
+  const omniJog = ['joggingLeft', 'joggingRight', 'joggingBack'];
+  const allWalk = ['walking', ...omniWalk];
+  const allJog = ['jogging', ...omniJog];
+  const out = {};
+
+  for (const w of omniWalk) {
+    out[`standing->${w}`] = { duration: 0.30, arcDip: 0.0, customCurve: 'launchStandToOmni' };
+    out[`${w}->standing`] = {
+      duration: 0.32,
+      arcDip: 0.020,
+      stumbleVariant: { code: 'ST', label: 'Stumble', duration: 1.10, maxTurnRate: 0.0 }
+    };
+    out[`${w}->running`] = { duration: 0.34, arcDip: 0.0, customCurve: 'shiftOmniGait' };
+    out[`${w}->standingBall`] = TRAP_TO_STANDING_BALL_STEEP_TRANSITION;
+    out[`${w}->walkingBall`] = TRAP_IN_MOTION_STEEP_TRANSITION;
+    out[`${w}->groundBack`] = FALL_TO_GROUND_BACK_TRANSITION;
+    out[`${w}->groundFront`] = FALL_WALK_TO_GROUND_FRONT_TRANSITION;
+  }
+
+  for (const j of omniJog) {
+    out[`standing->${j}`] = { duration: 0.32, arcDip: 0.0, customCurve: 'launchStandToOmni' };
+    out[`${j}->standing`] = {
+      duration: 0.38,
+      arcDip: 0.022,
+      stumbleVariant: { code: 'ST', label: 'Stumble', duration: 1.20, maxTurnRate: 0.0 }
+    };
+    out[`${j}->running`] = { duration: 0.32, arcDip: 0.0, customCurve: 'shiftOmniGait' };
+    out[`running->${j}`] = { duration: 0.36, arcDip: 0.0, customCurve: 'shiftOmniGait' };
+    out[`${j}->standingBall`] = TRAP_TO_STANDING_BALL_TRANSITION;
+    out[`${j}->walkingBall`] = TRAP_IN_MOTION_TRANSITION;
+    out[`${j}->joggingBall`] = TRAP_IN_MOTION_TRANSITION;
+    out[`${j}->groundBack`] = FALL_TO_GROUND_BACK_TRANSITION;
+    out[`${j}->groundFront`] = FALL_JOG_TO_GROUND_FRONT_TRANSITION;
+  }
+
+  for (const a of allWalk) {
+    for (const b of allWalk) {
+      if (a !== b) out[`${a}->${b}`] = { duration: 0.28, arcDip: 0.0, customCurve: 'shiftOmniGait' };
+    }
+  }
+  for (const a of allJog) {
+    for (const b of allJog) {
+      if (a !== b) out[`${a}->${b}`] = { duration: 0.28, arcDip: 0.0, customCurve: 'shiftOmniGait' };
+    }
+  }
+  for (const w of allWalk) {
+    for (const j of allJog) {
+      if (w === 'walking' && j === 'jogging') continue;
+      out[`${w}->${j}`] = { duration: 0.29, arcDip: 0.0, customCurve: 'shiftOmniGait' };
+      out[`${j}->${w}`] = { duration: 0.30, arcDip: 0.0, customCurve: 'shiftOmniGait' };
+    }
+  }
+
+  return out;
+}
+
 /**
  * Global simulation, field, ball, physique, pose, and transition configuration.
  */
@@ -400,6 +458,7 @@ export const Config = {
     arriveStopRadius: 0.45,       // Distance (m) within which mover stops in S upon reaching target
     arriveResumeRadius: 0.95,     // Hysteresis distance (m) beyond which a stopped mover resumes
     walkDistanceThreshold: 3.0,   // Target distance (m) below which non-urgent mover walks (W)
+    targetFacingMaxDistance: 12.0, // Max distance (m) from T target where outfield players face the ball using lateral/back gaits (GK always faces ball)
     sprintMaxTurnAngleDeg: 30,    // Narrow heading cone (deg) required for urgent mover to sprint (R)
     avoidRadius: 5.0,             // Max distance (m) within which mover predicts linear CPA collisions with nearby players/posts
     avoidHorizonSec: 1.8,         // Max linear lookahead horizon (s) for predicted encounter (CPA)
@@ -725,6 +784,77 @@ export const Config = {
       elbowSwingAmplitude: 0.14,
       headPitchCompensation: -0.05
     },
+    walkingLeft: {
+      type: 'periodic',
+      label: 'WL',
+      title: 'Walking Left (no ball)',
+      headingOffset: Math.PI * 0.5,
+      translationalSpeed: 0.0,
+      lateralSpeed: 1.35,
+      stepFrequency: 1.70,
+      hipSpreadMin: 0.07,
+      hipSpreadMax: 0.46,
+      hipBaseFlexion: 0.22,
+      hipSwingExtra: 0.18,
+      kneeStanceFlexion: 0.32,
+      kneeSwingExtra: 0.46,
+      pelvisLean: 0.10,
+      chestLean: 0.11,
+      chestYawAmplitude: 0.06,
+      shoulderAbduction: 0.26,
+      shoulderBasePitch: -0.08,
+      shoulderSwingAmplitude: 0.12,
+      elbowBaseFlexion: 0.58,
+      headPitchCompensation: -0.14
+    },
+    walkingRight: {
+      type: 'periodic',
+      label: 'WR',
+      title: 'Walking Right (no ball)',
+      headingOffset: -Math.PI * 0.5,
+      translationalSpeed: 0.0,
+      lateralSpeed: -1.35,
+      stepFrequency: 1.70,
+      hipSpreadMin: 0.07,
+      hipSpreadMax: 0.46,
+      hipBaseFlexion: 0.22,
+      hipSwingExtra: 0.18,
+      kneeStanceFlexion: 0.32,
+      kneeSwingExtra: 0.46,
+      pelvisLean: 0.10,
+      chestLean: 0.11,
+      chestYawAmplitude: 0.06,
+      shoulderAbduction: 0.26,
+      shoulderBasePitch: -0.08,
+      shoulderSwingAmplitude: 0.12,
+      elbowBaseFlexion: 0.58,
+      headPitchCompensation: -0.14
+    },
+    walkingBack: {
+      type: 'periodic',
+      label: 'WB',
+      title: 'Walking Back (no ball)',
+      headingOffset: Math.PI,
+      translationalSpeed: -1.25,
+      lateralSpeed: 0.0,
+      stepFrequency: 0.94,
+      thighSwingAmplitude: 0.36,
+      thighForwardBias: 0.14,
+      kneeSwingFlexion: 0.72,
+      kneeStanceFlexion: 0.22,
+      anklePushOffAmplitude: 0.20,
+      pelvisBobAmplitude: 0.036,
+      pelvisLean: 0.10,
+      pelvisSwayAmplitude: 0.028,
+      pelvisYawAmplitude: 0.055,
+      chestLean: 0.12,
+      chestYawAmplitude: 0.075,
+      shoulderSwingAmplitude: 0.30,
+      shoulderAbduction: 0.18,
+      elbowBaseFlexion: 0.46,
+      elbowSwingAmplitude: 0.14,
+      headPitchCompensation: -0.14
+    },
     jogging: {
       type: 'periodic',
       label: 'J',
@@ -748,6 +878,80 @@ export const Config = {
       elbowBaseFlexion: 1.38,
       elbowSwingAmplitude: 0.22,
       headPitchCompensation: -0.26
+    },
+    joggingLeft: {
+      type: 'periodic',
+      label: 'JL',
+      title: 'Jogging Left (no ball)',
+      headingOffset: Math.PI * 0.5,
+      translationalSpeed: 0.0,
+      lateralSpeed: 3.3,
+      stepFrequency: 2.45,
+      hipSpreadMin: 0.08,
+      hipSpreadMax: 0.58,
+      hipBaseFlexion: 0.44,
+      hipSwingExtra: 0.24,
+      kneeStanceFlexion: 0.64,
+      kneeSwingExtra: 0.50,
+      hopAmplitude: 0.095,
+      pelvisLean: 0.20,
+      chestLean: 0.22,
+      chestYawAmplitude: 0.08,
+      shoulderAbduction: 0.34,
+      shoulderBasePitch: -0.22,
+      shoulderSwingAmplitude: 0.22,
+      elbowBaseFlexion: 1.18,
+      headPitchCompensation: -0.32
+    },
+    joggingRight: {
+      type: 'periodic',
+      label: 'JR',
+      title: 'Jogging Right (no ball)',
+      headingOffset: -Math.PI * 0.5,
+      translationalSpeed: 0.0,
+      lateralSpeed: -3.3,
+      stepFrequency: 2.45,
+      hipSpreadMin: 0.08,
+      hipSpreadMax: 0.58,
+      hipBaseFlexion: 0.44,
+      hipSwingExtra: 0.24,
+      kneeStanceFlexion: 0.64,
+      kneeSwingExtra: 0.50,
+      hopAmplitude: 0.095,
+      pelvisLean: 0.20,
+      chestLean: 0.22,
+      chestYawAmplitude: 0.08,
+      shoulderAbduction: 0.34,
+      shoulderBasePitch: -0.22,
+      shoulderSwingAmplitude: 0.22,
+      elbowBaseFlexion: 1.18,
+      headPitchCompensation: -0.32
+    },
+    joggingBack: {
+      type: 'periodic',
+      label: 'JB',
+      title: 'Jogging Back (no ball)',
+      headingOffset: Math.PI,
+      translationalSpeed: -3.0,
+      lateralSpeed: 0.0,
+      stepFrequency: 1.62,
+      thighSwingAmplitude: 0.62,
+      thighForwardBias: 0.22,
+      kneeSwingFlexion: 1.24,
+      kneeStanceFlexion: 0.32,
+      anklePushOffAmplitude: 0.32,
+      pelvisBobAmplitude: 0.058,
+      pelvisBounceFrequencyMultiplier: 2,
+      pelvisLean: 0.18,
+      pelvisSwayAmplitude: 0.038,
+      pelvisYawAmplitude: 0.09,
+      chestLean: 0.20,
+      chestYawAmplitude: 0.12,
+      shoulderSwingAmplitude: 0.64,
+      shoulderAbduction: 0.22,
+      elbowBaseFlexion: 1.28,
+      elbowSwingAmplitude: 0.20,
+      headPitchCompensation: -0.28
     },
     running: {
       type: 'periodic',
@@ -985,6 +1189,7 @@ export const Config = {
       arcDip: 0.030,
       stumbleVariant: { code: 'ST', label: 'Stumble', duration: 1.10, maxTurnRate: 0.0 }
     },
+    ...buildOmniLocomotionTransitions(),
     'standing->standingWide': { duration: 0.52, arcDip: 0.0, customCurve: 'stepWideStance' },
     'standingWide->standing': { duration: 0.52, arcDip: 0.0, customCurve: 'stepWideStance' },
     'standing->standingKneeling': { duration: 0.78, arcDip: 0.0, customCurve: 'kneelFromStanding', maxTurnRate: 0.0 },

@@ -2933,4 +2933,196 @@ const halfW = 34.0;
   assert.equal(gkTackleRes.outcome, 'miss', 'Foul tackle knocking down GK must not award a clean steal');
 }
 
+// 27. Phase 1 & 2 Omni-Walk (WL/WR/WB) + Omni-Jog (JL/JR/JB) poses, transitions & facing vs. heading
+{
+  assert.ok(Math.abs((Config.poses.walkingLeft?.headingOffset ?? 0) - Math.PI * 0.5) < 1e-6, 'WL headingOffset must be +90 deg');
+  assert.ok(Math.abs((Config.poses.walkingRight?.headingOffset ?? 0) + Math.PI * 0.5) < 1e-6, 'WR headingOffset must be -90 deg');
+  assert.ok(Math.abs((Config.poses.walkingBack?.headingOffset ?? 0) - Math.PI) < 1e-6, 'WB headingOffset must be 180 deg');
+  assert.ok(Math.abs((Config.poses.joggingLeft?.headingOffset ?? 0) - Math.PI * 0.5) < 1e-6, 'JL headingOffset must be +90 deg');
+  assert.ok(Math.abs((Config.poses.joggingRight?.headingOffset ?? 0) + Math.PI * 0.5) < 1e-6, 'JR headingOffset must be -90 deg');
+  assert.ok(Math.abs((Config.poses.joggingBack?.headingOffset ?? 0) - Math.PI) < 1e-6, 'JB headingOffset must be 180 deg');
+
+  for (const [poseName, expFwdSign, expLatSign] of [
+    ['walkingLeft',  0,  1],
+    ['walkingRight', 0, -1],
+    ['walkingBack', -1,  0],
+    ['joggingLeft',  0,  1],
+    ['joggingRight', 0, -1],
+    ['joggingBack', -1,  0]
+  ]) {
+    const dc = new DynamicPoseController(poseName);
+    let maxY = -Infinity;
+    for (let i = 0; i < 24; i++) {
+      const st = dc.update(0.05);
+      if (st.pelvisOffsetY > maxY) maxY = st.pelvisOffsetY;
+      if (expFwdSign === 0) assert.ok(Math.abs(st.translationalSpeed || 0) < 1e-6, `${poseName} must have 0 forward speed`);
+      else assert.ok(Math.sign(st.translationalSpeed) === expFwdSign, `${poseName} must move backward`);
+      if (expLatSign === 0) assert.ok(Math.abs(st.lateralSpeed || 0) < 1e-6, `${poseName} must have 0 lateral speed`);
+      else assert.ok(Math.sign(st.lateralSpeed) === expLatSign, `${poseName} must move in expected lateral sign`);
+      if (poseName.endsWith('Left') || poseName.endsWith('Right')) {
+        assert.ok(st.leftHipRoll > 0 && st.rightHipRoll < 0, `${poseName} sidestep must stay strictly non-crossing`);
+      }
+    }
+  }
+
+  // Verify S <-> omni, pairwise walk/jog, -> running, traps -> Sb/Wb/Jb, falls -> GB/GF
+  const omniWalk = ['walkingLeft', 'walkingRight', 'walkingBack'];
+  const omniJog = ['joggingLeft', 'joggingRight', 'joggingBack'];
+  const allOmni = [...omniWalk, ...omniJog];
+  for (const p of allOmni) {
+    const dc = new DynamicPoseController('standing');
+    assert.ok(dc.requestPose(p), `S -> ${p} must be available`);
+    for (let i = 0; i < 40; i++) dc.update(0.02);
+    assert.equal(dc.currentPose, p);
+
+    for (const target of ['standing', 'running', 'standingBall', 'walkingBall', 'groundBack', 'groundFront']) {
+      const dc2 = new DynamicPoseController(p);
+      assert.ok(dc2.requestPose(target), `${p} -> ${target} must be available`);
+      for (let i = 0; i < 90; i++) dc2.update(0.02);
+      assert.equal(dc2.currentPose, target, `${p} -> ${target} must complete cleanly`);
+    }
+  }
+  for (const j of omniJog) {
+    const dcJb = new DynamicPoseController(j);
+    assert.ok(dcJb.requestPose('joggingBall'), `${j} -> Jb must be available`);
+    for (let i = 0; i < 90; i++) dcJb.update(0.02);
+    assert.equal(dcJb.currentPose, 'joggingBall');
+
+    const dcFromR = new DynamicPoseController('running');
+    assert.ok(dcFromR.requestPose(j), `R -> ${j} must be available`);
+    for (let i = 0; i < 40; i++) dcFromR.update(0.02);
+    assert.equal(dcFromR.currentPose, j);
+  }
+
+  // Verify CollisionEngine traps a frontal ball cleanly into Sb while player is sidestepping in JL (facing = 0, heading = +90 deg)
+  const ceOmni = new CollisionEngine();
+  const mSide = {
+    spawnConfig: { id: 'SIDE_CATCH' },
+    visible: true,
+    poseController: new DynamicPoseController('joggingLeft'),
+    rootPosition: { x: 0, y: 0, z: 0 },
+    facing: 0,
+    heading: Math.PI * 0.5,
+    preferredFoot: 'right',
+    strength: 3, technique: 3, speed: 3, stamina: 3, agility: 3, intelligence: 3,
+    dimensions: { totalHeight: 1.80, hipHeight: 0.828 },
+    getCollisionProxy() { return { x: 0, z: 0, radius: 0.26, yMin: 0, yMax: this.dimensions.totalHeight }; },
+    getHorizontalVelocity(out = { x: 0, y: 0, z: 0 }) { out.x = 3.3; out.y = 0; out.z = 0; return out; },
+    applyCollisionImpulse() {}
+  };
+  const bFront = {
+    enabled: true, mode: 'free', radius: 0.11, kickIgnoreTimer: 0, lastKickerId: 'OTHER',
+    prevFreePosition: { x: 0, y: 0.20, z: 0.75 }, hasPrevFreePos: true,
+    freePosition: { x: 0, y: 0.15, z: 0.35 }, freeVelocity: { x: 0, y: 0, z: -8.0 },
+    captureByMannequin() { this.mode = 'in-control'; }
+  };
+  const evSide = ceOmni.resolveBallMannequinCollisions(bFront, [mSide], 0.016);
+  assert.equal(evSide.length, 1, 'Sidestepping player in JL facing the incoming ball must trap it');
+  assert.equal(evSide[0].controlled, true, 'Frontal ball wrt facing=0 while moving sideways (heading=+90 deg) must be controlled');
+  assert.equal(mSide.poseController.transition?.toPose, 'standingBall', 'Trapping from JL must transition into Sb');
+}
+
+// 28. Phase 3 Planner -> Mover -> PlayerController facingDirNorm & Model A omni-gait selection
+{
+  // (a) Configurable param offballAgent.targetFacingMaxDistance
+  const regFace = new ParamRegistry();
+  assert.equal(regFace.get('offballAgent.targetFacingMaxDistance'), 12.0, 'targetFacingMaxDistance default must be 12 m');
+
+  // (b) Planner emits facingDirNorm for GK (always), outfield T (only within targetFacingMaxDistance), L (toward carrier), and null for urgent B
+  const pFace = new OffballAgentPlanner();
+  const fieldOpts = { fieldLength: 105, fieldWidth: 68 };
+  const halfL = 52.5, halfW = 34.0;
+  const ballNorm = { u: 0.2, v: 0.0 };
+
+  const gkPlan = pFace.observeAndPlan({
+    ballNorm, ballVelNorm: { u: 0, v: 0 }, hasTeamPossession: false, ballCarrierNorm: ballNorm,
+    formationId: '4-4-2', roleCode: 'GK', isGk: true, selfId: 'GK',
+    selfNorm: { u: -0.92, v: 0.4 }, teammates: [{ id: 'GK', posNorm: { u: -0.92, v: 0.4 }, isGk: true }], opponents: []
+  }, fieldOpts);
+  assert.ok(gkPlan.facingDirNorm && gkPlan.facingDirNorm.u > 0.7, 'GK in T must always emit facingDirNorm toward ball');
+
+  const oppCarrier = { u: 0.55, v: 0.0 };
+  const closeBlocker = { id: 'CF', posNorm: { u: 0.50, v: 0.0 }, isGk: false };
+  const nearTargetPlan = pFace.observeAndPlan({
+    ballNorm: oppCarrier, ballVelNorm: { u: 0, v: 0 }, hasTeamPossession: false, ballCarrierNorm: oppCarrier,
+    formationId: '4-4-2', roleCode: 'RCM', isGk: false, selfId: 'RCM',
+    selfNorm: { u: 0.0, v: 0.15 },
+    teammates: [closeBlocker, { id: 'RCM', posNorm: { u: 0.0, v: 0.15 }, isGk: false }],
+    opponents: [{ id: 'O1', posNorm: oppCarrier, velNorm: { u: 0, v: 0 }, speed: 0, isGk: false }]
+  }, fieldOpts);
+  assert.equal(pFace.stateCode, 'T');
+  assert.ok(nearTargetPlan.facingDirNorm !== null, 'Outfield T within targetFacingMaxDistance must emit facingDirNorm toward ball');
+
+  const farTargetPlan = pFace.observeAndPlan({
+    ballNorm: oppCarrier, ballVelNorm: { u: 0, v: 0 }, hasTeamPossession: false, ballCarrierNorm: oppCarrier,
+    formationId: '4-4-2', roleCode: 'RCM', isGk: false, selfId: 'RCM',
+    selfNorm: { u: -0.85, v: -0.80 },
+    teammates: [closeBlocker, { id: 'RCM', posNorm: { u: -0.85, v: -0.80 }, isGk: false }],
+    opponents: [{ id: 'O1', posNorm: oppCarrier, velNorm: { u: 0, v: 0 }, speed: 0, isGk: false }]
+  }, fieldOpts);
+  assert.equal(pFace.stateCode, 'T');
+  assert.equal(farTargetPlan.facingDirNorm, null, 'Outfield T beyond targetFacingMaxDistance must drop facingDirNorm and jog forward');
+
+  // (c) Mover with supportsFacing: true settles in S (dirNorm = null) while forwarding facingDirNorm
+  const mOmni = new OffballAgentMover();
+  const settledAct = mOmni.observeAndMove({
+    targetNorm: { u: 0, v: 0 }, urgent: false,
+    facingDirNorm: { u: 1, v: 0 }, supportsFacing: true,
+    selfNorm: { u: 0, v: 0 }, selfHeadingNorm: -Math.PI * 0.5, ballNorm: { u: 0.3, v: 0 }
+  }, fieldOpts);
+  assert.equal(settledAct.dirNorm, null, 'Settled mover with supportsFacing must not walk in W');
+  assert.ok(settledAct.facingDirNorm && settledAct.facingDirNorm.u > 0.99, 'Settled mover must supply facingDirNorm for in-place S turn');
+
+  // (d) PlayerController Model A omni-gait selection + heading priority over facing
+  const mkPc = (pose = 'standing', facing = 0) => {
+    const m = {
+      spawnConfig: { id: 'OMNI' },
+      poseController: new DynamicPoseController(pose),
+      rootPosition: { x: 0, y: 0, z: 0 },
+      facing,
+      preferredFoot: 'right',
+      strength: 3, technique: 3, speed: 3, stamina: 3, agility: 5, intelligence: 3
+    };
+    return { m, pc: new PlayerController(m) };
+  };
+
+  // Move East (+X, heading = +90 deg) while facing North (+Z, facing = 0 deg) -> WL (walk) / JL (jog)
+  const { m: mWL, pc: pcWL } = mkPc('standing', 0);
+  pcWL.update(0.016, { moveX: 1, moveZ: 0, moveMag: 0.40, hasMove: true, hasFacing: true, facingX: 0, facingZ: 1, pass: false, shoot: false, sprint: false }, false, null);
+  assert.equal(mWL.poseController.transition?.toPose, 'walkingLeft', 'Moving +90 deg left of facing at walk mag must select WL');
+
+  const { m: mJL, pc: pcJL } = mkPc('standing', 0);
+  pcJL.update(0.016, { moveX: 1, moveZ: 0, moveMag: 1.0, hasMove: true, hasFacing: true, facingX: 0, facingZ: 1, pass: false, shoot: false, sprint: false }, false, null);
+  assert.equal(mJL.poseController.transition?.toPose, 'joggingLeft', 'Moving +90 deg left of facing at jog mag must select JL');
+
+  // Move South (-Z, heading = 180 deg) while facing North (+Z, facing = 0 deg) -> JB
+  const { m: mJB, pc: pcJB } = mkPc('standing', 0);
+  pcJB.update(0.016, { moveX: 0, moveZ: -1, moveMag: 1.0, hasMove: true, hasFacing: true, facingX: 0, facingZ: 1, pass: false, shoot: false, sprint: false }, false, null);
+  assert.equal(mJB.poseController.transition?.toPose, 'joggingBack', 'Moving 180 deg opposite facing at jog mag must select JB');
+
+  // Oblique heading priority: moveHeading = +70 deg, desiredFacing = 0 deg -> WL (offset +90 deg),
+  // so facing must converge to 70 - 90 = -20 deg (exact heading = +70 deg, 100% error on facing!)
+  const { m: mObl, pc: pcObl } = mkPc('walkingLeft', 0);
+  const h70 = (70 * Math.PI) / 180;
+  for (let i = 0; i < 30; i++) {
+    pcObl.update(0.02, {
+      moveX: Math.sin(h70), moveZ: Math.cos(h70), moveMag: 0.40, hasMove: true,
+      hasFacing: true, facingX: 0, facingZ: 1, pass: false, shoot: false, sprint: false
+    }, false, null);
+  }
+  const expFacing = (-20 * Math.PI) / 180;
+  assert.ok(Math.abs(mObl.facing - expFacing) < 0.02, `Oblique WL must converge facing to -20 deg so heading = +70 deg exact (got ${(mObl.facing * 180 / Math.PI).toFixed(1)} deg)`);
+
+  // Stationary in-place S rotation when hasMove=false & hasFacing=true
+  const { m: mStat, pc: pcStat } = mkPc('standing', 0);
+  for (let i = 0; i < 20; i++) {
+    pcStat.update(0.02, {
+      moveX: 0, moveZ: 0, moveMag: 0, hasMove: false,
+      hasFacing: true, facingX: 1, facingZ: 0, pass: false, shoot: false, sprint: false
+    }, false, null);
+  }
+  assert.equal(mStat.poseController.currentPose, 'standing', 'Stationary facing rotation must stay in S');
+  assert.ok(Math.abs(mStat.facing - Math.PI * 0.5) < 0.02, 'Stationary facing rotation must align facing to +90 deg');
+}
+
 console.log('[PASS] Gameplay, ParamRegistry, goal physics & OffballAgent/CpuGamer/MatchRules/Tackle/Formations unit tests OK');

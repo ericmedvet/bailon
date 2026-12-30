@@ -15,6 +15,7 @@ export class PosesTab {
   constructor({ mannequin }) {
     this.id = 'poses';
     this.label = 'Poses';
+    this.sidebarWidthClass = 'w-[432px]';
     this.capabilities = { sequences: true, physics: false, offballAgent: false, matchRules: false };
     this.mannequin = mannequin;
 

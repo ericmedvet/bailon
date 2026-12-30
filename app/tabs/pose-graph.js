@@ -1,25 +1,31 @@
 import { Config } from '../config.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const POSE_GRAPH_VIEWBOX = { width: 286, height: 382 };
+const POSE_GRAPH_VIEWBOX = { width: 400, height: 436 };
 const POSE_GRAPH_NODE_RADIUS = 13;
 
 const POSE_GRAPH_NODE_POSITIONS = {
-  standingWide:         { x: 26,  y: 18 },
-  standingKneeling:     { x: 146, y: 18 },
-  groundFront:          { x: 26,  y: 62 },
-  groundBack:           { x: 26,  y: 204 },
-  standing:             { x: 100, y: 62 },
-  walking:              { x: 100, y: 146 },
-  jogging:              { x: 100, y: 230 },
-  running:              { x: 100, y: 314 },
-  runningCall:          { x: 34,  y: 356 },
-  standingControlBall:  { x: 192, y: 18 },
-  standingJugglingBall: { x: 258, y: 18 },
-  standingBall:         { x: 244, y: 62 },
-  walkingBall:          { x: 244, y: 146 },
-  joggingBall:          { x: 244, y: 230 },
-  runningBall:          { x: 244, y: 314 }
+  standingWide:         { x: 26,  y: 20 },
+  standingKneeling:     { x: 144, y: 20 },
+  groundFront:          { x: 26,  y: 74 },
+  groundBack:           { x: 26,  y: 242 },
+  standing:             { x: 200, y: 74 },
+  walking:              { x: 200, y: 162 },
+  walkingLeft:          { x: 96,  y: 126 },
+  walkingBack:          { x: 76,  y: 170 },
+  walkingRight:         { x: 124, y: 206 },
+  jogging:              { x: 200, y: 288 },
+  joggingLeft:          { x: 96,  y: 256 },
+  joggingBack:          { x: 76,  y: 300 },
+  joggingRight:         { x: 124, y: 336 },
+  running:              { x: 200, y: 382 },
+  runningCall:          { x: 112, y: 406 },
+  standingControlBall:  { x: 286, y: 20 },
+  standingJugglingBall: { x: 364, y: 20 },
+  standingBall:         { x: 352, y: 74 },
+  walkingBall:          { x: 352, y: 162 },
+  joggingBall:          { x: 352, y: 288 },
+  runningBall:          { x: 352, y: 382 }
 };
 
 function createSvgElement(tag, attrs = {}) {
@@ -227,20 +233,20 @@ export class PoseGraphView {
       const r = POSE_GRAPH_NODE_RADIUS;
       let start, end, c1, c2;
       if (fromKey === 'walking' || fromKey === 'jogging') {
-        start = { x: p1.x - r * 0.94, y: p1.y + r * 0.35 };
-        end = { x: p1.x - r * 0.35, y: p1.y + r * 1.08 };
-        c1 = { x: p1.x - 66, y: p1.y + 20 };
-        c2 = { x: p1.x - 32, y: p1.y + 72 };
+        start = { x: p1.x + r * 0.94, y: p1.y + r * 0.35 };
+        end = { x: p1.x + r * 0.35, y: p1.y + r * 1.08 };
+        c1 = { x: p1.x + 64, y: p1.y + 18 };
+        c2 = { x: p1.x + 32, y: p1.y + 68 };
       } else if (fromKey === 'running') {
         start = { x: p1.x - r * 0.62, y: p1.y + r * 0.85 };
         end = { x: p1.x + r * 0.62, y: p1.y + r * 1.02 };
-        c1 = { x: p1.x - 52, y: p1.y + 56 };
-        c2 = { x: p1.x + 52, y: p1.y + 56 };
+        c1 = { x: p1.x - 52, y: p1.y + 52 };
+        c2 = { x: p1.x + 52, y: p1.y + 52 };
       } else {
         start = { x: p1.x - r * 0.62, y: p1.y - r * 0.85 };
         end = { x: p1.x + r * 0.62, y: p1.y - r * 1.02 };
-        c1 = { x: p1.x - 52, y: p1.y - 56 };
-        c2 = { x: p1.x + 52, y: p1.y - 56 };
+        c1 = { x: p1.x - 52, y: p1.y - 54 };
+        c2 = { x: p1.x + 52, y: p1.y - 54 };
       }
       return {
         isCubic: true,
@@ -263,26 +269,26 @@ export class PoseGraphView {
     let ctrl;
     // Vertical skip edges curve outward around intermediate locomotion nodes
     if ((fromKey === 'standing' && toKey === 'running') || (fromKey === 'running' && toKey === 'standing')) {
-      const outwardX = fromKey === 'standing' ? 54 : 44;
+      const outwardX = fromKey === 'standing' ? 246 : 254;
       ctrl = { x: outwardX, y: midY };
     } else if ((fromKey === 'standing' && toKey === 'jogging') || (fromKey === 'jogging' && toKey === 'standing')) {
-      const outwardX = fromKey === 'standing' ? 72 : 64;
+      const outwardX = fromKey === 'standing' ? 232 : 240;
       ctrl = { x: outwardX, y: midY };
     } else if ((fromKey === 'walking' && toKey === 'running') || (fromKey === 'running' && toKey === 'walking')) {
-      const outwardX = fromKey === 'walking' ? 72 : 64;
+      const outwardX = fromKey === 'walking' ? 232 : 240;
       ctrl = { x: outwardX, y: midY };
     } else if ((fromKey === 'standingBall' && toKey === 'runningBall') || (fromKey === 'runningBall' && toKey === 'standingBall')) {
-      const outwardX = fromKey === 'standingBall' ? 276 : 284;
+      const outwardX = fromKey === 'standingBall' ? 386 : 394;
       ctrl = { x: outwardX, y: midY };
     } else if ((fromKey === 'standingBall' && toKey === 'joggingBall') || (fromKey === 'joggingBall' && toKey === 'standingBall')) {
-      const outwardX = fromKey === 'standingBall' ? 268 : 275;
+      const outwardX = fromKey === 'standingBall' ? 378 : 386;
       ctrl = { x: outwardX, y: midY };
     } else if ((fromKey === 'walkingBall' && toKey === 'runningBall') || (fromKey === 'runningBall' && toKey === 'walkingBall')) {
-      const outwardX = fromKey === 'walkingBall' ? 268 : 275;
+      const outwardX = fromKey === 'walkingBall' ? 378 : 386;
       ctrl = { x: outwardX, y: midY };
     } else if (Math.abs(dy) < 5 && Math.abs(dx) > 100) {
       // Horizontal cross-group pairs (S<->Sb, W<->Wb, J<->Jb, R<->Rb)
-      const offset = hasReverse ? -20 : 0;
+      const offset = hasReverse ? -22 : 0;
       ctrl = { x: midX + nx * offset, y: midY + ny * offset };
     } else if (Math.abs(dx) < 5) {
       // Adjacent vertical pairs (S<->W, W<->J, J<->R, Sb<->Wb, Wb<->Jb, Jb<->Rb)
@@ -313,29 +319,29 @@ export class PoseGraphView {
     } else if (fromKey === 'running' && toKey === 'groundFront') {
       ctrl = { x: midX - 18, y: midY - 4 };
     } else if (fromKey === 'standingBall' && toKey === 'groundFront') {
-      ctrl = { x: 135, y: 20 };
+      ctrl = { x: 200, y: 34 };
     } else if (fromKey === 'standingBall' && toKey === 'groundBack') {
-      ctrl = { x: 152, y: 120 };
+      ctrl = { x: 215, y: 132 };
     } else if (fromKey === 'standingControlBall' && toKey === 'groundFront') {
-      ctrl = { x: 114, y: 26 };
+      ctrl = { x: 170, y: 30 };
     } else if (fromKey === 'standingJugglingBall' && toKey === 'groundFront') {
-      ctrl = { x: 148, y: 4 };
+      ctrl = { x: 210, y: 4 };
     } else if (fromKey === 'standingControlBall' && toKey === 'groundBack') {
-      ctrl = { x: 128, y: 100 };
+      ctrl = { x: 185, y: 112 };
     } else if (fromKey === 'standingJugglingBall' && toKey === 'groundBack') {
-      ctrl = { x: 174, y: 124 };
+      ctrl = { x: 245, y: 140 };
     } else if (fromKey === 'walkingBall' && toKey === 'groundFront') {
-      ctrl = { x: 148, y: 95 };
+      ctrl = { x: 210, y: 105 };
     } else if (fromKey === 'walkingBall' && toKey === 'groundBack') {
-      ctrl = { x: 135, y: 200 };
+      ctrl = { x: 200, y: 215 };
     } else if (fromKey === 'joggingBall' && toKey === 'groundFront') {
-      ctrl = { x: 152, y: 128 };
+      ctrl = { x: 215, y: 148 };
     } else if (fromKey === 'joggingBall' && toKey === 'groundBack') {
-      ctrl = { x: 135, y: 248 };
+      ctrl = { x: 200, y: 280 };
     } else if (fromKey === 'runningBall' && toKey === 'groundFront') {
-      ctrl = { x: 158, y: 162 };
+      ctrl = { x: 220, y: 185 };
     } else if (fromKey === 'runningBall' && toKey === 'groundBack') {
-      ctrl = { x: 135, y: 312 };
+      ctrl = { x: 200, y: 350 };
     } else if (hasReverse) {
       ctrl = { x: midX + nx * -11, y: midY + ny * -11 };
     } else {

@@ -216,10 +216,12 @@ export class Mannequin {
     this.dimensions = computeBodyDimensions(this.physique);
 
     this.rootPosition = new THREE.Vector3(spawnConfig.x, 0, spawnConfig.z);
-    this.heading = spawnConfig.heading || 0;
+    this.facing = spawnConfig.facing ?? spawnConfig.heading ?? 0;
     this.knockbackVelocity = new THREE.Vector3(0, 0, 0);
     this.pendingHeadingDelta = 0;
     this.lastTranslationalSpeed = 0;
+    this.lastLateralSpeed = 0;
+    this.moveAngleOffset = 0;
     this.autoTurnAtBounds = spawnConfig.autoTurnAtBounds !== false;
     this.fieldLength = spawnConfig.fieldLength ?? Config.field.length;
     this.fieldWidth = spawnConfig.fieldWidth ?? Config.field.width;
@@ -340,11 +342,37 @@ export class Mannequin {
     this.pendingHeadingDelta = 0;
   }
 
+  /**
+   * World-space travel direction (heading = facing + static/live pose moveAngleOffset).
+   * For all forward/standing poses, moveAngleOffset === 0 so heading === facing.
+   */
+  get heading() {
+    let a = this.facing + (this.moveAngleOffset || 0);
+    while (a > Math.PI) a -= TWO_PI;
+    while (a < -Math.PI) a += TWO_PI;
+    return a;
+  }
+
+  set heading(val) {
+    const num = Number(val) || 0;
+    let a = num - (this.moveAngleOffset || 0);
+    while (a > Math.PI) a -= TWO_PI;
+    while (a < -Math.PI) a += TWO_PI;
+    this.facing = a;
+  }
+
+  getLocomotionSpeed() {
+    return Math.hypot(this.lastTranslationalSpeed || 0, this.lastLateralSpeed || 0);
+  }
+
   getHorizontalVelocity(out = { x: 0, y: 0, z: 0 }) {
-    const speed = this.lastTranslationalSpeed || 0;
-    out.x = Math.sin(this.heading) * speed + this.knockbackVelocity.x;
+    const fwd = this.lastTranslationalSpeed || 0;
+    const lat = this.lastLateralSpeed || 0;
+    const sinF = Math.sin(this.facing);
+    const cosF = Math.cos(this.facing);
+    out.x = sinF * fwd + cosF * lat + this.knockbackVelocity.x;
     out.y = 0;
-    out.z = Math.cos(this.heading) * speed + this.knockbackVelocity.z;
+    out.z = cosF * fwd - sinF * lat + this.knockbackVelocity.z;
     return out;
   }
 
@@ -597,9 +625,11 @@ export class Mannequin {
 
   reset() {
     this.rootPosition.set(this.spawnConfig.x, 0, this.spawnConfig.z);
-    this.heading = this.spawnConfig.heading || 0;
+    this.facing = this.spawnConfig.facing ?? this.spawnConfig.heading ?? 0;
     this.clearCollisionMotion();
     this.lastTranslationalSpeed = 0;
+    this.lastLateralSpeed = 0;
+    this.moveAngleOffset = Config.poses[this.spawnConfig.pose || 'standing']?.headingOffset || 0;
     this.preferredFoot = this.spawnConfig.preferredFoot || 'right';
     this.strength = this.#clampSportRating(
       this.spawnConfig.strength ?? Config.sport.defaultStrength,
@@ -1364,7 +1394,17 @@ export class Mannequin {
   }
 
   #updateLocomotion(dt, translationalSpeed, lateralSpeed = 0) {
-    this.lastTranslationalSpeed = translationalSpeed || 0;
+    const fwd = translationalSpeed || 0;
+    const lat = lateralSpeed || 0;
+    this.lastTranslationalSpeed = fwd;
+    this.lastLateralSpeed = lat;
+    const planarSpeed = Math.hypot(fwd, lat);
+    if (planarSpeed > 0.02) {
+      this.moveAngleOffset = Math.atan2(lat, fwd);
+    } else {
+      const poseCfg = Config.poses[this.poseController.currentPose];
+      this.moveAngleOffset = poseCfg?.headingOffset || 0;
+    }
     if (dt <= 0) return;
 
     // Apply smooth collision-induced heading deflection (capped / forbidden by pose/transition maxTurnRate)
@@ -1382,7 +1422,7 @@ export class Mannequin {
       } else {
         const turnRate = Math.min(Config.collisions.headingTurnRate ?? 11.0, maxTurnCap);
         const step = Math.sign(this.pendingHeadingDelta) * Math.min(Math.abs(this.pendingHeadingDelta), turnRate * dt);
-        this.heading += step;
+        this.facing += step;
         this.pendingHeadingDelta -= step;
       }
     }
@@ -1401,39 +1441,37 @@ export class Mannequin {
       }
     }
 
-    if (translationalSpeed > 0.0001) {
+    if (planarSpeed > 0.0001) {
       if (this.autoTurnAtBounds) {
         const halfLength = this.fieldLength * 0.5 - Config.field.turnMargin;
         const halfWidth = this.fieldWidth * 0.5 - Config.field.turnMargin;
 
-        const forwardX = Math.sin(this.heading);
-        const forwardZ = Math.cos(this.heading);
+        const moveHeading = this.facing + this.moveAngleOffset;
+        const moveX = Math.sin(moveHeading);
+        const moveZ = Math.cos(moveHeading);
 
-        const nearEndX = (this.rootPosition.x > halfLength && forwardX > 0) ||
-                         (this.rootPosition.x < -halfLength && forwardX < 0);
-        const nearEndZ = (this.rootPosition.z > halfWidth && forwardZ > 0) ||
-                         (this.rootPosition.z < -halfWidth && forwardZ < 0);
+        const nearEndX = (this.rootPosition.x > halfLength && moveX > 0) ||
+                         (this.rootPosition.x < -halfLength && moveX < 0);
+        const nearEndZ = (this.rootPosition.z > halfWidth && moveZ > 0) ||
+                         (this.rootPosition.z < -halfWidth && moveZ < 0);
 
         if (nearEndX || nearEndZ) {
           const toCenterAngle = Math.atan2(-this.rootPosition.x, -this.rootPosition.z);
-          let angleDiff = toCenterAngle - this.heading;
+          let angleDiff = toCenterAngle - moveHeading;
           while (angleDiff > Math.PI) angleDiff -= TWO_PI;
           while (angleDiff < -Math.PI) angleDiff += TWO_PI;
 
-          const turnRate = Math.max(2.6, translationalSpeed * 1.45);
+          const turnRate = Math.max(2.6, planarSpeed * 1.45);
           const turnStep = Math.sign(angleDiff) * Math.min(Math.abs(angleDiff), turnRate * dt);
-          this.heading += turnStep;
+          this.facing += turnStep;
         }
       }
 
-      this.rootPosition.x += Math.sin(this.heading) * translationalSpeed * dt;
-      this.rootPosition.z += Math.cos(this.heading) * translationalSpeed * dt;
-    }
-
-    if (Math.abs(lateralSpeed) > 0.001) {
-      // Local +X is mannequin's left = (cos heading, -sin heading); -X is mannequin's right
-      this.rootPosition.x += Math.cos(this.heading) * lateralSpeed * dt;
-      this.rootPosition.z -= Math.sin(this.heading) * lateralSpeed * dt;
+      const sinF = Math.sin(this.facing);
+      const cosF = Math.cos(this.facing);
+      // Local +Z is facing (sinF, cosF); local +X is mannequin's left (cosF, -sinF)
+      this.rootPosition.x += (sinF * fwd + cosF * lat) * dt;
+      this.rootPosition.z += (cosF * fwd - sinF * lat) * dt;
     }
 
     const hardLimitX = this.fieldLength * 0.5 + this.apronMargin;
@@ -1446,7 +1484,7 @@ export class Mannequin {
     const d = this.dimensions;
     const standingPelvisHeight = d.thighLength + d.shinLength + d.footHeight + d.pelvisHeight * 0.5;
 
-    const rootQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.heading);
+    const rootQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.facing);
     const localOffset = new THREE.Vector3(
       pose.pelvisOffsetX,
       standingPelvisHeight + pose.pelvisOffsetY,

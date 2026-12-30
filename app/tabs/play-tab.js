@@ -426,7 +426,7 @@ export class PlayTab {
     const teammatesForActive = this.players
       .filter((p) => p !== active)
       .map((p) => {
-        const spd = Math.abs(p.mannequin.lastTranslationalSpeed || 0);
+        const spd = p.mannequin.getLocomotionSpeed();
         const h = p.mannequin.heading;
         const trTo = p.mannequin.poseController.transition?.toPose || null;
         return {
@@ -435,6 +435,7 @@ export class PlayTab {
           z: p.mannequin.rootPosition.z,
           vx: Math.sin(h) * spd,
           vz: Math.cos(h) * spd,
+          facing: p.mannequin.facing,
           height: p.mannequin.dimensions.totalHeight,
           isBraking: trTo === 'standing' || trTo === 'standingBall'
         };
@@ -444,7 +445,7 @@ export class PlayTab {
     const halfL = this.fieldLength * 0.5 - 0.5;
     const halfW = this.fieldWidth * 0.5 - 0.5;
     const allPlayerSnaps = this.players.map((pl) => {
-      const spd = Math.abs(pl.mannequin.lastTranslationalSpeed || 0);
+      const spd = pl.mannequin.getLocomotionSpeed();
       const h = pl.mannequin.heading;
       return {
         id: pl.id,
@@ -469,7 +470,8 @@ export class PlayTab {
         ctrlInput = p.offballAgent.stepWorld(dt, {
           worldPos: p.mannequin.rootPosition,
           worldHeading: p.mannequin.heading,
-          selfSpeed: Math.abs(p.mannequin.lastTranslationalSpeed || 0),
+          worldFacing: p.mannequin.facing,
+          selfSpeed: p.mannequin.getLocomotionSpeed(),
           selfId: p.id,
           ballWorldPos,
           fixedTargetWorld: { x: p.spawnX, z: p.spawnZ },
@@ -658,7 +660,7 @@ export class PlayTab {
       this.playerRing.setVisible(this.isActive);
       if (this.isActive) {
         const rp = this.playMannequin.rootPosition;
-        this.playerRing.setPosition(rp.x, rp.z, this.playMannequin.heading);
+        this.playerRing.setPosition(rp.x, rp.z, this.playMannequin.facing);
       }
     }
     if (this.ballMarkerRing && this.playBall) {

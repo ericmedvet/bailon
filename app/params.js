@@ -991,6 +991,20 @@ export const CONFIGURABLE_PARAMS = [
     unit: 'm',
     apply(v) { Config.offballAgent.walkDistanceThreshold = v; }
   },
+  // Max distance from T target within which outfield players keep facing the ball via lateral/backward gaits.
+  {
+    id: 'offballAgent.targetFacingMaxDistance',
+    category: 'offballAgent',
+    label: 'Target Facing Max Distance',
+    description: 'Max distance from tactical target (T) within which outfield players face the ball using lateral/backward gaits (goalkeepers always face the ball).',
+    type: 'number',
+    default: 12.0,
+    min: 0.0,
+    max: 40.0,
+    step: 1.0,
+    unit: 'm',
+    apply(v) { Config.offballAgent.targetFacingMaxDistance = v; }
+  },
   // Narrow heading alignment cone required for an urgent offball-agent-mover to sprint (R).
   {
     id: 'offballAgent.sprintMaxTurnAngleDeg',

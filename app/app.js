@@ -147,18 +147,20 @@ export class SimulationApp {
       viewport.classList.toggle('shrink-0', isWideLeft);
     }
     if (sidebar) {
+      const customSidebarW = this.activeTab?.sidebarWidthClass || 'w-80';
+      sidebar.classList.remove('w-80', 'w-[432px]');
       if (isFullSplit) {
-        sidebar.classList.remove('hidden', 'w-80', 'shrink-0', 'border-r', 'overflow-y-auto', 'p-4');
+        sidebar.classList.remove('hidden', 'shrink-0', 'border-r', 'overflow-y-auto', 'p-4');
         sidebar.classList.add('flex', 'w-full', 'flex-1', 'min-w-0', 'overflow-hidden', 'p-0');
       } else if (isFull) {
-        sidebar.classList.remove('hidden', 'w-80', 'shrink-0', 'border-r', 'overflow-hidden', 'p-0');
+        sidebar.classList.remove('hidden', 'shrink-0', 'border-r', 'overflow-hidden', 'p-0');
         sidebar.classList.add('flex', 'w-full', 'flex-1', 'overflow-y-auto', 'p-4');
       } else if (isWideLeft) {
-        sidebar.classList.remove('hidden', 'w-80', 'w-full', 'shrink-0', 'overflow-y-auto', 'p-4');
+        sidebar.classList.remove('hidden', 'w-full', 'shrink-0', 'overflow-y-auto', 'p-4');
         sidebar.classList.add('flex', 'flex-1', 'min-w-0', 'border-r', 'overflow-hidden', 'p-0');
       } else {
         sidebar.classList.remove('w-full', 'flex-1', 'min-w-0', 'overflow-hidden', 'p-0');
-        sidebar.classList.add('w-80', 'shrink-0', 'border-r', 'overflow-y-auto', 'p-4');
+        sidebar.classList.add(customSidebarW, 'shrink-0', 'border-r', 'overflow-y-auto', 'p-4');
         sidebar.classList.toggle('hidden', Boolean(this.isSidebarCollapsed));
         sidebar.classList.toggle('flex', !this.isSidebarCollapsed);
       }

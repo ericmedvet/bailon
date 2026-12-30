@@ -179,7 +179,7 @@ export class Ball {
   captureByMannequin(mannequin, worldPos, duration = 0.42) {
     const invHeadingQuat = new THREE.Quaternion().setFromAxisAngle(
       new THREE.Vector3(0, 1, 0),
-      -mannequin.heading
+      -mannequin.facing
     );
     const startLocal = new THREE.Vector3(
       worldPos.x - mannequin.rootPosition.x,
@@ -481,10 +481,10 @@ export class Ball {
     const kicker = this.owner;
     const headingQuat = new THREE.Quaternion().setFromAxisAngle(
       new THREE.Vector3(0, 1, 0),
-      kicker.heading
+      kicker.facing
     );
     const startWorldPos = strikeLocalPos.clone().applyQuaternion(headingQuat).add(kicker.rootPosition);
-    const launchHeading = kicker.heading + (tr.angleRad ?? 0);
+    const launchHeading = kicker.facing + (tr.angleRad ?? 0);
     const forwardDir = new THREE.Vector3(Math.sin(launchHeading), 0, Math.cos(launchHeading));
 
     if (this.releaseToFreePhysics) {
@@ -566,7 +566,7 @@ export class Ball {
     const owner = this.owner;
     const headingQuat = new THREE.Quaternion().setFromAxisAngle(
       new THREE.Vector3(0, 1, 0),
-      owner.heading
+      owner.facing
     );
     const startWorldPos = dropLocalPos.clone().applyQuaternion(headingQuat).add(owner.rootPosition);
     startWorldPos.y = Math.max(this.radius, startWorldPos.y);
@@ -584,10 +584,10 @@ export class Ball {
     const latSpeed = prefSign * (isFrontFall ? 1.75 : (isFootOnBallBack ? 0.65 : 0.45));
     const upSpeed = isFrontFall ? 0.95 : 0.45;
 
-    const fwdX = Math.sin(owner.heading);
-    const fwdZ = Math.cos(owner.heading);
-    const leftX = Math.cos(owner.heading);
-    const leftZ = -Math.sin(owner.heading);
+    const fwdX = Math.sin(owner.facing);
+    const fwdZ = Math.cos(owner.facing);
+    const leftX = Math.cos(owner.facing);
+    const leftZ = -Math.sin(owner.facing);
 
     const vx = fwdX * fwdSpeed + leftX * latSpeed;
     const vz = fwdZ * fwdSpeed + leftZ * latSpeed;
@@ -662,7 +662,7 @@ export class Ball {
           const u = Math.min(1, tr.elapsed / approachDuration);
           const headingQuat = new THREE.Quaternion().setFromAxisAngle(
             new THREE.Vector3(0, 1, 0),
-            this.owner.heading
+            this.owner.facing
           );
           const strikeWorld = strikeLocal.clone().applyQuaternion(headingQuat).add(this.owner.rootPosition);
           const startWorld = new THREE.Vector3(
@@ -1068,7 +1068,7 @@ export class Ball {
       this.releasedFlight = null;
       const headingQuat = new THREE.Quaternion().setFromAxisAngle(
         new THREE.Vector3(0, 1, 0),
-        this.owner.heading
+        this.owner.facing
       );
       worldPos = ballLocal.applyQuaternion(headingQuat).add(this.owner.rootPosition);
     } else if (this.releasedFlight) {

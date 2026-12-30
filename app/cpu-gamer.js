@@ -62,9 +62,12 @@ export function computeCpuGamerActuatorFreqHz(skillRating = Config.cpuGamer?.def
  * computeBallReceiveTarget helper (identical to offball-agent state R).
  */
 function estimateBallMeetingPoint(playerPos, ballPos, ballVel, runnerSpeed, halfL, halfW) {
+  const playerFacing = typeof playerPos?.facing === 'number'
+    ? playerPos.facing
+    : (typeof playerPos?.heading === 'number' ? playerPos.heading : null);
   return computeBallReceiveTarget({
     playerPos,
-    playerHeading: typeof playerPos?.heading === 'number' ? playerPos.heading : null,
+    playerHeading: playerFacing,
     playerHeight: Number.isFinite(playerPos?.height) ? playerPos.height : 1.80,
     runnerSpeed: runnerSpeed || (Config.poses?.jogging?.translationalSpeed ?? 4.0),
     ballPos,
@@ -714,13 +717,14 @@ export class CpuGamerActuator {
               // 3. s_open (0..1): clear space around receiver independent of the pass line
               const sOpen = computeReceiverOpennessScore(leadX, leadZ, evalOpponents);
 
-              // 4. s_recv (0..1): receiver frontal orientation toward incoming ball
+              // 4. s_recv (0..1): receiver frontal orientation (facing) toward incoming ball
               let sRecv = 0.85;
-              if (typeof tm.heading === 'number') {
+              const tmFacing = typeof tm.facing === 'number' ? tm.facing : tm.heading;
+              if (typeof tmFacing === 'number') {
                 const passDirX = Math.sin(launchHeading);
                 const passDirZ = Math.cos(launchHeading);
-                const tmFwdX = Math.sin(tm.heading);
-                const tmFwdZ = Math.cos(tm.heading);
+                const tmFwdX = Math.sin(tmFacing);
+                const tmFwdZ = Math.cos(tmFacing);
                 const faceDot = tmFwdX * (-passDirX) + tmFwdZ * (-passDirZ);
                 if (faceDot >= frontalConeCos) {
                   sRecv = 1.0;
@@ -820,13 +824,14 @@ export class CpuGamerActuator {
             // 3. s_open (0..1): clear space around receiver independent of the pass line
             const sOpen = computeReceiverOpennessScore(leadX, leadZ, evalOpponents);
 
-            // 4. s_recv (0..1): receiver frontal orientation toward incoming ball
+            // 4. s_recv (0..1): receiver frontal orientation (facing) toward incoming ball
             let sRecv = 0.85;
-            if (typeof tm.heading === 'number') {
+            const tmFacing = typeof tm.facing === 'number' ? tm.facing : tm.heading;
+            if (typeof tmFacing === 'number') {
               const passDirX = Math.sin(launchHeading);
               const passDirZ = Math.cos(launchHeading);
-              const tmFwdX = Math.sin(tm.heading);
-              const tmFwdZ = Math.cos(tm.heading);
+              const tmFwdX = Math.sin(tmFacing);
+              const tmFwdZ = Math.cos(tmFacing);
               const faceDot = tmFwdX * (-passDirX) + tmFwdZ * (-passDirZ);
               if (faceDot >= frontalConeCos) {
                 sRecv = 1.0;

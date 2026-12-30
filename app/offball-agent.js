@@ -97,6 +97,15 @@ export function computeOffballPlannerFreqHz(intelligenceRating = Config.sport?.d
   return Math.max(0.1, maxHz * (minFactor + u * (1.0 - minFactor)));
 }
 
+function computeUnitDirNorm(fromNorm, toNorm, halfL, halfW, minDist = 0.25) {
+  if (!fromNorm || !toNorm) return null;
+  const du = (toNorm.u - fromNorm.u) * halfL;
+  const dv = (toNorm.v - fromNorm.v) * halfW;
+  const d = Math.hypot(du, dv);
+  if (d < minDist) return null;
+  return { u: du / d, v: dv / d };
+}
+
 /**
  * Tactical off-ball planner (offball-agent-planner).
  *
@@ -873,7 +882,17 @@ export class OffballAgentPlanner {
       return false;
     };
 
-    // Priority 0: Goalkeepers always stay in base state T (urgent = false)
+    // Priority 0: Goalkeepers always stay in base state T (urgent = false) and always face the ball
+    const resolvedSelfNorm = selfNorm || teammates.find((tm) => tm.id === selfId)?.posNorm || null;
+    const faceBallDir = computeUnitDirNorm(resolvedSelfNorm, ballNorm, halfL, halfW);
+    const faceCarrierOrBallDir = computeUnitDirNorm(resolvedSelfNorm, ballCarrierNorm || ballNorm, halfL, halfW);
+    const computeTargetFacingDir = (tNorm) => {
+      const maxFaceDist = Math.max(0, oCfg.targetFacingMaxDistance ?? 12.0);
+      if (!resolvedSelfNorm || !tNorm || maxFaceDist <= 0.01) return null;
+      const distToTarget = Math.hypot((tNorm.u - resolvedSelfNorm.u) * halfL, (tNorm.v - resolvedSelfNorm.v) * halfW);
+      return distToTarget <= maxFaceDist ? faceBallDir : null;
+    };
+
     if (isGk) {
       this.state = OFFBALL_PLANNER_STATES.TARGET.id;
       this.markedOpponentId = null;
@@ -882,6 +901,7 @@ export class OffballAgentPlanner {
       return {
         targetNorm: evaluateRoleNormalizedTarget(role, Boolean(hasTeamPossession), ballNorm),
         urgent: false,
+        facingDirNorm: faceBallDir,
         poseHint: null
       };
     }
@@ -893,7 +913,6 @@ export class OffballAgentPlanner {
     // =========================================================================
     if (hasTeamPossession) {
       this.markedOpponentId = null;
-      const resolvedSelfNorm = selfNorm || outfieldTeammates.find((tm) => tm.id === selfId)?.posNorm || null;
 
       // Priority 1: R (Receive free ball)
       if (ballCarrierNorm === null && !isDisabled('R')) {
@@ -915,6 +934,7 @@ export class OffballAgentPlanner {
           return {
             targetNorm: recPlan.targetNorm,
             urgent: Boolean(recPlan.urgent),
+            facingDirNorm: recPlan.urgent ? null : faceBallDir,
             poseHint: null
           };
         }
@@ -942,6 +962,7 @@ export class OffballAgentPlanner {
           return {
             targetNorm: deepRunPlan.targetNorm,
             urgent: true,
+            facingDirNorm: null,
             poseHint: deepRunPlan.poseHint
           };
         }
@@ -964,6 +985,7 @@ export class OffballAgentPlanner {
           return {
             targetNorm: lanePlan.targetNorm,
             urgent: false,
+            facingDirNorm: faceCarrierOrBallDir,
             poseHint: null
           };
         }
@@ -986,6 +1008,7 @@ export class OffballAgentPlanner {
           return {
             targetNorm: freePlan.targetNorm,
             urgent: false,
+            facingDirNorm: faceCarrierOrBallDir,
             poseHint: null
           };
         }
@@ -995,6 +1018,7 @@ export class OffballAgentPlanner {
       return {
         targetNorm: tacticTargetNorm,
         urgent: false,
+        facingDirNorm: computeTargetFacingDir(tacticTargetNorm),
         poseHint: null
       };
     }
@@ -1036,6 +1060,7 @@ export class OffballAgentPlanner {
               v: clampNormCoord(ballCarrierNorm.v)
             },
             urgent: true,
+            facingDirNorm: null,
             poseHint: null
           };
         }
@@ -1061,6 +1086,7 @@ export class OffballAgentPlanner {
           return {
             targetNorm: closePlan.targetNorm,
             urgent: false,
+            facingDirNorm: faceCarrierOrBallDir,
             poseHint: null
           };
         }
@@ -1124,6 +1150,7 @@ export class OffballAgentPlanner {
             v: clampNormCoord(bestReachable.qv / halfW)
           },
           urgent: true,
+          facingDirNorm: null,
           poseHint: null
         };
       }
@@ -1148,6 +1175,7 @@ export class OffballAgentPlanner {
         return {
           targetNorm: markPlan.targetNorm,
           urgent: false,
+          facingDirNorm: faceBallDir,
           poseHint: null
         };
       }
@@ -1158,9 +1186,11 @@ export class OffballAgentPlanner {
     // -------------------------------------------------------------------------
     this.state = OFFBALL_PLANNER_STATES.TARGET.id;
     this.markedOpponentId = null;
+    const defTargetNorm = evaluateRoleNormalizedTarget(role, false, ballNorm);
     return {
-      targetNorm: evaluateRoleNormalizedTarget(role, false, ballNorm),
+      targetNorm: defTargetNorm,
       urgent: false,
+      facingDirNorm: computeTargetFacingDir(defTargetNorm),
       poseHint: null
     };
   }
@@ -1363,6 +1393,8 @@ export class OffballAgentMover {
     {
       targetNorm,
       urgent = false,
+      facingDirNorm = null,
+      supportsFacing = false,
       selfNorm,
       selfHeadingNorm,
       selfSpeed = 0,
@@ -1377,9 +1409,8 @@ export class OffballAgentMover {
     const baseResumeR = isUrgent
       ? (stopR + 0.05)
       : Math.max(stopR + 0.05, oCfg.arriveResumeRadius ?? 0.95);
-    // Allow small forward drift (~0.45 m) produced while pivoting in W to face the ball so the
-    // settled player does not immediately ping-pong back to targetNorm and turn away again.
-    const resumeR = (!isUrgent && this._alignedAtTarget) ? (baseResumeR + 0.45) : baseResumeR;
+    // Allow small forward drift (~0.45 m) produced while pivoting in W (when supportsFacing === false)
+    const resumeR = (!supportsFacing && !isUrgent && this._alignedAtTarget) ? (baseResumeR + 0.45) : baseResumeR;
 
     // Metric vector in team-relative axes (+u = toward opponent goal, +v = toward team right touchline)
     const halfL = fieldLength * 0.5;
@@ -1400,7 +1431,15 @@ export class OffballAgentMover {
     }
 
     if (!this.isMoving || dist < 1e-4) {
-      // Settled near target in a non-urgent state (T incl. GK, L, F, M, CPU Rc):
+      if (supportsFacing) {
+        this.isFacingBall = false;
+        const settledFacing = !isUrgent
+          ? (facingDirNorm || computeUnitDirNorm(selfNorm, ballNorm, halfL, halfW, 0.35))
+          : null;
+        return { dirNorm: null, moveMag: 0, sprint: false, facingDirNorm: settledFacing };
+      }
+
+      // Legacy human-gamer-parity settled ball-facing alignment (e.g. CpuGamer Rc):
       // turn gently via W (moveMag = 0.40) to face the ball whenever misaligned (>20° start, <=8° stop).
       if (!isUrgent && ballNorm && typeof selfHeadingNorm === 'number') {
         const bdu = (ballNorm.u - selfNorm.u) * halfL;
@@ -1427,7 +1466,8 @@ export class OffballAgentMover {
             return {
               dirNorm: { u: ballDirU, v: ballDirV },
               moveMag: 0.40,
-              sprint: false
+              sprint: false,
+              facingDirNorm: null
             };
           }
         } else {
@@ -1436,7 +1476,7 @@ export class OffballAgentMover {
       } else {
         this.isFacingBall = false;
       }
-      return { dirNorm: null, moveMag: 0, sprint: false };
+      return { dirNorm: null, moveMag: 0, sprint: false, facingDirNorm: null };
     }
 
     this.isFacingBall = false;
@@ -1582,11 +1622,15 @@ export class OffballAgentMover {
     //   - J (sprint = false, moveMag = 1.0): default cruising gait in all other cases.
     const sprint = isUrgent && angleErrDeg <= sprintTurnDeg;
     const moveMag = shouldWalk ? 0.40 : 1.0;
+    const outFacingDir = (supportsFacing && !isUrgent && !sprint && facingDirNorm)
+      ? facingDirNorm
+      : null;
 
     return {
       dirNorm: { u: dirU, v: dirV },
       moveMag,
-      sprint
+      sprint,
+      facingDirNorm: outFacingDir
     };
   }
 }
@@ -1606,9 +1650,10 @@ export class OffballAgent {
 
     this.targetNorm = { u: 0, v: 0 };
     this.targetUrgent = false;
+    this.targetFacingDirNorm = null;
     this.targetPoseHint = null;
     this.targetWorld = { x: 0, z: 0 };
-    this.heldAction = { dirNorm: null, sprint: false };
+    this.heldAction = { dirNorm: null, sprint: false, facingDirNorm: null };
 
     this._plannerAccum = 0;
     this._moverAccum = 0;
@@ -1631,8 +1676,9 @@ export class OffballAgent {
     this.planner.reset();
     this.mover.reset();
     this.targetUrgent = false;
+    this.targetFacingDirNorm = null;
     this.targetPoseHint = null;
-    this.heldAction = { dirNorm: null, sprint: false };
+    this.heldAction = { dirNorm: null, sprint: false, facingDirNorm: null };
 
     // Lightly stagger initial phase so all 22 agents do not tick planner/mover on the exact same frame
     const oCfg = Config.offballAgent || {};
@@ -1660,6 +1706,7 @@ export class OffballAgent {
   stepWorld(dt, {
     worldPos,
     worldHeading,
+    worldFacing = null,
     selfSpeed = 0,
     ballWorldPos = null,
     ballVelWorld = { x: 0, z: 0 },
@@ -1702,6 +1749,19 @@ export class OffballAgent {
       this.targetWorld.x = fixedTargetWorld.x;
       this.targetWorld.z = fixedTargetWorld.z;
       this.targetNorm = worldToTeamNormalized(fixedTargetWorld, teamSide, fieldLength, fieldWidth, false);
+      if (!this.targetUrgent && ballWorldPos && worldPos) {
+        const distFixed = Math.hypot(fixedTargetWorld.x - worldPos.x, fixedTargetWorld.z - worldPos.z);
+        const maxFaceDist = Math.max(0, oCfg.targetFacingMaxDistance ?? 12.0);
+        if (isGk || distFixed <= maxFaceDist) {
+          const selfNormTmp = worldToTeamNormalized(worldPos, teamSide, fieldLength, fieldWidth, false);
+          const ballNormTmp = worldToTeamNormalized(ballWorldPos, teamSide, fieldLength, fieldWidth, false);
+          this.targetFacingDirNorm = computeUnitDirNorm(selfNormTmp, ballNormTmp, fieldLength * 0.5, fieldWidth * 0.5);
+        } else {
+          this.targetFacingDirNorm = null;
+        }
+      } else {
+        this.targetFacingDirNorm = null;
+      }
     } else if (!this._initialized || this._plannerAccum >= plannerPeriod) {
       this._plannerAccum = this._initialized ? (this._plannerAccum % plannerPeriod) : 0;
       const ballNorm = worldToTeamNormalized(ballWorldPos, teamSide, fieldLength, fieldWidth);
@@ -1753,6 +1813,7 @@ export class OffballAgent {
       );
       this.targetNorm = plan.targetNorm;
       this.targetUrgent = Boolean(plan.urgent);
+      this.targetFacingDirNorm = plan.facingDirNorm || null;
       this.targetPoseHint = plan.poseHint || null;
       const tw = teamNormalizedToWorld(this.targetNorm, teamSide, fieldLength, fieldWidth);
       this.targetWorld.x = tw.x;
@@ -1789,9 +1850,10 @@ export class OffballAgent {
       const ballNorm = ballWorldPos
         ? worldToTeamNormalized(ballWorldPos, teamSide, fieldLength, fieldWidth, false)
         : null;
+      const effWorldAngle = typeof worldFacing === 'number' ? worldFacing : worldHeading;
       const selfHeadingNorm = teamSide >= 0
-        ? wrapOffballAngle(worldHeading)
-        : wrapOffballAngle(worldHeading + Math.PI);
+        ? wrapOffballAngle(effWorldAngle)
+        : wrapOffballAngle(effWorldAngle + Math.PI);
       const obstaclesNorm = ignoreObstacles
         ? null
         : buildMoverObstaclesNorm({
@@ -1808,6 +1870,8 @@ export class OffballAgent {
         {
           targetNorm: effectiveTargetNorm,
           urgent: effectiveUrgent,
+          facingDirNorm: this.targetFacingDirNorm,
+          supportsFacing: true,
           selfNorm,
           selfHeadingNorm,
           selfSpeed,
@@ -1819,13 +1883,20 @@ export class OffballAgent {
       this._initialized = true;
     }
 
-    // 3. Transform team-normalized motor action (d, moveMag, sprint) back to world InputState
+    // 3. Transform team-normalized motor action (d, moveMag, sprint, facingDir) back to world InputState
+    const hasFacing = Boolean(this.heldAction.facingDirNorm);
+    const facingX = hasFacing ? teamSide * this.heldAction.facingDirNorm.u : 0;
+    const facingZ = hasFacing ? teamSide * this.heldAction.facingDirNorm.v : 0;
+
     if (!this.heldAction.dirNorm) {
       return {
         moveX: 0,
         moveZ: 0,
         moveMag: 0,
         hasMove: false,
+        hasFacing,
+        facingX,
+        facingZ,
         pass: false,
         shoot: false,
         sprint: false,
@@ -1838,6 +1909,9 @@ export class OffballAgent {
       moveZ: teamSide * this.heldAction.dirNorm.v,
       moveMag: this.heldAction.moveMag ?? 1.0,
       hasMove: true,
+      hasFacing,
+      facingX,
+      facingZ,
       pass: false,
       shoot: false,
       sprint: Boolean(this.heldAction.sprint),

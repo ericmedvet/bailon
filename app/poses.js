@@ -256,6 +256,14 @@ export class DynamicPoseController {
     } else if (customCurve === 'standingTackle' && targetPoseName === 'walking') {
       // Align landing walking phase so chosen tackling leg transitions smoothly from forward plant into stance push-off
       toPhase = (tackleSide || this.preferredFoot) === 'left' ? Math.PI * 0.5 : Math.PI * 1.5;
+    } else if (customCurve === 'launchStandToOmni') {
+      if (targetPoseName === 'walkingLeft' || targetPoseName === 'walkingRight' || targetPoseName === 'joggingLeft' || targetPoseName === 'joggingRight') {
+        // Start right at narrow gathered feet (phi = 1.5*PI) so lead leg immediately steps outward cleanly
+        toPhase = Math.PI * 1.5;
+      } else {
+        // Backward walk/jog: step backward cleanly with preferred foot first
+        toPhase = this.preferredFoot === 'left' ? 0 : Math.PI;
+      }
     }
 
     const startAtContact = Boolean(options.startAtContact);
@@ -545,7 +553,14 @@ export class DynamicPoseController {
       if (tr.customCurve === 'trapInMotion') {
         const frequency = this.#getPoseFrequency(tr.toPose);
         tr.livePhase = (tr.livePhase + TWO_PI * frequency * dt) % TWO_PI;
-        const gaitState = this.#evaluatePose(tr.toPose, tr.livePhase);
+        let gaitState = this.#evaluatePose(tr.toPose, tr.livePhase);
+        if (Config.poses[tr.fromPose]?.headingOffset) {
+          const fromFreq = this.#getPoseFrequency(tr.fromPose);
+          const fromPhase = (tr.livePhase * (fromFreq / Math.max(0.1, frequency))) % TWO_PI;
+          const fromLive = this.#evaluatePose(tr.fromPose, fromPhase);
+          const blendEnd = Math.max(0.22, Math.min(0.45, tr.contactT ?? 0.45));
+          gaitState = lerpPoseState(fromLive, gaitState, smoothstep(Math.min(1, rawT / blendEnd)));
+        }
         let motionState = this.#evaluateTrapInMotion(gaitState, rawT, tr);
         if (tr.liveCatch) {
           const catchAge = Math.max(0, tr.elapsed - (tr.startElapsed || 0));
@@ -596,6 +611,38 @@ export class DynamicPoseController {
           this.#completeTransition(tr.toPose, tr.livePhase);
         }
         return shiftedState;
+      }
+
+      if (tr.customCurve === 'shiftOmniGait') {
+        const fromFreq = this.#getPoseFrequency(tr.fromPose);
+        const toFreq = this.#getPoseFrequency(tr.toPose);
+        const liveFreq = lerp(fromFreq, toFreq, smoothstep(rawT));
+        tr.livePhase = (tr.livePhase + TWO_PI * liveFreq * dt) % TWO_PI;
+        const normPhase = ((tr.livePhase % TWO_PI) + TWO_PI) % TWO_PI;
+        const fromLive = this.#evaluatePose(tr.fromPose, normPhase);
+        const toLive = this.#evaluatePose(tr.toPose, normPhase);
+        const blended = lerpPoseState(fromLive, toLive, smoothstep(rawT));
+        if (rawT >= 1) {
+          this.#completeTransition(tr.toPose, normPhase);
+        }
+        return blended;
+      }
+
+      if (tr.customCurve === 'launchStandToOmni') {
+        const toFreq = this.#getPoseFrequency(tr.toPose);
+        if (tr.elapsed <= dt + 1e-6) {
+          tr.livePhase = tr.toPhase;
+        } else {
+          tr.livePhase = (tr.livePhase + TWO_PI * toFreq * dt * (0.35 + 0.65 * smoothstep(rawT))) % TWO_PI;
+        }
+        const normPhase = ((tr.livePhase % TWO_PI) + TWO_PI) % TWO_PI;
+        const toLive = this.#evaluatePose(tr.toPose, normPhase);
+        const alpha = smoothstep(rawT);
+        const blended = lerpPoseState(fromState, toLive, alpha);
+        if (rawT >= 1) {
+          this.#completeTransition(tr.toPose, normPhase);
+        }
+        return blended;
       }
 
       if (
@@ -689,8 +736,10 @@ export class DynamicPoseController {
     const contactT = tr.contactT ?? (isChestTrap ? 0.46 : 0.50);
     const settleToStance = smoothstep(Math.min(1, t / Math.max(0.15, contactT)));
     const base = lerpPoseState(fromState, toState, settleToStance);
-    const speedFactor = Math.min(1, (fromState.translationalSpeed || 0) / 4.0);
+    const fromPlanarSpeed = Math.hypot(fromState.translationalSpeed || 0, fromState.lateralSpeed || 0);
+    const speedFactor = Math.min(1, fromPlanarSpeed / 4.0);
     const translationalSpeed = (fromState.translationalSpeed || 0) * (1 - settleToStance);
+    const lateralSpeed = (fromState.lateralSpeed || 0) * (1 - settleToStance);
     const isLeftPreferred = this.preferredFoot === 'left';
     const prefSign = isLeftPreferred ? 1 : -1;
 
@@ -783,7 +832,8 @@ export class DynamicPoseController {
         rightShoulderRoll: base.rightShoulderRoll - shoulderRollDelta,
         rightElbowPitch: elbowPitch,
         flatFootBlend: lerp(fromState.flatFootBlend, 1.0, settleToStance),
-        translationalSpeed
+        translationalSpeed,
+        lateralSpeed
       };
     }
 
@@ -828,7 +878,8 @@ export class DynamicPoseController {
       rightShoulderPitch: base.rightShoulderPitch + (isLeftPreferred ? 0.24 : -0.18) * legLift,
       rightShoulderRoll: base.rightShoulderRoll - 0.26 * legLift,
       flatFootBlend: lerp(fromState.flatFootBlend, 1.0, settleToStance),
-      translationalSpeed
+      translationalSpeed,
+      lateralSpeed
     };
   }
 
@@ -1941,7 +1992,7 @@ export class DynamicPoseController {
     const fallRatio = tr.duration > 0 ? Math.min(0.9, Math.max(0.1, fallDuration / tr.duration)) : 0.63;
 
     // Incoming forward speed drives airborne dive extension and post-impact turf slide
-    const fromSpeed = fromState.translationalSpeed || 0;
+    const fromSpeed = Math.max(0, fromState.translationalSpeed || 0);
     const maxRefSpeed = (Config.poses.running.translationalSpeed || 5.25) * legScale;
     const speedFactor = Math.min(1, fromSpeed / Math.max(0.1, maxRefSpeed));
     const speedCarry = fromSpeed * (vCfg?.speedCarryScale ?? 0.9);
@@ -3491,6 +3542,15 @@ export class DynamicPoseController {
       };
     }
 
+    if (poseName === 'walkingLeft' || poseName === 'walkingRight' || poseName === 'joggingLeft' || poseName === 'joggingRight') {
+      const dirSign = (poseName === 'walkingLeft' || poseName === 'joggingLeft') ? 1 : -1;
+      return this.#evaluateSideLocomotion(phi, pose, dirSign, legScale);
+    }
+
+    if (poseName === 'walkingBack' || poseName === 'joggingBack') {
+      return this.#evaluateBackLocomotion(phi, pose, legScale);
+    }
+
     const left = this.#evaluateLeg(phi, pose);
     const right = this.#evaluateLeg((phi + Math.PI) % TWO_PI, pose);
 
@@ -3881,6 +3941,146 @@ export class DynamicPoseController {
     state[`${trailSide}ElbowPitch`] = lerp(base[`${trailSide}ElbowPitch`], 0.52 - 0.14 * armFlop, env);
 
     return state;
+  }
+
+  #evaluateSideLocomotion(phi, pose, dirSign, legScale) {
+    const d = this.bodyDimensions;
+    const spreadMin = pose.hipSpreadMin ?? 0.07;
+    const spreadMax = pose.hipSpreadMax ?? 0.46;
+    const midSpread = 0.5 * (spreadMin + spreadMax);
+    const ampSpread = 0.5 * (spreadMax - spreadMin);
+    const spread = midSpread + ampSpread * Math.sin(phi);
+
+    // Phase A (cos(phi) > 0, sin rising): lead leg steps outward in air (SWING) while trail pushes on ground (STANCE)
+    // Phase B (cos(phi) < 0, sin falling): trail leg gathers inward in air (SWING) while lead pulls on ground (STANCE)
+    const cosPhi = Math.cos(phi);
+    const leadSwing = Math.max(0, cosPhi);
+    const trailSwing = Math.max(0, -cosPhi);
+    const leadLift = Math.pow(leadSwing, 1.25);
+    const trailLift = Math.pow(trailSwing, 1.25);
+
+    const hipBase = pose.hipBaseFlexion ?? 0.22;
+    const hipExtra = pose.hipSwingExtra ?? 0.18;
+    const kneeStance = pose.kneeStanceFlexion ?? 0.32;
+    const kneeExtra = pose.kneeSwingExtra ?? 0.46;
+
+    const leadHip = hipBase + hipExtra * leadLift;
+    const leadKnee = kneeStance + kneeExtra * leadLift;
+    const trailHip = hipBase + hipExtra * trailLift;
+    const trailKnee = kneeStance + kneeExtra * trailLift;
+
+    const pelvisPitch = pose.pelvisLean ?? 0.10;
+    const thighWorldPitch = pelvisPitch - hipBase;
+    const shinWorldPitch = thighWorldPitch + kneeStance;
+    const stanceAnkleDrop =
+      (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch) +
+      d.thighLength * Math.cos(thighWorldPitch) * Math.cos(spread) +
+      d.shinLength * Math.cos(shinWorldPitch) * Math.cos(spread);
+    const nominalAnkleDrop = d.pelvisHeight * 0.5 + d.thighLength + d.shinLength;
+    const hopLift = (pose.hopAmplitude || 0) * legScale * Math.pow(Math.abs(cosPhi), 1.35);
+    const pelvisOffsetY = (stanceAnkleDrop - nominalAnkleDrop) + hopLift;
+
+    const isLeftLead = dirSign > 0;
+    const leftHipPitch = isLeftLead ? leadHip : trailHip;
+    const leftKneePitch = isLeftLead ? leadKnee : trailKnee;
+    const rightHipPitch = isLeftLead ? trailHip : leadHip;
+    const rightKneePitch = isLeftLead ? trailKnee : leadKnee;
+
+    const leftAnklePitch = -0.14 * (isLeftLead ? leadLift : trailLift);
+    const rightAnklePitch = -0.14 * (isLeftLead ? trailLift : leadLift);
+
+    const armWave = Math.sin(phi);
+    const shAbduct = pose.shoulderAbduction ?? 0.26;
+    const shBase = pose.shoulderBasePitch ?? -0.08;
+    const shSwing = pose.shoulderSwingAmplitude ?? 0.12;
+    const elbowBase = pose.elbowBaseFlexion ?? 0.58;
+
+    return {
+      pelvisOffsetY,
+      pelvisOffsetX: 0,
+      pelvisOffsetZ: 0,
+      pelvisPitch,
+      pelvisYaw: 0.04 * dirSign * Math.sin(phi),
+      pelvisRoll: -0.05 * dirSign * cosPhi,
+      chestPitch: pose.chestLean ?? 0.11,
+      chestYaw: -(pose.chestYawAmplitude ?? 0.06) * dirSign * Math.sin(phi),
+      headPitch: pose.headPitchCompensation ?? -0.14,
+      headYaw: 0,
+      headRoll: 0,
+      leftHipPitch,
+      leftHipRoll: spread,
+      leftKneePitch,
+      leftAnklePitch,
+      leftAnkleRoll: -spread * 0.55,
+      rightHipPitch,
+      rightHipRoll: -spread,
+      rightKneePitch,
+      rightAnklePitch,
+      rightAnkleRoll: spread * 0.55,
+      flatFootBlend: 0.0,
+      leftShoulderPitch: shBase + shSwing * armWave,
+      leftShoulderYaw: 0,
+      leftShoulderRoll: shAbduct + 0.06 * Math.abs(cosPhi),
+      leftElbowPitch: elbowBase + 0.08 * Math.max(0, armWave),
+      rightShoulderPitch: shBase - shSwing * armWave,
+      rightShoulderYaw: 0,
+      rightShoulderRoll: -(shAbduct + 0.06 * Math.abs(cosPhi)),
+      rightElbowPitch: elbowBase + 0.08 * Math.max(0, -armWave),
+      translationalSpeed: 0.0,
+      lateralSpeed: (pose.lateralSpeed || 0) * legScale
+    };
+  }
+
+  #evaluateBackLocomotion(phi, pose, legScale) {
+    // Reversed stride cycle: swing reaches backward (-Z) while stance sweeps forward (+Z) pushing root -Z
+    const revPhi = ((TWO_PI - phi) % TWO_PI + TWO_PI) % TWO_PI;
+    const left = this.#evaluateLeg(revPhi, pose);
+    const right = this.#evaluateLeg((revPhi + Math.PI) % TWO_PI, pose);
+
+    const bounceMult = pose.pelvisBounceFrequencyMultiplier || 2;
+    const bobWave = Math.cos(bounceMult * phi);
+    const pelvisOffsetY = (pose.pelvisBobAmplitude * legScale) * (bobWave - 1.0) - 0.015 * legScale;
+
+    const swayWave = Math.sin(revPhi);
+    const yawWave = Math.sin(revPhi);
+
+    const elbowOscLeft = pose.elbowSwingAmplitude * Math.max(0, Math.sin(revPhi + Math.PI));
+    const elbowOscRight = pose.elbowSwingAmplitude * Math.max(0, Math.sin(revPhi));
+
+    return {
+      pelvisOffsetY,
+      pelvisOffsetX: (pose.pelvisSwayAmplitude * legScale) * swayWave,
+      pelvisOffsetZ: 0,
+      pelvisPitch: pose.pelvisLean,
+      pelvisYaw: pose.pelvisYawAmplitude * yawWave,
+      pelvisRoll: -0.035 * swayWave,
+      chestPitch: pose.chestLean,
+      chestYaw: -pose.chestYawAmplitude * yawWave,
+      headPitch: pose.headPitchCompensation,
+      headYaw: 0,
+      headRoll: 0,
+      leftHipPitch: left.hipPitch,
+      leftHipRoll: 0.03,
+      leftKneePitch: left.kneePitch,
+      leftAnklePitch: -left.anklePitch * 0.7,
+      leftAnkleRoll: 0,
+      rightHipPitch: right.hipPitch,
+      rightHipRoll: -0.03,
+      rightKneePitch: right.kneePitch,
+      rightAnklePitch: -right.anklePitch * 0.7,
+      rightAnkleRoll: 0,
+      flatFootBlend: 0.0,
+      leftShoulderPitch: pose.shoulderSwingAmplitude * Math.sin(revPhi + Math.PI) - 0.08,
+      leftShoulderYaw: 0,
+      leftShoulderRoll: pose.shoulderAbduction,
+      leftElbowPitch: pose.elbowBaseFlexion + elbowOscLeft,
+      rightShoulderPitch: pose.shoulderSwingAmplitude * Math.sin(revPhi) - 0.08,
+      rightShoulderYaw: 0,
+      rightShoulderRoll: -pose.shoulderAbduction,
+      rightElbowPitch: pose.elbowBaseFlexion + elbowOscRight,
+      translationalSpeed: (pose.translationalSpeed || 0) * legScale,
+      lateralSpeed: 0.0
+    };
   }
 
   #evaluateLeg(phi, pose) {

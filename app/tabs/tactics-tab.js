@@ -664,7 +664,7 @@ export class TacticsTab {
       vz = this.tacticsBall.freeVelocity.z || 0;
     } else if (this.ballCarrierActor) {
       const m = this.ballCarrierActor.mannequin;
-      const spd = m.lastTranslationalSpeed || 0;
+      const spd = m.getLocomotionSpeed();
       vx = Math.sin(m.heading) * spd;
       vz = Math.cos(m.heading) * spd;
     }
@@ -879,8 +879,9 @@ export class TacticsTab {
     // 2. Build team snapshots once per frame for offball-agent-planner & cpu-gamer observations
     const teamSnapshots = { A: [], B: [] };
     for (const actor of this.actors) {
-      const spd = Math.abs(actor.mannequin.lastTranslationalSpeed || 0);
+      const spd = actor.mannequin.getLocomotionSpeed();
       const h = actor.mannequin.heading;
+      const f = actor.mannequin.facing;
       const trTo = actor.mannequin.poseController.transition?.toPose || null;
       const isBraking = trTo === 'standing' || trTo === 'standingBall';
       teamSnapshots[actor.teamId].push({
@@ -891,6 +892,7 @@ export class TacticsTab {
         vx: Math.sin(h) * spd,
         vz: Math.cos(h) * spd,
         heading: h,
+        facing: f,
         worldPos: actor.mannequin.rootPosition,
         speed: spd,
         height: actor.mannequin.dimensions.totalHeight,
@@ -960,7 +962,8 @@ export class TacticsTab {
             x: activeActor.mannequin.rootPosition.x,
             z: activeActor.mannequin.rootPosition.z,
             heading: activeActor.mannequin.heading,
-            speed: Math.abs(activeActor.mannequin.lastTranslationalSpeed || 0),
+            facing: activeActor.mannequin.facing,
+            speed: activeActor.mannequin.getLocomotionSpeed(),
             height: activeActor.mannequin.dimensions.totalHeight,
             preferredFoot: activeActor.mannequin.preferredFoot,
             technique: activeActor.mannequin.technique,
@@ -1203,7 +1206,8 @@ export class TacticsTab {
         const input = actor.agent.stepWorld(dt, {
           worldPos: actor.mannequin.rootPosition,
           worldHeading: actor.mannequin.heading,
-          selfSpeed: Math.abs(actor.mannequin.lastTranslationalSpeed || 0),
+          worldFacing: actor.mannequin.facing,
+          selfSpeed: actor.mannequin.getLocomotionSpeed(),
           selfHeight: actor.mannequin.dimensions.totalHeight,
           ballWorldPos: { x: effectiveBallPos.x, y: restartCtx ? Config.ball.radius : liveBallY, z: effectiveBallPos.z },
           ballVelWorld: restartCtx ? { x: 0, y: 0, z: 0 } : ballVelWorld,
@@ -1367,11 +1371,12 @@ export class TacticsTab {
       if (u < sStart || u > sEnd) continue;
 
       const tm = tackler.mannequin;
-      const tSpd = Math.abs(tm.lastTranslationalSpeed || 0);
+      const tSpd = tm.getLocomotionSpeed();
       const tSnap = {
         x: tm.rootPosition.x,
         z: tm.rootPosition.z,
         heading: tm.heading,
+        facing: tm.facing,
         speed: tSpd,
         vx: Math.sin(tm.heading) * tSpd,
         vz: Math.cos(tm.heading) * tSpd,
@@ -1391,7 +1396,7 @@ export class TacticsTab {
 
       for (const target of opponents) {
         const om = target.mannequin;
-        const oSpd = Math.abs(om.lastTranslationalSpeed || 0);
+        const oSpd = om.getLocomotionSpeed();
         const targetHasBall = target === this.ballCarrierActor;
         const ballPos = targetHasBall
           ? (this.tacticsBall?.mesh?.position || this.ballWorldPos)
@@ -1403,6 +1408,7 @@ export class TacticsTab {
             x: om.rootPosition.x,
             z: om.rootPosition.z,
             heading: om.heading,
+            facing: om.facing,
             speed: oSpd,
             vx: Math.sin(om.heading) * oSpd,
             vz: Math.cos(om.heading) * oSpd,
@@ -1952,7 +1958,7 @@ export class TacticsTab {
       ring.setVisible(show);
       if (show) {
         const m = targetActor.mannequin;
-        ring.setPosition(m.rootPosition.x, m.rootPosition.z, m.heading);
+        ring.setPosition(m.rootPosition.x, m.rootPosition.z, m.facing);
       }
     }
     if (this.ballMarkerRing) {

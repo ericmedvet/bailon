@@ -18,8 +18,20 @@ function classifyMannequinGait(mannequin) {
   const poseName = ctrl.transition ? ctrl.transition.toPose : ctrl.currentPose;
   if (poseName === 'groundBack' || poseName === 'groundFront') return 'G';
   if (poseName === 'running' || poseName === 'runningCall' || poseName === 'runningBall') return 'R';
-  if (poseName === 'jogging' || poseName === 'joggingBall') return 'J';
-  if (poseName === 'walking' || poseName === 'walkingBall') return 'W';
+  if (
+    poseName === 'jogging' ||
+    poseName === 'joggingBall' ||
+    poseName === 'joggingLeft' ||
+    poseName === 'joggingRight' ||
+    poseName === 'joggingBack'
+  ) return 'J';
+  if (
+    poseName === 'walking' ||
+    poseName === 'walkingBall' ||
+    poseName === 'walkingLeft' ||
+    poseName === 'walkingRight' ||
+    poseName === 'walkingBack'
+  ) return 'W';
   return 'S';
 }
 
@@ -275,8 +287,9 @@ export class CollisionEngine {
           const strongerHadBall = stronger === a ? hadBallA : hadBallB;
           const nStrongToWeakX = strengthGap > 0 ? nx : -nx;
           const nStrongToWeakZ = strengthGap > 0 ? nz : -nz;
-          const fWeakX = Math.sin(weaker.heading);
-          const fWeakZ = Math.cos(weaker.heading);
+          const fWeak = weaker.facing ?? weaker.heading ?? 0;
+          const fWeakX = Math.sin(fWeak);
+          const fWeakZ = Math.cos(fWeak);
           const hitFromBehind = fWeakX * nStrongToWeakX + fWeakZ * nStrongToWeakZ > 0.35;
           const fallPose = hitFromBehind ? 'groundFront' : 'groundBack';
           const dStrong = computeBilliardHeadingDelta(
@@ -377,8 +390,9 @@ export class CollisionEngine {
       const nX = aIsFast ? nx : -nx;
       const nZ = aIsFast ? nz : -nz;
 
-      const fSlowX = Math.sin(slow.heading);
-      const fSlowZ = Math.cos(slow.heading);
+      const fSlow = slow.facing ?? slow.heading ?? 0;
+      const fSlowX = Math.sin(fSlow);
+      const fSlowZ = Math.cos(fSlow);
       const hitFromBehind = fSlowX * nX + fSlowZ * nZ > 0.35;
       const impactScore = vRelN * (wFast / wSlow);
       const fallThreshold = cfg.asymmetricFallThreshold ?? 3.8;
@@ -644,10 +658,11 @@ export class CollisionEngine {
     const vRelDotN = relVx * nx + relVy * ny + relVz * nz;
     const ballHorizSpeed = Math.hypot(bv.x, bv.z);
 
-    // Relative arrival angle alpha in [0, 180] deg wrt mannequin front:
+    // Relative arrival angle alpha in [0, 180] deg wrt mannequin front (facing):
     // 0 deg = arriving straight into front, 90 deg = side, 180 deg = straight from behind
-    const fx = Math.sin(m.heading);
-    const fz = Math.cos(m.heading);
+    const mFacing = m.facing ?? m.heading ?? 0;
+    const fx = Math.sin(mFacing);
+    const fz = Math.cos(mFacing);
     // Reject only when the ball is ALREADY behind the player's back and flying away (never reject
     // a pass that passed beside/in front of the receiver's feet or crossed the swept segment!).
     const fwdProj = dx * fx + dz * fz;
@@ -681,7 +696,13 @@ export class CollisionEngine {
     const targetBallPoseMap = {
       standing: 'standingBall',
       walking: 'walkingBall',
+      walkingLeft: 'standingBall',
+      walkingRight: 'standingBall',
+      walkingBack: 'standingBall',
       jogging: 'joggingBall',
+      joggingLeft: 'standingBall',
+      joggingRight: 'standingBall',
+      joggingBack: 'standingBall',
       running: 'runningBall',
       runningCall: 'runningBall'
     };
@@ -1121,7 +1142,7 @@ export function resolveStandingTackleContact({
     ? (tackler.hipHeight / REFERENCE_LEG_LENGTH)
     : 1.0;
 
-  const th = tackler.heading || 0;
+  const th = tackler.facing ?? tackler.heading ?? 0;
   const sinH = Math.sin(th);
   const cosH = Math.cos(th);
   const fwdReach = (tCfg.footForwardReach ?? 0.68) * legScale;
@@ -1142,7 +1163,7 @@ export function resolveStandingTackleContact({
   }
 
   // Opponent facing unit vector
-  const oh = target.heading || 0;
+  const oh = target.facing ?? target.heading ?? 0;
   const oFwdX = Math.sin(oh);
   const oFwdZ = Math.cos(oh);
 

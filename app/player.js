@@ -978,15 +978,55 @@ export function isReceiveTargetContested({
     const effDist = Math.max(0, dOpp - reach);
     const oppSpeed = Math.max(3.0, opp.sprintSpeed || defaultOppSprintSpeed);
     let turnT = 0;
-    if (effDist > 0.20 && typeof opp.heading === 'number') {
+    const oppFacing = typeof opp.facing === 'number' ? opp.facing : opp.heading;
+    if (effDist > 0.20 && typeof oppFacing === 'number') {
       const angToMeet = Math.atan2(mx - ox, mz - oz);
-      turnT = Math.abs(wrapPlayerAngle(angToMeet - opp.heading)) / oppTurnRateEst;
+      turnT = Math.abs(wrapPlayerAngle(angToMeet - oppFacing)) / oppTurnRateEst;
     }
     const tOpp = (effDist / oppSpeed) + turnT;
     if (tOpp <= refTime) return true;
   }
   return false;
 }
+
+const OMNI_LOCOMOTION_QUADRANTS = [
+  { id: 'F', offset: 0,               walk: 'walking',      jog: 'jogging' },
+  { id: 'L', offset: Math.PI * 0.5,   walk: 'walkingLeft',  jog: 'joggingLeft' },
+  { id: 'R', offset: -Math.PI * 0.5,  walk: 'walkingRight', jog: 'joggingRight' },
+  { id: 'B', offset: Math.PI,         walk: 'walkingBack',  jog: 'joggingBack' }
+];
+const OMNI_QUADRANT_HYST_RAD = (10 * Math.PI) / 180;
+
+function getOmniQuadrantForPose(poseName) {
+  if (poseName === 'walking' || poseName === 'jogging') return 'F';
+  if (poseName === 'walkingLeft' || poseName === 'joggingLeft') return 'L';
+  if (poseName === 'walkingRight' || poseName === 'joggingRight') return 'R';
+  if (poseName === 'walkingBack' || poseName === 'joggingBack') return 'B';
+  return null;
+}
+
+function selectOmniQuadrant(moveHeading, desiredFacing, currentPose) {
+  const deltaDesired = wrapPlayerAngle(moveHeading - desiredFacing);
+  const currentQuad = getOmniQuadrantForPose(currentPose);
+  let best = OMNI_LOCOMOTION_QUADRANTS[0];
+  let bestScore = Infinity;
+  for (const q of OMNI_LOCOMOTION_QUADRANTS) {
+    const err = Math.abs(wrapPlayerAngle(deltaDesired - q.offset));
+    const score = err - (q.id === currentQuad ? OMNI_QUADRANT_HYST_RAD : 0);
+    if (score < bestScore) {
+      bestScore = score;
+      best = q;
+    }
+  }
+  return best;
+}
+
+const getMannequinFacing = (m) => (typeof m?.facing === 'number' ? m.facing : (m?.heading || 0));
+const setMannequinFacing = (m, val) => {
+  if (!m) return;
+  if (typeof m.facing === 'number') m.facing = val;
+  else m.heading = val;
+};
 
 /**
  * Player gameplay controller wrapping a Mannequin:
@@ -1033,7 +1073,7 @@ export class PlayerController {
     this.chargeMode = null;
     this.chargeLevel = 0.0;
     this.firstTouchAimLocked = false;
-    this.lockedHeading = this.mannequin.heading;
+    this.lockedHeading = getMannequinFacing(this.mannequin);
     this.aimAngleRad = 0;
     this.loftFactor = 0.25;
     this.loftLabel = 'LOW';
@@ -1178,9 +1218,10 @@ export class PlayerController {
         // Direction input in SJb rotates the mannequin in place without moving
         if (input.hasMove && dt > 0 && maxTurnRate > 0) {
           const targetHeading = Math.atan2(input.moveX, input.moveZ);
-          const diff = wrapPlayerAngle(targetHeading - m.heading);
+          const curFacing = getMannequinFacing(m);
+          const diff = wrapPlayerAngle(targetHeading - curFacing);
           const turnRate = Math.min(computePlayerTurnRate(0, true, m.agility), maxTurnRate);
-          m.heading += Math.sign(diff) * Math.min(Math.abs(diff), turnRate * dt);
+          setMannequinFacing(m, curFacing + Math.sign(diff) * Math.min(Math.abs(diff), turnRate * dt));
         }
         return;
       }
@@ -1292,9 +1333,9 @@ export class PlayerController {
         if (!pend.aimLocked) {
           if (ballProx.horizDist <= ftAimLockRange) {
             pend.aimLocked = true;
-            pend.lockedHeading = m.heading;
+            pend.lockedHeading = getMannequinFacing(m);
           } else {
-            pend.lockedHeading = m.heading;
+            pend.lockedHeading = getMannequinFacing(m);
           }
         }
         if (pend.aimLocked) {
@@ -1302,7 +1343,7 @@ export class PlayerController {
           pend.aimAngleRad = aim.aimAngleRad;
           pend.loftFactor = aim.loftFactor;
           pend.loftLabel = aim.loftLabel;
-          m.heading = pend.lockedHeading;
+          setMannequinFacing(m, pend.lockedHeading);
         }
         if (ballProx.horizDist <= ftStrikeRange && ballProx.height <= ftMaxHeight) {
           const strikePose = resolveFirstTouchStrikePose();
@@ -1336,7 +1377,7 @@ export class PlayerController {
         this.chargeAction = wantsShoot ? 'shoot' : 'pass';
         this.chargeMode = 'possession';
         this.chargeLevel = 0;
-        this.lockedHeading = m.heading;
+        this.lockedHeading = getMannequinFacing(m);
         this.aimAngleRad = 0;
         this.loftFactor = 0.0;
         this.loftLabel = 'LOW';
@@ -1349,7 +1390,7 @@ export class PlayerController {
         if (stillHolding) {
           const chargeDur = Math.max(0.15, pCfg.kickChargeDuration ?? 0.25);
           this.chargeLevel = Math.min(1.0, this.chargeLevel + dt / chargeDur);
-          m.heading = this.lockedHeading;
+          setMannequinFacing(m, this.lockedHeading);
         } else {
           const snap = {
             action: this.chargeAction,
@@ -1405,7 +1446,7 @@ export class PlayerController {
       const resolveTackleSide = () => {
         if (!input.hasMove) return m.preferredFoot;
         const stickHeading = Math.atan2(input.moveX, input.moveZ);
-        const delta = wrapPlayerAngle(stickHeading - m.heading);
+        const delta = wrapPlayerAngle(stickHeading - getMannequinFacing(m));
         const epsRad = ((Config.tackle?.sideDeltaDeg ?? 15) * Math.PI) / 180;
         if (delta < -epsRad) return 'right';
         if (delta > epsRad) return 'left';
@@ -1463,7 +1504,7 @@ export class PlayerController {
           this.chargeMode = 'firstTouch';
           this.chargeLevel = 0;
           this.firstTouchAimLocked = ballProx.horizDist <= ftAimLockRange;
-          this.lockedHeading = m.heading;
+          this.lockedHeading = getMannequinFacing(m);
           this.aimAngleRad = 0;
           this.loftFactor = 0.0;
           this.loftLabel = 'LOW';
@@ -1481,9 +1522,9 @@ export class PlayerController {
           if (!this.firstTouchAimLocked) {
             if (ballProx.horizDist <= ftAimLockRange) {
               this.firstTouchAimLocked = true;
-              this.lockedHeading = m.heading;
+              this.lockedHeading = getMannequinFacing(m);
             } else {
-              this.lockedHeading = m.heading;
+              this.lockedHeading = getMannequinFacing(m);
             }
           }
 
@@ -1496,7 +1537,7 @@ export class PlayerController {
             const chargeDur = Math.max(0.15, pCfg.kickChargeDuration ?? 0.25);
             this.chargeLevel = Math.min(1.0, this.chargeLevel + dt / chargeDur);
             if (this.firstTouchAimLocked) {
-              m.heading = this.lockedHeading;
+              setMannequinFacing(m, this.lockedHeading);
             }
 
             // Auto-fire first-touch kick if the ball arrives within foot strike range while still holding A/B
@@ -1594,9 +1635,10 @@ export class PlayerController {
     if (lockedInSb && hasBall && !isReleasing) {
       if (input.hasMove && dt > 0 && maxTurnRate > 0) {
         const targetHeading = Math.atan2(input.moveX, input.moveZ);
-        const diff = wrapPlayerAngle(targetHeading - m.heading);
+        const curFacing = getMannequinFacing(m);
+        const diff = wrapPlayerAngle(targetHeading - curFacing);
         const turnRate = Math.min(computePlayerTurnRate(0, true, m.agility), maxTurnRate);
-        m.heading += Math.sign(diff) * Math.min(Math.abs(diff), turnRate * dt);
+        setMannequinFacing(m, curFacing + Math.sign(diff) * Math.min(Math.abs(diff), turnRate * dt));
       }
       if (options?.ballAnchor && typeof m.getPreferredFootLocalAnchor === 'function') {
         const footAnchor = m.getPreferredFootLocalAnchor();
@@ -1604,8 +1646,9 @@ export class PlayerController {
         const sbGap = Config.ball?.dribble?.standingBall?.gap ?? 0.04;
         const lx = footAnchor.x;
         const lz = footAnchor.z + ballR + sbGap;
-        const cosH = Math.cos(m.heading);
-        const sinH = Math.sin(m.heading);
+        const curFacing = getMannequinFacing(m);
+        const cosH = Math.cos(curFacing);
+        const sinH = Math.sin(curFacing);
         m.rootPosition.x = options.ballAnchor.x - (lx * cosH + lz * sinH);
         m.rootPosition.z = options.ballAnchor.z - (-lx * sinH + lz * cosH);
       }
@@ -1619,30 +1662,60 @@ export class PlayerController {
       // Standing tackle is committed along its lunge line (only tiny 0.4 rad/s trim allowed)
       if (input.hasMove && dt > 0 && maxTurnRate > 0) {
         const targetHeading = Math.atan2(input.moveX, input.moveZ);
-        const diff = wrapPlayerAngle(targetHeading - m.heading);
+        const curFacing = getMannequinFacing(m);
+        const diff = wrapPlayerAngle(targetHeading - curFacing);
         const turnStep = Math.sign(diff) * Math.min(Math.abs(diff), maxTurnRate * dt);
-        m.heading += turnStep;
+        setMannequinFacing(m, curFacing + turnStep);
       }
       return;
     }
 
     if (input.hasMove) {
       const targetHeading = Math.atan2(input.moveX, input.moveZ);
-      const diff = wrapPlayerAngle(targetHeading - m.heading);
+      const curFacing = getMannequinFacing(m);
       // During transitions, angular turn rate is governed by the ORIGIN pose (currentPose):
       // e.g. S->J/R keeps standing pivot agility while R->J/W/S retains sprint turning inertia.
       const originRunning =
         currentPose === 'running' ||
         currentPose === 'runningCall' ||
         currentPose === 'runningBall';
-      const originJogging = currentPose === 'jogging' || currentPose === 'joggingBall';
-      const originWalking = currentPose === 'walking' || currentPose === 'walkingBall';
+      const originJogging =
+        currentPose === 'jogging' ||
+        currentPose === 'joggingBall' ||
+        currentPose === 'joggingLeft' ||
+        currentPose === 'joggingRight' ||
+        currentPose === 'joggingBack';
+      const originWalking =
+        currentPose === 'walking' ||
+        currentPose === 'walkingBall' ||
+        currentPose === 'walkingLeft' ||
+        currentPose === 'walkingRight' ||
+        currentPose === 'walkingBack';
+
+      const canSprint = input.sprint && !this.isExhausted;
+      const wantsOmniFacing = Boolean(
+        input.hasFacing &&
+        !hasBall &&
+        !canSprint &&
+        (Math.abs(input.facingX || 0) > 1e-4 || Math.abs(input.facingZ || 0) > 1e-4)
+      );
+
+      let omniQuad = null;
+      let targetFacing = targetHeading;
+      if (wantsOmniFacing) {
+        const desiredFacing = Math.atan2(input.facingX, input.facingZ);
+        omniQuad = selectOmniQuadrant(targetHeading, desiredFacing, currentPose);
+        // Model A: prioritize exact heading (target reach); 100% of quadrant discretization error goes to facing
+        targetFacing = wrapPlayerAngle(targetHeading - omniQuad.offset);
+      }
+
+      const diff = wrapPlayerAngle(targetFacing - curFacing);
 
       if (maxTurnRate > 0) {
         const modeIndex = originRunning ? 3 : originJogging ? 2 : originWalking ? 1 : 0;
         const turnRate = Math.min(computePlayerTurnRate(modeIndex, hasBall, m.agility), maxTurnRate);
         const turnStep = Math.sign(diff) * Math.min(Math.abs(diff), turnRate * dt);
-        m.heading += turnStep;
+        setMannequinFacing(m, curFacing + turnStep);
       }
 
       // Universal stop-and-pivot on sharp direction reversals (> reverseStopAngleDeg) while jogging or
@@ -1651,27 +1724,52 @@ export class PlayerController {
       const reverseStopRad = ((pCfg.reverseStopAngleDeg ?? 120) * Math.PI) / 180;
       const shouldBrakeToPivot = (originJogging || originRunning) && Math.abs(diff) > reverseStopRad;
 
-      const canSprint = input.sprint && !this.isExhausted;
       const poseHint = input.poseHint || options?.poseHint || null;
+      const wantsJog = moveMag > jogThreshold;
       const baseDesiredPose = shouldBrakeToPivot
         ? (hasBall ? 'standingBall' : 'standing')
         : (canSprint
           ? (hasBall ? 'runningBall' : 'running')
-          : (moveMag > jogThreshold
-            ? (hasBall ? 'joggingBall' : 'jogging')
-            : (hasBall ? 'walkingBall' : 'walking')));
+          : (omniQuad
+            ? (wantsJog ? omniQuad.jog : omniQuad.walk)
+            : (wantsJog
+              ? (hasBall ? 'joggingBall' : 'jogging')
+              : (hasBall ? 'walkingBall' : 'walking'))));
       const variantPose = (poseHint && POSE_HINT_OVERRIDES[baseDesiredPose]?.[poseHint]) || null;
-      const desiredPose = (variantPose && (currentPose === variantPose || ctrl.canTransitionTo(variantPose)))
+      let desiredPose = (variantPose && (currentPose === variantPose || ctrl.canTransitionTo(variantPose)))
         ? variantPose
         : baseDesiredPose;
 
-      if (!ctrl.isTransitioning() && currentPose !== desiredPose && ctrl.canTransitionTo(desiredPose)) {
-        ctrl.requestPose(desiredPose);
+      if (!ctrl.isTransitioning() && currentPose !== desiredPose) {
+        if (ctrl.canTransitionTo(desiredPose)) {
+          ctrl.requestPose(desiredPose);
+        } else if (omniQuad) {
+          // Graceful step-down if exiting running/runningCall into a lateral/backward walk pose
+          const stepFallback = ctrl.canTransitionTo(omniQuad.jog)
+            ? omniQuad.jog
+            : (ctrl.canTransitionTo('jogging') ? 'jogging' : (ctrl.canTransitionTo('walking') ? 'walking' : null));
+          if (stepFallback) ctrl.requestPose(stepFallback);
+        }
       }
     } else {
       const desiredPose = hasBall ? 'standingBall' : 'standing';
       if (!ctrl.isTransitioning() && currentPose !== desiredPose && ctrl.canTransitionTo(desiredPose)) {
         ctrl.requestPose(desiredPose);
+      }
+      // Stationary facing alignment (in-place rotation in S with zero drift when mover supplies facingDir)
+      if (
+        !hasBall &&
+        input.hasFacing &&
+        dt > 0 &&
+        maxTurnRate > 0 &&
+        (Math.abs(input.facingX || 0) > 1e-4 || Math.abs(input.facingZ || 0) > 1e-4)
+      ) {
+        const targetFacing = Math.atan2(input.facingX, input.facingZ);
+        const curFacing = getMannequinFacing(m);
+        const diff = wrapPlayerAngle(targetFacing - curFacing);
+        const turnRate = Math.min(computePlayerTurnRate(0, false, m.agility), maxTurnRate);
+        const turnStep = Math.sign(diff) * Math.min(Math.abs(diff), turnRate * dt);
+        setMannequinFacing(m, curFacing + turnStep);
       }
     }
   }

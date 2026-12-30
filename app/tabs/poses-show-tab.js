@@ -129,12 +129,13 @@ export class PosesShowTab {
         mannequin.syncAestheticsFrom(this.primaryMannequin);
       }
       mannequin.rootPosition.set(spec.x, 0, Z_MIN);
-      mannequin.heading = 0;
+      mannequin.facing = 0;
       mannequin.poseController.reset(spec.basePose);
       mannequin.update(0);
       ball?.reset();
 
       actor.phase = 'outbound';
+      actor.turnAngle = 0;
       actor.actionDoneOnLap = false;
       actor.trapToggle = 0;
       actor.fallToggle = 0;
@@ -306,7 +307,8 @@ export class PosesShowTab {
     const ctrl = mannequin.poseController;
 
     if (actor.phase === 'outbound') {
-      mannequin.heading = 0;
+      mannequin.facing = 0;
+      actor.turnAngle = 0;
       mannequin.rootPosition.x = spec.x;
 
       if (ctrl.isTransitioning()) {
@@ -362,7 +364,8 @@ export class PosesShowTab {
     const ctrl = mannequin.poseController;
 
     if (actor.phase === 'outbound') {
-      mannequin.heading = 0;
+      mannequin.facing = 0;
+      actor.turnAngle = 0;
       mannequin.rootPosition.x = spec.x;
 
       if (!actor.actionDoneOnLap && !ctrl.isTransitioning()) {
@@ -406,33 +409,41 @@ export class PosesShowTab {
     const ctrl = mannequin.poseController;
 
     if (actor.phase === 'turningToReturn') {
-      mannequin.heading = Math.min(Math.PI, mannequin.heading + TURN_RATE * dt);
+      const nextAngle = Math.min(Math.PI, (actor.turnAngle ?? mannequin.facing) + TURN_RATE * dt);
+      actor.turnAngle = nextAngle;
+      mannequin.facing = nextAngle;
       mannequin.rootPosition.x = spec.x;
       if (mannequin.rootPosition.z > Z_MAX) mannequin.rootPosition.z = Z_MAX;
-      if (mannequin.heading >= Math.PI - 0.001) {
-        mannequin.heading = Math.PI;
+      if (nextAngle >= Math.PI - 0.001) {
+        actor.turnAngle = Math.PI;
+        mannequin.facing = Math.PI;
         actor.phase = 'returning';
       }
       return;
     }
 
     if (actor.phase === 'returning') {
-      mannequin.heading = Math.PI;
+      actor.turnAngle = Math.PI;
+      mannequin.facing = Math.PI;
       mannequin.rootPosition.x = spec.x;
 
       if (mannequin.rootPosition.z <= Z_MIN && !ctrl.isTransitioning()) {
         mannequin.rootPosition.z = Z_MIN;
+        actor.turnAngle = Math.PI;
         actor.phase = 'turningToOutbound';
       }
       return;
     }
 
     if (actor.phase === 'turningToOutbound') {
-      mannequin.heading += TURN_RATE * dt;
+      const nextAngle = Math.min(Math.PI * 2, (actor.turnAngle ?? Math.PI) + TURN_RATE * dt);
+      actor.turnAngle = nextAngle;
+      mannequin.facing = nextAngle;
       mannequin.rootPosition.x = spec.x;
       if (mannequin.rootPosition.z < Z_MIN) mannequin.rootPosition.z = Z_MIN;
-      if (mannequin.heading >= Math.PI * 2 - 0.001) {
-        mannequin.heading = 0;
+      if (nextAngle >= Math.PI * 2 - 0.001) {
+        actor.turnAngle = 0;
+        mannequin.facing = 0;
         mannequin.rootPosition.x = spec.x;
         actor.actionDoneOnLap = false;
         actor.phase = 'outbound';
