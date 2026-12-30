@@ -547,7 +547,7 @@ export const Config = {
   slideTackle: {
     cooldownSec: 0.45,             // Post-transition cooldown (s) before another slide tackle can fire
     bufferSec: 0.25,               // Max input buffer (s) if B is pressed while another transition is finishing
-    reachRadius: 1.05,             // Contact radius (m) around extended sliding strong foot (longer than TK)
+    reachRadius: 1.50,             // Contact radius (m) around extended sliding strong foot (longer than TK)
     footForwardReach: 1.08,        // Forward strong-foot reach during slide glide (m, scaled by legScale)
     footLateralReach: 0.18,        // Slight lateral offset toward preferredFoot (m, scaled by legScale)
     strikeStart: 0.14,             // Normalized transition progress when active slide contact window opens

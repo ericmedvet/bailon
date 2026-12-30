@@ -86,7 +86,7 @@ export function evaluateCpuSlideTackleScore({
   const boxPenalty = inOwnPenaltyBox ? (cCfg.slideTackleBoxPenalty ?? 0.55) : 0.0;
 
   // Geometric intercept lookahead along tackler's current heading
-  const reachR = Math.max(0.55, sCfg.reachRadius ?? 1.05);
+  const reachR = Math.max(0.55, sCfg.reachRadius ?? 1.50);
   const fwdReach = sCfg.footForwardReach ?? 1.08;
   const prefSign = (active.preferredFoot === 'left') ? 1 : -1;
   const latReach = (sCfg.footLateralReach ?? 0.18) * prefSign;

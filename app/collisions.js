@@ -1322,7 +1322,7 @@ export function resolveSlideTackleContact({
   const footX = tackler.x + sinH * fwdReach + cosH * latReach;
   const footZ = tackler.z + cosH * fwdReach - sinH * latReach;
 
-  const reachRadius = Math.max(0.55, sCfg.reachRadius ?? 1.05);
+  const reachRadius = Math.max(0.55, sCfg.reachRadius ?? 1.50);
   const distBody = Math.hypot(footX - target.x, footZ - target.z);
   const distBall = (targetHasBall && ballWorldPos)
     ? Math.hypot(footX - ballWorldPos.x, footZ - ballWorldPos.z)

@@ -867,9 +867,9 @@ export const CONFIGURABLE_PARAMS = [
     label: 'Slide Reach Radius',
     description: 'Effective contact radius around the extended strong foot during a slide tackle (B).',
     type: 'number',
-    default: 1.05,
+    default: 1.50,
     min: 0.65,
-    max: 1.55,
+    max: 2.00,
     step: 0.05,
     unit: 'm',
     apply(v) { Config.slideTackle.reachRadius = v; }
