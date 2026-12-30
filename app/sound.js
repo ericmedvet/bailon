@@ -13,6 +13,7 @@ export const SOUND_EVENTS = {
   BALL_DRIBBLE:    'ball.dribble',
   BALL_POST:       'ball.post',
   BALL_NET:        'ball.net',
+  TURF_SLIDE:      'turf.slide',
   VOICE_COLLISION: 'voice.collision',
   VOICE_MAX_SHOT:  'voice.maxShot',
   VOICE_CALL:      'voice.call',
@@ -44,6 +45,7 @@ export class SoundEngine {
     this.lastBounceTime = -1;
     this.lastPostTime = -1;
     this.lastNetTime = -1;
+    this.lastSlideTime = -1;
     this.lastCallTime = -1;
 
     this._onUserGesture = () => this.unlock();
@@ -91,6 +93,9 @@ export class SoundEngine {
         break;
       case SOUND_EVENTS.BALL_NET:
         this.playGoalNet({ ...event, ...coords });
+        break;
+      case SOUND_EVENTS.TURF_SLIDE:
+        this.playTurfSlide({ ...event, ...coords });
         break;
       case SOUND_EVENTS.VOICE_COLLISION:
         this.playCollisionVocalization({ ...event, ...coords });
@@ -554,6 +559,102 @@ export class SoundEngine {
   }
 
   /**
+   * Plays a procedural grass-shear & turf-scrape whoosh synchronized with the central
+   * sliding phase of a slide tackle (TS: S/W/J/R -> GB).
+   */
+  playTurfSlide({ duration = 0.62, intensity = 0.65, x = 0, y = 0.08, z = 0 } = {}) {
+    if (!this.#isAudible()) return;
+    this.unlock();
+    if (!this.ctx || this.ctx.state !== 'running' || !this.noiseBuffer) return;
+
+    const now = this.ctx.currentTime;
+    if (now - this.lastSlideTime < 0.08) return;
+    this.lastSlideTime = now;
+
+    const energy = Math.max(0.25, Math.min(1.0, Number(intensity) || 0.65));
+    const totalDur = Math.max(0.25, Math.min(1.25, this.#jitter(Number(duration) || 0.62, 0.06)));
+    const out = this.#createOutputNode(x, y, z, 'ball');
+    if (!out) return;
+
+    // Layer 1: Soft muffled hip/thigh touchdown thud onto soft grass
+    const thud = this.ctx.createOscillator();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(this.#jitter(98 + 24 * energy, 0.08), now);
+    thud.frequency.exponentialRampToValueAtTime(this.#jitter(38, 0.08), now + 0.055);
+    const thudGain = this.ctx.createGain();
+    thudGain.gain.setValueAtTime(0.0001, now);
+    thudGain.gain.linearRampToValueAtTime(this.#jitter(0.18 + 0.14 * energy, 0.08), now + 0.008);
+    thudGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+    thud.connect(thudGain);
+    thudGain.connect(out);
+    thud.start(now);
+    thud.stop(now + 0.075);
+
+    // Layer 2: Main grass-shear broadband whoosh (downward-sweeping bandpass matching deceleration)
+    const shearSrc = this.ctx.createBufferSource();
+    shearSrc.buffer = this.noiseBuffer;
+    shearSrc.loop = true;
+
+    const bpMain = this.ctx.createBiquadFilter();
+    bpMain.type = 'bandpass';
+    bpMain.frequency.setValueAtTime(this.#jitter(1150 + 620 * energy, 0.08), now);
+    bpMain.frequency.exponentialRampToValueAtTime(this.#jitter(380 + 110 * energy, 0.10), now + totalDur);
+    bpMain.Q.setValueAtTime(this.#jitter(0.82, 0.12), now);
+
+    const mainEnv = this.ctx.createGain();
+    const peakMain = this.#jitter(0.36 + 0.24 * energy, 0.07);
+    const attackDur = Math.min(0.06, totalDur * 0.11);
+    mainEnv.gain.setValueAtTime(0.0001, now);
+    mainEnv.gain.linearRampToValueAtTime(peakMain, now + attackDur);
+    mainEnv.gain.exponentialRampToValueAtTime(Math.max(0.001, peakMain * 0.42), now + totalDur * 0.62);
+    mainEnv.gain.exponentialRampToValueAtTime(0.0001, now + totalDur);
+
+    shearSrc.connect(bpMain);
+    bpMain.connect(mainEnv);
+    mainEnv.connect(out);
+    shearSrc.start(now, Math.random() * Math.max(0.01, this.noiseBuffer.duration - 0.05));
+    shearSrc.stop(now + totalDur + 0.02);
+
+    // Layer 3: Gritty grass-blade & cleat rustle texture (higher band with uneven organic flutter)
+    const gritDur = totalDur * 0.88;
+    const gritSrc = this.ctx.createBufferSource();
+    gritSrc.buffer = this.noiseBuffer;
+    gritSrc.loop = true;
+
+    const bpGrit = this.ctx.createBiquadFilter();
+    bpGrit.type = 'bandpass';
+    bpGrit.frequency.setValueAtTime(this.#jitter(2650 + 750 * energy, 0.10), now);
+    bpGrit.frequency.exponentialRampToValueAtTime(this.#jitter(1150, 0.12), now + gritDur);
+    bpGrit.Q.setValueAtTime(this.#jitter(1.35, 0.15), now);
+
+    const flutterGain = this.ctx.createGain();
+    flutterGain.gain.value = 0.78;
+    const lfo = this.ctx.createOscillator();
+    lfo.type = 'triangle';
+    lfo.frequency.setValueAtTime(this.#jitter(24, 0.20), now);
+    const lfoDepth = this.ctx.createGain();
+    lfoDepth.gain.value = 0.22;
+    lfo.connect(lfoDepth);
+    lfoDepth.connect(flutterGain.gain);
+
+    const gritEnv = this.ctx.createGain();
+    const peakGrit = this.#jitter(0.18 + 0.15 * energy, 0.08);
+    gritEnv.gain.setValueAtTime(0.0001, now);
+    gritEnv.gain.linearRampToValueAtTime(peakGrit, now + attackDur * 0.9);
+    gritEnv.gain.exponentialRampToValueAtTime(Math.max(0.001, peakGrit * 0.30), now + gritDur * 0.60);
+    gritEnv.gain.exponentialRampToValueAtTime(0.0001, now + gritDur);
+
+    gritSrc.connect(bpGrit);
+    bpGrit.connect(flutterGain);
+    flutterGain.connect(gritEnv);
+    gritEnv.connect(out);
+    gritSrc.start(now, Math.random() * Math.max(0.01, this.noiseBuffer.duration - 0.05));
+    gritSrc.stop(now + gritDur + 0.02);
+    lfo.start(now);
+    lfo.stop(now + gritDur + 0.02);
+  }
+
+  /**
    * Plays a soft, diffuse nylon-mesh rustle/brush when the ball rubs and settles into the goal net,
    * with a gentle attack, downward-sweeping fibrous friction noise, and organic variable tail.
    */
@@ -665,20 +766,25 @@ export class SoundEngine {
     if (!out) return;
 
     const inten = this.#clamp01(intensity);
-    const isFall = kind === 'fall';
+    const isSideFall = kind === 'sideFall';
+    const isFall = kind === 'fall' || isSideFall;
     const isFront = fallPose === 'groundFront';
 
     // Physique timbre scaling driven by shoulderWidth (S -> lighter/higher, L -> heavier/deeper)
     const sizeProfile = SHOULDER_VOICE_PROFILES[shoulderWidth] || SHOULDER_VOICE_PROFILES.M;
 
     // Wider randomization on pitch (±15%) and duration (±19%) for organic variety
-    const f0 = this.#jitter(sizeProfile.baseF0 * (isFall && isFront ? 0.94 : 1.02), 0.15);
-    const dur = isFall
-      ? this.#jitter(0.28 + 0.18 * inten, 0.19)
-      : this.#jitter(0.095 + 0.095 * inten, 0.19);
-    const voiceGainVal = isFall
-      ? this.#jitter(0.20 + 0.28 * inten, 0.10)
-      : this.#jitter(0.13 + 0.20 * inten, 0.10);
+    const f0 = this.#jitter(sizeProfile.baseF0 * (isSideFall ? 1.16 : (isFall && isFront ? 0.94 : 1.02)), 0.14);
+    const dur = isSideFall
+      ? this.#jitter(0.58 + 0.18 * inten, 0.12)
+      : isFall
+        ? this.#jitter(0.28 + 0.18 * inten, 0.19)
+        : this.#jitter(0.095 + 0.095 * inten, 0.19);
+    const voiceGainVal = isSideFall
+      ? this.#jitter(0.32 + 0.26 * inten, 0.08)
+      : isFall
+        ? this.#jitter(0.20 + 0.28 * inten, 0.10)
+        : this.#jitter(0.13 + 0.20 * inten, 0.10);
 
     // 1. Glottal oscillator (sawtooth smoothed by warm glottal lowpass)
     const osc = this.ctx.createOscillator();
@@ -687,7 +793,33 @@ export class SoundEngine {
     const voiceEnv = this.ctx.createGain();
     voiceEnv.gain.setValueAtTime(0.0001, now);
 
-    if (isFall) {
+    let vibLfo = null;
+    if (isSideFall) {
+      // Dramatic shouted "AAAAAAGH!" swept-off-feet scream: startled high onset scooping down with frantic vibrato
+      const highHz = f0 * this.#jitter(1.74 + 0.14 * inten, 0.07);
+      const midHz = f0 * this.#jitter(1.48, 0.07);
+      const lowHz = Math.max(58, f0 * this.#jitter(1.15, 0.08));
+
+      osc.frequency.setValueAtTime(highHz * 0.92, now);
+      osc.frequency.linearRampToValueAtTime(highHz, now + 0.045);
+      osc.frequency.exponentialRampToValueAtTime(midHz, now + dur * 0.58);
+      osc.frequency.exponentialRampToValueAtTime(lowHz, now + dur);
+
+      vibLfo = this.ctx.createOscillator();
+      vibLfo.type = 'sine';
+      vibLfo.frequency.setValueAtTime(this.#jitter(7.4, 0.15), now);
+      const vibDepth = this.ctx.createGain();
+      vibDepth.gain.setValueAtTime(highHz * 0.032, now);
+      vibLfo.connect(vibDepth);
+      vibDepth.connect(osc.frequency);
+      vibLfo.start(now);
+      vibLfo.stop(now + dur + 0.08);
+
+      voiceEnv.gain.linearRampToValueAtTime(voiceGainVal, now + 0.025);
+      voiceEnv.gain.setValueAtTime(voiceGainVal * 0.95, now + dur * 0.52);
+      voiceEnv.gain.exponentialRampToValueAtTime(Math.max(0.001, voiceGainVal * 0.45), now + dur * 0.84);
+      voiceEnv.gain.exponentialRampToValueAtTime(0.0001, now + dur + 0.06);
+    } else if (isFall) {
       // Two-note fall contour: higher expressive Note 1 -> crisp step down -> lower trailing Note 2
       const note1Hz = f0 * this.#jitter(1.42 + 0.14 * inten, 0.08);
       const note2Hz = Math.max(44, f0 * this.#jitter(0.90 - 0.08 * inten, 0.08));
@@ -726,24 +858,30 @@ export class SoundEngine {
     osc.connect(glottalLP);
     glottalLP.connect(voiceEnv);
 
-    // 2. Parallel 3-formant vocal tract bank (more open on Note 1 of falls, darker on Note 2 / GF / bumps)
-    const baseFormants = !isFall
+    // 2. Parallel 3-formant vocal tract bank (wide open shouted /a/ on sideFall, darker on Note 2 / GF / bumps)
+    const baseFormants = isSideFall
       ? [
-          { f1: 520, f2: 450, q: 4.6, gain: 1.00 },
-          { f1: 1040, f2: 920, q: 5.4, gain: 0.58 },
-          { f1: 2320, f2: 2150, q: 6.2, gain: 0.22 }
+          { f1: 790,  f2: 670,  q: 3.9, gain: 1.00 },
+          { f1: 1280, f2: 1120, q: 4.8, gain: 0.72 },
+          { f1: 2680, f2: 2450, q: 5.8, gain: 0.30 }
         ]
-      : isFront
+      : !isFall
         ? [
-            { f1: 560, f2: 410, q: 4.5, gain: 1.00 },
-            { f1: 1120, f2: 860, q: 5.3, gain: 0.60 },
-            { f1: 2380, f2: 2100, q: 6.2, gain: 0.24 }
+            { f1: 520, f2: 450, q: 4.6, gain: 1.00 },
+            { f1: 1040, f2: 920, q: 5.4, gain: 0.58 },
+            { f1: 2320, f2: 2150, q: 6.2, gain: 0.22 }
           ]
-        : [
-            { f1: 680, f2: 470, q: 4.2, gain: 1.00 },
-            { f1: 1260, f2: 960, q: 5.1, gain: 0.66 },
-            { f1: 2540, f2: 2220, q: 6.2, gain: 0.26 }
-          ];
+        : isFront
+          ? [
+              { f1: 560, f2: 410, q: 4.5, gain: 1.00 },
+              { f1: 1120, f2: 860, q: 5.3, gain: 0.60 },
+              { f1: 2380, f2: 2100, q: 6.2, gain: 0.24 }
+            ]
+          : [
+              { f1: 680, f2: 470, q: 4.2, gain: 1.00 },
+              { f1: 1260, f2: 960, q: 5.1, gain: 0.66 },
+              { f1: 2540, f2: 2220, q: 6.2, gain: 0.26 }
+            ];
 
     for (const fm of baseFormants) {
       const bp = this.ctx.createBiquadFilter();

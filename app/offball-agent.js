@@ -1482,7 +1482,7 @@ export class OffballAgentMover {
     this.isFacingBall = false;
     const baseDirU = duMeters / dist;
     const baseDirV = dvMeters / dist;
-    const walkDist = oCfg.walkDistanceThreshold ?? 3.0;
+    const walkDist = oCfg.walkDistanceThreshold ?? 1.25;
     const shouldWalk = !isUrgent && dist < walkDist;
 
     // Predictive linear-trajectory obstacle avoidance (Closest Point of Approach within avoidRadius = 5m)

@@ -125,7 +125,7 @@ function evalTransforms(pose, d) {
   const pPos = [pose.pelvisOffsetX || 0, standH + (pose.pelvisOffsetY || 0), pose.pelvisOffsetZ || 0];
   const pQ = qYXZ(pose.pelvisPitch, pose.pelvisYaw || 0, pose.pelvisRoll || 0);
   const spine = add(pPos, vQ([0, d.pelvisHeight * 0.5, 0], pQ));
-  const cQ = qMul(pQ, qYXZ(pose.chestPitch, pose.chestYaw || 0, 0));
+  const cQ = qMul(pQ, qYXZ(pose.chestPitch, pose.chestYaw || 0, pose.chestRoll || 0));
   const cPos = add(spine, vQ([0, d.chestHeight * 0.5, 0], cQ));
 
   const out = { pelvis: { pos: pPos, q: pQ } };
@@ -238,6 +238,7 @@ for (const { name, p } of trPhysiques) {
     const optRuns = [cfg.speeds ? { speed: 'M', kickSpeed: 'M', height: 'L', angle: 'center' } : {}];
     if (cfg.tackleVariant) optRuns.push({ variant: 'tackle' });
     if (cfg.stumbleVariant) optRuns.push({ variant: 'stumble' });
+    if (cfg.hopVariant) optRuns.push({ variant: 'hop' });
     for (const runOpts of optRuns) {
       const c = new DynamicPoseController(fromPose);
       c.setBodyDimensions(d);

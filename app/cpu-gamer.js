@@ -34,8 +34,135 @@ export const CPU_GAMER_ACTUATOR_STATES = {
   SHOOT_SETUP: { id: 'SHOOT_SETUP', code: 'Su', label: 'Setup Shot' },
   SWITCH:      { id: 'SWITCH',      code: 'Sw', label: 'Switch Defender' },
   TACKLE:      { id: 'TACKLE',      code: 'Tk', label: 'Standing Tackle' },
+  SLIDE:       { id: 'SLIDE',       code: 'Sl', label: 'Slide Tackle' },
   CHASE:       { id: 'CHASE',       code: 'Ch', label: 'Chase Ball' }
 };
+
+/**
+ * Evaluates emergency Slide Tackle (TS / B out of possession) feasibility and urgency score
+ * for `cpu-gamer-actuator` in PRESS:
+ *   - Higher score as opposing carrier gets closer to our own goal,
+ *   - Higher score as the number of outfield teammates between carrier and own goal decreases,
+ *   - Sharp step penalty inside own penalty box to avoid giving away reckless penalties,
+ *   - Geometry & legality lookahead along the tackler's slide glide (Agility-weighted).
+ */
+export function evaluateCpuSlideTackleScore({
+  active,
+  carrier,
+  ballPos,
+  teammates = [],
+  teamSide = 1,
+  fieldLength = 105,
+  fieldWidth = 68,
+  skillRating = 3
+}) {
+  const cCfg = Config.cpuGamer || {};
+  const sCfg = Config.slideTackle || {};
+  const side = teamSide || 1;
+  const ownGoalX = -side * (fieldLength * 0.5);
+  const ownGoalZ = 0;
+
+  const distToOwnGoal = Math.hypot(carrier.x - ownGoalX, carrier.z - ownGoalZ);
+  const goalProx = Math.max(0, Math.min(1, 1 - (distToOwnGoal - 10.0) / Math.max(20.0, fieldLength * 0.55)));
+
+  // Count outfield teammates positioned closer to own goal than carrier within defensive corridor
+  const carrierGoalDepth = (carrier.x - ownGoalX) * side;
+  let coverCount = 0;
+  for (const tm of teammates) {
+    if (!tm || tm.isGk || tm.id === active.id) continue;
+    const tmGoalDepth = (tm.x - ownGoalX) * side;
+    if (tmGoalDepth < carrierGoalDepth - 0.5 && Math.abs(tm.z - carrier.z) <= 16.0) {
+      coverCount++;
+    }
+  }
+  const coverUrgency = coverCount === 0 ? 1.0 : coverCount === 1 ? 0.58 : coverCount === 2 ? 0.25 : 0.05;
+
+  // Penalty-box step penalty (16.5 m x 40.32 m regulation box)
+  const boxDepth = 16.5;
+  const boxHalfW = 20.16;
+  const inOwnPenaltyBox =
+    (Math.abs(carrier.x - ownGoalX) <= boxDepth && Math.abs(carrier.z) <= boxHalfW) ||
+    (Math.abs(active.x - ownGoalX) <= boxDepth && Math.abs(active.z) <= boxHalfW);
+  const boxPenalty = inOwnPenaltyBox ? (cCfg.slideTackleBoxPenalty ?? 0.55) : 0.0;
+
+  // Geometric intercept lookahead along tackler's current heading
+  const reachR = Math.max(0.55, sCfg.reachRadius ?? 1.05);
+  const fwdReach = sCfg.footForwardReach ?? 1.08;
+  const prefSign = (active.preferredFoot === 'left') ? 1 : -1;
+  const latReach = (sCfg.footLateralReach ?? 0.18) * prefSign;
+
+  const sinH = Math.sin(active.heading || 0);
+  const cosH = Math.cos(active.heading || 0);
+  const aSpd = Math.abs(Number(active.speed) || 0);
+  const slideTravel = aSpd < 0.6 ? 0.95 : aSpd < 2.6 ? 1.85 : aSpd < 5.2 ? 2.95 : 4.20;
+
+  const cVx = Number(carrier.vx) || 0;
+  const cVz = Number(carrier.vz) || 0;
+  const cHead = typeof carrier.heading === 'number'
+    ? carrier.heading
+    : Math.atan2(-side, 0);
+  const cFwdX = Math.sin(cHead);
+  const cFwdZ = Math.cos(cHead);
+
+  const sk = Math.max(1, Math.min(5, Number(skillRating) || 3));
+  const uSkill = (sk - 1) / 4;
+  const minSAdv = -0.20 + uSkill * 0.25;      // -0.20m (1★) -> +0.05m (5★)
+  const maxApproachDeg = 142 - uSkill * 22;   // 142° (1★) -> 120° (5★)
+
+  let bestGeom = -Infinity;
+  const sampleTs = [0.16, 0.28, 0.42];
+  for (const t of sampleTs) {
+    const glideFrac = Math.min(1.0, t / 0.62);
+    const ax = active.x + sinH * slideTravel * glideFrac;
+    const az = active.z + cosH * slideTravel * glideFrac;
+    const cx = carrier.x + cVx * t;
+    const cz = carrier.z + cVz * t;
+    const bx = (ballPos?.x ?? carrier.x) + cVx * t;
+    const bz = (ballPos?.z ?? carrier.z) + cVz * t;
+
+    const footX = ax + sinH * fwdReach + cosH * latReach;
+    const footZ = az + cosH * fwdReach - sinH * latReach;
+    const dBody = Math.hypot(footX - cx, footZ - cz);
+    const dBall = Math.hypot(footX - bx, footZ - bz);
+    if (Math.min(dBody, dBall) > reachR * 0.94) continue;
+
+    const dxCT = ax - cx;
+    const dzCT = az - cz;
+    const dCT = Math.hypot(dxCT, dzCT);
+    const approachDot = dCT > 1e-4
+      ? Math.max(-1, Math.min(1, (dxCT * cFwdX + dzCT * cFwdZ) / dCT))
+      : 0;
+    const approachDeg = (Math.acos(approachDot) * 180) / Math.PI;
+    if (approachDeg > maxApproachDeg) continue;
+
+    const sAdv = (footX - cx) * cFwdX + (footZ - cz) * cFwdZ;
+    if (sAdv < minSAdv) continue;
+
+    const advNorm = Math.max(0, Math.min(1, (sAdv + 0.25) / 1.15));
+    const frontFactor = (approachDot + 1.0) * 0.5;
+    const agiBonus = 0.07 * ((active.agility ?? 3) - 3);
+    const geom = Math.max(0, Math.min(1, 0.45 * advNorm + 0.35 * frontFactor + 0.20 + agiBonus));
+    if (geom > bestGeom) bestGeom = geom;
+  }
+
+  const feasible = bestGeom > -Infinity;
+  const geomQuality = feasible ? bestGeom : 0;
+  const score = 0.42 * goalProx + 0.36 * coverUrgency + 0.32 * geomQuality - boxPenalty;
+  const threshold = (cCfg.slideTackleThreshold ?? 0.78) + (uSkill - 0.5) * 0.10;
+
+  return {
+    feasible,
+    shouldSlide: feasible && score >= threshold,
+    score,
+    threshold,
+    goalProx,
+    coverCount,
+    coverUrgency,
+    inOwnPenaltyBox,
+    boxPenalty,
+    geomQuality
+  };
+}
 
 function wrapCpuAngle(angle) {
   let a = angle;
@@ -537,6 +664,7 @@ export class CpuGamerActuator {
     this.passCooldownRemaining = 0;
     this.switchCooldownRemaining = 0;
     this.tackleCooldownRemaining = 0;
+    this.slideCooldownRemaining = 0;
     this.possessionHoldElapsed = 0;
     this.restartWaitElapsed = 0;
     this._wasCarrier = false;
@@ -554,6 +682,7 @@ export class CpuGamerActuator {
     this.passCooldownRemaining = 0;
     this.switchCooldownRemaining = 0;
     this.tackleCooldownRemaining = 0;
+    this.slideCooldownRemaining = 0;
     this.possessionHoldElapsed = 0;
     this.restartWaitElapsed = 0;
     this._wasCarrier = false;
@@ -571,6 +700,9 @@ export class CpuGamerActuator {
     }
     if (this.tackleCooldownRemaining > 0) {
       this.tackleCooldownRemaining = Math.max(0, this.tackleCooldownRemaining - dt);
+    }
+    if (this.slideCooldownRemaining > 0) {
+      this.slideCooldownRemaining = Math.max(0, this.slideCooldownRemaining - dt);
     }
     if (restartLocked && activeHasBall) {
       this.restartWaitElapsed += dt;
@@ -2188,6 +2320,55 @@ export class CpuGamerActuator {
               }
             };
           }
+        }
+      }
+    }
+
+    // 2b. Emergency Slide Tackle (Sl -> B out of possession) when TK couldn't reach:
+    //     higher urgency near own goal and with fewer covering teammates, sharp step penalty inside own penalty box.
+    if (
+      obs.ballCarrierPos &&
+      !obs.teamHasBallControl &&
+      !obs.activeHasBall &&
+      !active.isGk &&
+      this.tackleCooldownRemaining <= 0 &&
+      this.slideCooldownRemaining <= 0 &&
+      oppCarrier &&
+      oppCarrierDistToBall <= 1.25
+    ) {
+      const distToCarrier = Math.hypot(oppCarrier.x - active.x, oppCarrier.z - active.z);
+      if (distToCarrier >= 1.05 && distToCarrier <= 4.4) {
+        const evalSlide = evaluateCpuSlideTackleScore({
+          active,
+          carrier: oppCarrier,
+          ballPos: obs.ballPos,
+          teammates: obs.teammates,
+          teamSide: obs.teamSide,
+          fieldLength: obs.fieldLength,
+          fieldWidth: obs.fieldWidth,
+          skillRating
+        });
+        if (evalSlide.shouldSlide) {
+          this.state = CPU_GAMER_ACTUATOR_STATES.SLIDE.id;
+          this.slideCooldownRemaining = 1.65;
+          this.tackleCooldownRemaining = 0.85;
+          const aimX = Math.sin(active.heading || 0);
+          const aimZ = Math.cos(active.heading || 0);
+          return {
+            moveX: aimX,
+            moveZ: aimZ,
+            hasMove: true,
+            sprint: false,
+            switchTap: false,
+            press: {
+              button: 'shoot',
+              tackle: true,
+              level: 'slide',
+              durationSec: 0.06,
+              aimX,
+              aimZ
+            }
+          };
         }
       }
     }

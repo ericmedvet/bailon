@@ -367,6 +367,9 @@ export class SimulationApp {
             if (
               activeTr &&
               activeTr !== this.lastPrimaryFallTr &&
+              activeTr.variant !== 'slide' &&
+              activeTr.variant !== 'sideLeft' &&
+              activeTr.variant !== 'sideRight' &&
               (activeTr.customCurve === 'fallToGroundBack' || activeTr.customCurve === 'fallToGroundFront')
             ) {
               this.lastPrimaryFallTr = activeTr;

@@ -278,8 +278,9 @@ export class Ball {
 
   /**
    * Computes the ball position in mannequin local space for a given ball pose and phase.
+   * Only emits steady-pose dribble/juggle audio when emitSound is true (never for transition endpoint queries).
    */
-  #evaluatePoseBallLocalPos(poseName, phase) {
+  #evaluatePoseBallLocalPos(poseName, phase, emitSound = false) {
     const params = Config.ball.dribble[poseName];
     if (!params) return null;
 
@@ -297,15 +298,17 @@ export class Ball {
 
     if (params.juggling) {
       const normPhi = ((phase % TWO_PI) + TWO_PI) % TWO_PI;
-      if (this.onSoundEvent && this._prevJugglePhase > Math.PI * 1.5 && normPhi < Math.PI * 0.5) {
-        const rp = this.owner.rootPosition;
-        this.onSoundEvent({
-          type: SOUND_EVENTS.BALL_DRIBBLE,
-          pose: poseName,
-          position: { x: rp.x, y: 0.35, z: rp.z }
-        });
+      if (emitSound) {
+        if (this.onSoundEvent && this._prevJugglePhase > Math.PI * 1.5 && normPhi < Math.PI * 0.5) {
+          const rp = this.owner.rootPosition;
+          this.onSoundEvent({
+            type: SOUND_EVENTS.BALL_DRIBBLE,
+            pose: poseName,
+            position: { x: rp.x, y: 0.35, z: rp.z }
+          });
+        }
+        this._prevJugglePhase = normPhi;
       }
-      this._prevJugglePhase = normPhi;
 
       const u = normPhi / TWO_PI;
       const parabola = 4 * u * (1 - u); // exact ballistic arc: 0 at foot tap, 1 at hip-height apex
@@ -318,15 +321,17 @@ export class Ball {
     }
 
     const { extension: s, isPushing, outboundT } = this.#evaluateElasticExtension(phase, params);
-    if (this.onSoundEvent && isPushing && !this._prevDribblePushing) {
-      const rp = this.owner.rootPosition;
-      this.onSoundEvent({
-        type: SOUND_EVENTS.BALL_DRIBBLE,
-        pose: poseName,
-        position: { x: rp.x, y: this.radius, z: rp.z }
-      });
+    if (emitSound) {
+      if (this.onSoundEvent && isPushing && !this._prevDribblePushing) {
+        const rp = this.owner.rootPosition;
+        this.onSoundEvent({
+          type: SOUND_EVENTS.BALL_DRIBBLE,
+          pose: poseName,
+          position: { x: rp.x, y: this.radius, z: rp.z }
+        });
+      }
+      this._prevDribblePushing = isPushing;
     }
-    this._prevDribblePushing = isPushing;
     const minGap = params.minGap;
     const maxGap = params.maxGap * legScale;
     const gap = lerp(minGap, maxGap, s);
@@ -643,7 +648,7 @@ export class Ball {
    */
   #getCurrentBallLocalPos(poseController) {
     if (!poseController.isTransitioning()) {
-      return this.#evaluatePoseBallLocalPos(poseController.currentPose, poseController.phase);
+      return this.#evaluatePoseBallLocalPos(poseController.currentPose, poseController.phase, true);
     }
 
     const tr = poseController.transition;
@@ -730,8 +735,107 @@ export class Ball {
 
     const fromPhase = tr.customCurve === 'shiftGait' ? tr.livePhase : tr.fromPhase;
     const fromLocal = this.#evaluatePoseBallLocalPos(tr.fromPose, fromPhase);
-    const toPhase = (tr.customCurve === 'trapInMotion' || tr.customCurve === 'shiftGait') ? tr.livePhase : tr.toPhase;
+    const toPhase = (
+      tr.customCurve === 'trapInMotion' ||
+      tr.customCurve === 'shiftGait' ||
+      (tr.customCurve === 'hurdleHop' && tr.toPose !== 'standingBall')
+    ) ? tr.livePhase : tr.toPhase;
     const toLocal = this.#evaluatePoseBallLocalPos(tr.toPose, toPhase);
+
+    if (tr.customCurve === 'hurdleHop' && fromLocal && toLocal) {
+      const rawT = tr.duration > 0 ? Math.min(1, tr.elapsed / tr.duration) : 1;
+      const d = this.owner.dimensions;
+      const legScale = d.hipHeight / REFERENCE_LEG_LENGTH;
+      const vCfg = tr.variantConfig || tr.transitionConfig || {};
+      const mode = vCfg.mode || 'run';
+      const peakY = Math.max(this.radius + 0.25, (vCfg.ballPeakY ?? 0.75) * legScale);
+      const landT = 0.86;
+
+      if (mode === 'stand') {
+        const scoopStart = 0.10;
+        const scoopEnd = 0.26;
+        const releaseY = Math.min(peakY - 0.12, this.radius + 0.24 * legScale);
+        const launchZ = Math.max(fromLocal.z, toLocal.z) + 0.20 * legScale;
+        const peakZ = Math.max(fromLocal.z, toLocal.z) + 0.30 * legScale;
+
+        if (rawT <= scoopStart) {
+          return fromLocal.clone();
+        }
+        if (this.onSoundEvent && this._lastHopLaunchTr !== tr) {
+          this._lastHopLaunchTr = tr;
+          const rp = this.owner.rootPosition;
+          this.onSoundEvent({
+            type: SOUND_EVENTS.BALL_DRIBBLE,
+            pose: tr.fromPose,
+            position: { x: rp.x, y: this.radius, z: rp.z }
+          });
+        }
+        if (rawT <= scoopEnd) {
+          const u = smoothstep((rawT - scoopStart) / (scoopEnd - scoopStart));
+          return new THREE.Vector3(
+            lerp(fromLocal.x, toLocal.x, u),
+            lerp(fromLocal.y, releaseY, Math.pow(u, 0.80)),
+            lerp(fromLocal.z, launchZ, u)
+          );
+        }
+        if (rawT <= landT) {
+          const v = (rawT - scoopEnd) / (landT - scoopEnd);
+          const baseY = lerp(releaseY, toLocal.y, v);
+          const arcH = peakY - 0.5 * (releaseY + toLocal.y);
+          return new THREE.Vector3(
+            toLocal.x,
+            baseY + arcH * 4 * v * (1 - v),
+            lerp(launchZ, toLocal.z, smoothstep(v)) + (peakZ - 0.5 * (launchZ + toLocal.z)) * Math.sin(v * Math.PI)
+          );
+        }
+        const w = (rawT - landT) / Math.max(0.001, 1 - landT);
+        return new THREE.Vector3(
+          toLocal.x,
+          toLocal.y + 0.04 * legScale * Math.sin(w * Math.PI),
+          toLocal.z
+        );
+      }
+
+      const launchT = 0.12;
+      const startY = this.radius + 0.04 * legScale;
+      const startZ = Math.max(fromLocal.z, toLocal.z) + 0.12 * legScale;
+      const zClearExtra = (mode === 'run' ? 0.36 : 0.24) * legScale;
+      const peakZ = Math.max(fromLocal.z, toLocal.z) + zClearExtra;
+
+      if (rawT <= launchT) {
+        const u = rawT / launchT;
+        return new THREE.Vector3(
+          lerp(fromLocal.x, toLocal.x, u * 0.25),
+          lerp(fromLocal.y, startY, u),
+          lerp(fromLocal.z, startZ, u)
+        );
+      }
+      if (this.onSoundEvent && this._lastHopLaunchTr !== tr) {
+        this._lastHopLaunchTr = tr;
+        const rp = this.owner.rootPosition;
+        this.onSoundEvent({
+          type: SOUND_EVENTS.BALL_DRIBBLE,
+          pose: tr.fromPose,
+          position: { x: rp.x, y: this.radius, z: rp.z }
+        });
+      }
+      if (rawT <= landT) {
+        const v = (rawT - launchT) / (landT - launchT);
+        const baseY = lerp(startY, toLocal.y, v);
+        const arcH = peakY - 0.5 * (startY + toLocal.y);
+        return new THREE.Vector3(
+          lerp(fromLocal.x, toLocal.x, 0.25 + 0.75 * smoothstep(v)),
+          baseY + arcH * 4 * v * (1 - v),
+          lerp(startZ, toLocal.z, smoothstep(v)) + (peakZ - 0.5 * (startZ + toLocal.z)) * Math.sin(v * Math.PI)
+        );
+      }
+      const w = (rawT - landT) / Math.max(0.001, 1 - landT);
+      return new THREE.Vector3(
+        toLocal.x,
+        toLocal.y + 0.035 * legScale * Math.sin(w * Math.PI),
+        toLocal.z
+      );
+    }
 
     if ((tr.customCurve === 'trapToStandingBall' || tr.customCurve === 'trapInMotion') && toLocal) {
       return this.#evaluateTrapTransitionBallLocalPos(tr, toLocal);

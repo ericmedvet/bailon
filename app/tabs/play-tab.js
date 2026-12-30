@@ -263,12 +263,8 @@ export class PlayTab {
     if (index < 0 || index >= this.players.length || index === this.activePlayerIndex) return;
     const prev = this.players[this.activePlayerIndex];
     if (prev) {
-      // Cancel any residual charge state on the previously active player
-      prev.controller.chargeAction = null;
-      prev.controller.chargeMode = null;
-      prev.controller.chargeLevel = 0;
-      prev.controller.pendingPossessionKick = null;
-      prev.controller.pendingFirstTouch = null;
+      // Cancel any residual charge/tackle state on the previously active player
+      prev.controller.suppressHeldButtonsUntilRelease();
       prev.offballAgent.reset(
         { x: prev.spawnX, z: prev.spawnZ },
         {
@@ -280,6 +276,8 @@ export class PlayTab {
       );
     }
     this.activePlayerIndex = index;
+    // Clear any stale held pass/shoot button memory on the newly controlled player
+    this.players[index].controller.suppressHeldButtonsUntilRelease();
     this.#syncSportCharacteristicsFrom(this.players[index].mannequin);
   }
 
@@ -373,15 +371,30 @@ export class PlayTab {
         const ballPos = this.playBall.mode === 'free'
           ? this.playBall.freePosition
           : (this.playBall.owner?.rootPosition || this.playBall.freePosition);
-        const allSnaps = this.players.map((p, idx) => ({
-          id: p.id,
-          idx,
-          x: p.mannequin.rootPosition.x,
-          z: p.mannequin.rootPosition.z
-        }));
+        let ballVel = { x: 0, z: 0 };
+        if (this.playBall.mode === 'free') {
+          ballVel = { x: this.playBall.freeVelocity.x, z: this.playBall.freeVelocity.z };
+        } else if (this.playBall.owner) {
+          const oSpd = this.playBall.owner.getLocomotionSpeed();
+          const oh = this.playBall.owner.heading;
+          ballVel = { x: Math.sin(oh) * oSpd, z: Math.cos(oh) * oSpd };
+        }
+        const allSnaps = this.players.map((p, idx) => {
+          const spd = p.mannequin.getLocomotionSpeed();
+          const h = p.mannequin.heading;
+          return {
+            id: p.id,
+            idx,
+            x: p.mannequin.rootPosition.x,
+            z: p.mannequin.rootPosition.z,
+            vx: Math.sin(h) * spd,
+            vz: Math.cos(h) * spd
+          };
+        });
         const nextPlayer = selectManualSwitchPlayer(ballPos, allSnaps, {
           activePlayerId: this.players[this.activePlayerIndex]?.id,
-          teamHasBallControl
+          teamHasBallControl,
+          ballVel
         });
         if (nextPlayer && nextPlayer.idx !== this.activePlayerIndex) {
           this._autoSwitchPending = false;
@@ -500,6 +513,9 @@ export class PlayTab {
       if (
         activeTr &&
         activeTr !== p.lastVocalizedFallTr &&
+        activeTr.variant !== 'slide' &&
+        activeTr.variant !== 'sideLeft' &&
+        activeTr.variant !== 'sideRight' &&
         (activeTr.customCurve === 'fallToGroundBack' || activeTr.customCurve === 'fallToGroundFront')
       ) {
         p.lastVocalizedFallTr = activeTr;

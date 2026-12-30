@@ -173,6 +173,7 @@ const FALL_TO_GROUND_BACK_TRANSITION = {
   },
   variants: {
     backward: {
+      code: 'FB',
       label: 'Backward',
       fallDuration: 0.44,
       settleDuration: 0.34,
@@ -190,6 +191,30 @@ const FALL_TO_GROUND_BACK_TRANSITION = {
   }
 };
 
+function makeFallOrSlideToGroundBack({ duration, slideDistance, mode = 'moving', strikeStart = 0.22, strikeEnd = 0.68 }) {
+  return {
+    ...FALL_TO_GROUND_BACK_TRANSITION,
+    variants: {
+      backward: FALL_TO_GROUND_BACK_TRANSITION.variants.backward,
+      slide: {
+        code: 'TS',
+        label: 'Slide Tackle',
+        mode,
+        fallDuration: duration * 0.72,
+        settleDuration: duration * 0.28,
+        slideDistance,
+        strikeStart,
+        strikeEnd
+      }
+    }
+  };
+}
+
+const FALL_OR_SLIDE_STAND_GB = makeFallOrSlideToGroundBack({ duration: 1.08, slideDistance: 0.95, mode: 'standing', strikeStart: 0.30, strikeEnd: 0.70 });
+const FALL_OR_SLIDE_WALK_GB  = makeFallOrSlideToGroundBack({ duration: 1.05, slideDistance: 1.85, mode: 'moving' });
+const FALL_OR_SLIDE_JOG_GB   = makeFallOrSlideToGroundBack({ duration: 1.18, slideDistance: 2.95, mode: 'moving' });
+const FALL_OR_SLIDE_RUN_GB   = makeFallOrSlideToGroundBack({ duration: 1.32, slideDistance: 4.20, mode: 'moving' });
+
 const FALL_TO_GROUND_FRONT_TRANSITION = {
   duration: 0.76,
   arcDip: 0.0,
@@ -200,10 +225,27 @@ const FALL_TO_GROUND_FRONT_TRANSITION = {
   },
   variants: {
     pushBack: {
+      code: 'FF',
       label: 'Push From Behind',
       fallDuration: 0.48,
       settleDuration: 0.28,
       forwardImpulseDistance: 0.78
+    },
+    sideLeft: {
+      code: 'FSL',
+      label: 'Fall Side Left (Swept From Left)',
+      fallSign: -1,
+      fallDuration: 0.78,
+      settleDuration: 0.38,
+      speedCarryScale: 0.92
+    },
+    sideRight: {
+      code: 'FSR',
+      label: 'Fall Side Right (Swept From Right)',
+      fallSign: 1,
+      fallDuration: 0.78,
+      settleDuration: 0.38,
+      speedCarryScale: 0.92
     }
   }
 };
@@ -213,10 +255,27 @@ const FALL_WALK_TO_GROUND_FRONT_TRANSITION = {
   duration: 0.90,
   variants: {
     pushBack: {
+      code: 'FF',
       label: 'Push From Behind',
       fallDuration: 0.56,
       settleDuration: 0.34,
       forwardImpulseDistance: 0.80,
+      speedCarryScale: 0.95
+    },
+    sideLeft: {
+      code: 'FSL',
+      label: 'Fall Side Left (Swept From Left)',
+      fallSign: -1,
+      fallDuration: 0.82,
+      settleDuration: 0.40,
+      speedCarryScale: 0.95
+    },
+    sideRight: {
+      code: 'FSR',
+      label: 'Fall Side Right (Swept From Right)',
+      fallSign: 1,
+      fallDuration: 0.82,
+      settleDuration: 0.40,
       speedCarryScale: 0.95
     }
   }
@@ -227,11 +286,28 @@ const FALL_JOG_TO_GROUND_FRONT_TRANSITION = {
   duration: 0.98,
   variants: {
     pushBack: {
+      code: 'FF',
       label: 'Push From Behind',
       fallDuration: 0.60,
       settleDuration: 0.38,
       forwardImpulseDistance: 0.82,
       speedCarryScale: 0.88
+    },
+    sideLeft: {
+      code: 'FSL',
+      label: 'Fall Side Left (Swept From Left)',
+      fallSign: -1,
+      fallDuration: 0.86,
+      settleDuration: 0.42,
+      speedCarryScale: 0.90
+    },
+    sideRight: {
+      code: 'FSR',
+      label: 'Fall Side Right (Swept From Right)',
+      fallSign: 1,
+      fallDuration: 0.86,
+      settleDuration: 0.42,
+      speedCarryScale: 0.90
     }
   }
 };
@@ -241,11 +317,28 @@ const FALL_RUN_TO_GROUND_FRONT_TRANSITION = {
   duration: 1.06,
   variants: {
     pushBack: {
+      code: 'FF',
       label: 'Push From Behind',
       fallDuration: 0.64,
       settleDuration: 0.42,
       forwardImpulseDistance: 0.84,
       speedCarryScale: 0.84
+    },
+    sideLeft: {
+      code: 'FSL',
+      label: 'Fall Side Left (Swept From Left)',
+      fallSign: -1,
+      fallDuration: 0.92,
+      settleDuration: 0.44,
+      speedCarryScale: 0.85
+    },
+    sideRight: {
+      code: 'FSR',
+      label: 'Fall Side Right (Swept From Right)',
+      fallSign: 1,
+      fallDuration: 0.92,
+      settleDuration: 0.44,
+      speedCarryScale: 0.85
     }
   }
 };
@@ -451,13 +544,26 @@ export const Config = {
     dislodgeMinScore: 0.30,        // Deterministic tackle score Q >= this yields Dislodge (ball loose)
     fallImpactThreshold: 4.6       // Independent physical momentum score above which tackled opponent falls (GB/GF)
   },
+  slideTackle: {
+    cooldownSec: 0.45,             // Post-transition cooldown (s) before another slide tackle can fire
+    bufferSec: 0.25,               // Max input buffer (s) if B is pressed while another transition is finishing
+    reachRadius: 1.05,             // Contact radius (m) around extended sliding strong foot (longer than TK)
+    footForwardReach: 1.08,        // Forward strong-foot reach during slide glide (m, scaled by legScale)
+    footLateralReach: 0.18,        // Slight lateral offset toward preferredFoot (m, scaled by legScale)
+    strikeStart: 0.14,             // Normalized transition progress when active slide contact window opens
+    strikeEnd: 0.64,               // Normalized transition progress when active slide contact window closes
+    dislodgeMinScore: 0.34,        // Deterministic slide score Q >= this cleanly pokes ball free (never direct steal)
+    fallImpactThreshold: 3.1,      // Lower momentum score threshold than TK (low leg sweep trips opponents more readily)
+    pokeSpeedBase: 3.4,            // Gentle forward ball poke speed along slide heading (m/s) so tackler finds ball nearby
+    pokeSpeedSlideBonus: 0.35      // Extra ball poke speed factor from tackler's slide momentum
+  },
   offballAgent: {
     plannerFreqMaxHz: 5.0,        // Offball-agent-planner cadence (Hz) at 5★ Intelligence
     plannerFreqMinFactor: 0.25,   // 1★ Intelligence planner frequency factor (linear 1★..5★ -> min..1.0)
     moverFreqHz: 15.0,            // Offball-agent-mover motor-tracking cadence (Hz, ZOH between ticks)
     arriveStopRadius: 0.45,       // Distance (m) within which mover stops in S upon reaching target
     arriveResumeRadius: 0.95,     // Hysteresis distance (m) beyond which a stopped mover resumes
-    walkDistanceThreshold: 3.0,   // Target distance (m) below which non-urgent mover walks (W)
+    walkDistanceThreshold: 1.25,  // Target distance (m) below which non-urgent mover walks (W)
     targetFacingMaxDistance: 12.0, // Max distance (m) from T target where outfield players face the ball using lateral/back gaits (GK always faces ball)
     sprintMaxTurnAngleDeg: 30,    // Narrow heading cone (deg) required for urgent mover to sprint (R)
     avoidRadius: 5.0,             // Max distance (m) within which mover predicts linear CPA collisions with nearby players/posts
@@ -530,6 +636,8 @@ export const Config = {
     holdEvadeMinDist: 9.0,        // Opponent distance (m) below which carrier actively evades in HOLD
     pressSwitchMargin: 2.5,       // Distance advantage (m) required to tap D and switch defender in PRESS
     pressSwitchCooldown: 0.55,    // Min cooldown (s) between consecutive D taps in PRESS
+    slideTackleThreshold: 0.78,   // Min emergency slide-tackle score required in PRESS (scaled slightly by CPU skill)
+    slideTackleBoxPenalty: 0.55,  // Step penalty subtracted from slide score inside own penalty box
     passChargeLevels: {
       veryShort: 0.08,            // Quantized level 1 (~7.5 m ground pass)
       short:     0.20,            // Quantized level 2 (~11.5 m ground pass)
@@ -1249,10 +1357,10 @@ export const Config = {
     'walkingBall->runningBall':  { duration: 0.36, arcDip: 0.0, customCurve: 'shiftGait' },
     'runningBall->walkingBall':  { duration: 0.44, arcDip: 0.0, customCurve: 'shiftGait' },
 
-    'standing->groundBack': FALL_TO_GROUND_BACK_TRANSITION,
-    'walking->groundBack':  FALL_TO_GROUND_BACK_TRANSITION,
-    'jogging->groundBack':  FALL_TO_GROUND_BACK_TRANSITION,
-    'running->groundBack':  FALL_TO_GROUND_BACK_TRANSITION,
+    'standing->groundBack': FALL_OR_SLIDE_STAND_GB,
+    'walking->groundBack':  FALL_OR_SLIDE_WALK_GB,
+    'jogging->groundBack':  FALL_OR_SLIDE_JOG_GB,
+    'running->groundBack':  FALL_OR_SLIDE_RUN_GB,
     'runningCall->groundBack': FALL_TO_GROUND_BACK_TRANSITION,
     'standing->groundFront': FALL_TO_GROUND_FRONT_TRANSITION,
     'walking->groundFront':  FALL_WALK_TO_GROUND_FRONT_TRANSITION,
@@ -1287,17 +1395,30 @@ export const Config = {
     'standingControlBall->standingJugglingBall': { duration: 0.96, arcDip: 0.0, customCurve: 'scoopToJuggle' },
     'standingJugglingBall->standingControlBall': { duration: 0.96, arcDip: 0.0, customCurve: 'dropFromJuggle' },
 
+    'standingBall->standingBall': { duration: 0.64, arcDip: 0.0, customCurve: 'hurdleHop', mode: 'stand', forwardHopDist: 0.50, ballPeakY: 0.75, maxTurnRate: 0.4 },
+    'walkingBall->walkingBall':   { duration: 0.56, arcDip: 0.0, customCurve: 'hurdleHop', mode: 'walk',  ballPeakY: 0.75, maxTurnRate: 0.6 },
+    'joggingBall->joggingBall':   { duration: 0.52, arcDip: 0.0, customCurve: 'hurdleHop', mode: 'run',   ballPeakY: 0.75, maxTurnRate: 0.6 },
+    'runningBall->runningBall':   { duration: 0.50, arcDip: 0.0, customCurve: 'hurdleHop', mode: 'run',   ballPeakY: 0.75, maxTurnRate: 0.6 },
+
     'standing->standing': {
       ...FIRST_TOUCH_KICK_TRANSITION,
       tackleVariant: { code: 'TK', label: 'Standing Tackle', duration: 0.44, maxTurnRate: 0.4, strikeStart: 0.22, strikeEnd: 0.54, strikePeak: 0.38 },
-      stumbleVariant: { code: 'ST', label: 'Stumble', duration: 1.05, maxTurnRate: 0.0 }
+      stumbleVariant: { code: 'ST', label: 'Stumble', duration: 1.05, maxTurnRate: 0.0 },
+      hopVariant: { code: 'HP', label: 'Hurdle Hop', duration: 0.62, mode: 'stand', forwardHopDist: 0.50, maxTurnRate: 0.4 }
     },
     'walking->walking': {
       ...FIRST_TOUCH_KICK_TRANSITION,
-      tackleVariant: { code: 'TK', label: 'Standing Tackle', duration: 0.46, maxTurnRate: 0.4, strikeStart: 0.22, strikeEnd: 0.54, strikePeak: 0.38 }
+      tackleVariant: { code: 'TK', label: 'Standing Tackle', duration: 0.46, maxTurnRate: 0.4, strikeStart: 0.22, strikeEnd: 0.54, strikePeak: 0.38 },
+      hopVariant: { code: 'HP', label: 'Hurdle Hop', duration: 0.56, mode: 'walk', maxTurnRate: 0.6 }
     },
-    'jogging->jogging':       FIRST_TOUCH_KICK_TRANSITION,
-    'running->running':       FIRST_TOUCH_RUN_KICK_TRANSITION,
+    'jogging->jogging': {
+      ...FIRST_TOUCH_KICK_TRANSITION,
+      hopVariant: { code: 'HP', label: 'Hurdle Hop', duration: 0.52, mode: 'run', maxTurnRate: 0.6 }
+    },
+    'running->running': {
+      ...FIRST_TOUCH_RUN_KICK_TRANSITION,
+      hopVariant: { code: 'HP', label: 'Hurdle Hop', duration: 0.50, mode: 'run', maxTurnRate: 0.6 }
+    },
 
     'standingBall->standing': {
       ...RELEASE_BALL_TRANSITION,

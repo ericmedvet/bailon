@@ -1281,6 +1281,220 @@ export function resolveStandingTackleContact({
 }
 
 /**
+ * Pure-JS deterministic Slide Tackle (TS) contact & outcome resolver (zero Three.js/DOM dependencies;
+ * headless-compatible). Higher reach and higher risk/reward than Standing Tackle:
+ *
+ *   - Always uses tackler's preferredFoot with extended forward reach.
+ *   - NEVER grants direct possession ('steal'): best clean outcome is 'dislodge', poking the ball
+ *     gently forward along the tackler's slide heading so the tackler finds it nearby upon standing up.
+ *   - Skill matchup uses Agility(tackler) vs Technique(carrier).
+ *   - Carrier outcomes on contact:
+ *       * 'dislodge': ball poked free along slide direction; carrier falls or slows down (Jb/Rb -> W).
+ *       * 'evade':    skilled/well-timed carrier hops cleanly over the slide (HP on Sb/Wb/Jb/Rb), keeping ball.
+ *       * 'miss':     foul (rear/late/off-ball/GK sweep) -> Free Kick / Penalty (+ fall or ST stumble).
+ *   - Inverted fall physics (sweeping feet out from under the victim):
+ *       * From behind (>= 130°) -> falls backward (GB / 'backward').
+ *       * From front  (<= 50°)  -> pitches forward (GF / 'pushBack').
+ *       * From left   (lat >= 0)-> swept sideways left (GF / 'sideLeft' = FSL).
+ *       * From right  (lat < 0) -> swept sideways right (GF / 'sideRight' = FSR).
+ */
+export function resolveSlideTackleContact({
+  tackler,
+  target,
+  targetHasBall = false,
+  ballWorldPos = null,
+  fromPose = 'running'
+}) {
+  const sCfg = Config.slideTackle || {};
+  const side = tackler.preferredFoot === 'left' ? 'left' : 'right';
+  const sideSign = side === 'left' ? 1 : -1;
+  const legScale = tackler.hipHeight
+    ? (tackler.hipHeight / REFERENCE_LEG_LENGTH)
+    : 1.0;
+
+  const th = tackler.facing ?? tackler.heading ?? 0;
+  const sinH = Math.sin(th);
+  const cosH = Math.cos(th);
+  const fwdReach = (sCfg.footForwardReach ?? 1.08) * legScale;
+  const latReach = (sCfg.footLateralReach ?? 0.18) * legScale * sideSign;
+
+  // Extended sliding strong-foot world position
+  const footX = tackler.x + sinH * fwdReach + cosH * latReach;
+  const footZ = tackler.z + cosH * fwdReach - sinH * latReach;
+
+  const reachRadius = Math.max(0.55, sCfg.reachRadius ?? 1.05);
+  const distBody = Math.hypot(footX - target.x, footZ - target.z);
+  const distBall = (targetHasBall && ballWorldPos)
+    ? Math.hypot(footX - ballWorldPos.x, footZ - ballWorldPos.z)
+    : Infinity;
+
+  if (Math.min(distBody, distBall) > reachRadius) {
+    return null;
+  }
+
+  // Victim facing & left basis vectors
+  const oh = target.facing ?? target.heading ?? 0;
+  const oFwdX = Math.sin(oh);
+  const oFwdZ = Math.cos(oh);
+  const oLeftX = Math.cos(oh);
+  const oLeftZ = -Math.sin(oh);
+
+  // Extended sliding foot advancement along victim's facing/running direction
+  const sAdv = (footX - target.x) * oFwdX + (footZ - target.z) * oFwdZ;
+  const advNorm = Math.max(0, Math.min(1, (sAdv + 0.25) / 1.15));
+
+  // Approach vector from victim to tackler
+  const dxOT = tackler.x - target.x;
+  const dzOT = tackler.z - target.z;
+  const distOT = Math.hypot(dxOT, dzOT);
+  const approachDot = distOT > 1e-4
+    ? Math.max(-1, Math.min(1, (dxOT * oFwdX + dzOT * oFwdZ) / distOT))
+    : 0;
+  const approachLat = distOT > 1e-4
+    ? ((dxOT * oLeftX + dzOT * oLeftZ) / distOT)
+    : 0;
+  const approachDeg = (Math.acos(approachDot) * 180) / Math.PI;
+  const frontFactor = (approachDot + 1.0) * 0.5;
+
+  // --- Axis 2: Inverted slide-sweep physical fall (GB / GF / FSL / FSR / null) ---
+  const nx = distOT > 1e-4 ? (-dxOT / distOT) : sinH;
+  const nz = distOT > 1e-4 ? (-dzOT / distOT) : cosH;
+  const tVx = tackler.vx ?? (sinH * (tackler.speed || 0));
+  const tVz = tackler.vz ?? (cosH * (tackler.speed || 0));
+  const oVx = target.vx ?? (oFwdX * (target.speed || 0));
+  const oVz = target.vz ?? (oFwdZ * (target.speed || 0));
+  const vClose = Math.max(0, (tVx - oVx) * nx + (tVz - oVz) * nz);
+  const basePoseSpeed = Config.poses?.[fromPose]?.translationalSpeed ?? 4.0;
+  const effClosing = Math.max(vClose, basePoseSpeed * 0.65);
+
+  const agiTechDiff = (tackler.agility ?? 3) - (target.technique ?? 3);
+  const sweepFactor = Math.max(0.60, 1.0 + 0.14 * agiTechDiff);
+  const impactScore = (effClosing + 1.05) * sweepFactor;
+  const fallThreshold = sCfg.fallImpactThreshold ?? 3.1;
+
+  let fallPose = null;
+  let fallVariant = null;
+  if (impactScore >= fallThreshold && distBody <= reachRadius * 0.96) {
+    if (approachDeg >= 130) {
+      // Slide from behind -> legs swept forward -> victim falls backward (GB)
+      fallPose = 'groundBack';
+      fallVariant = 'backward';
+    } else if (approachDeg <= 50) {
+      // Slide from front -> legs swept backward -> victim pitches forward (GF)
+      fallPose = 'groundFront';
+      fallVariant = 'pushBack';
+    } else if (approachLat >= 0) {
+      // Slide from victim's left -> feet kicked right -> falls left with double rotation (FSL)
+      fallPose = 'groundFront';
+      fallVariant = 'sideLeft';
+    } else {
+      // Slide from victim's right -> feet kicked left -> falls right with double rotation (FSR)
+      fallPose = 'groundFront';
+      fallVariant = 'sideRight';
+    }
+  }
+
+  const knockbackSpeed = Math.max(1.0, Math.min(4.2, (1.1 + effClosing * 0.35) * sweepFactor));
+  const impactIntensity = Math.max(0.30, Math.min(1.0, (impactScore - 1.2) / 5.8));
+  const pokeSpeed = (sCfg.pokeSpeedBase ?? 3.4) + (sCfg.pokeSpeedSlideBonus ?? 0.35) * Math.hypot(tVx, tVz);
+
+  // --- Axis 1: Off-ball sweep -> Foul ---
+  if (!targetHasBall) {
+    const offBallBodyLimit = Math.min(reachRadius * 0.85, 0.78);
+    if (distBody > offBallBodyLimit) return null;
+    if (!fallPose && effClosing < 2.2) return null;
+    return {
+      outcome: 'miss',
+      isFoul: true,
+      evadeHop: false,
+      fallPose,
+      fallVariant,
+      score: 0,
+      sAdv,
+      approachDeg,
+      tackleSide: side,
+      footWorld: { x: footX, z: footZ },
+      slideDir: { x: sinH, z: cosH },
+      pokeSpeed,
+      knockbackDir: { x: nx, z: nz },
+      knockbackSpeed,
+      impactIntensity
+    };
+  }
+
+  // Clear rear slide into carrier's heels/legs -> high-risk foul!
+  if (sAdv < -0.22 || (approachDeg > 138 && sAdv < 0.08)) {
+    return {
+      outcome: 'miss',
+      isFoul: true,
+      evadeHop: false,
+      fallPose,
+      fallVariant,
+      score: 0,
+      sAdv,
+      approachDeg,
+      tackleSide: side,
+      footWorld: { x: footX, z: footZ },
+      slideDir: { x: sinH, z: cosH },
+      pokeSpeed,
+      knockbackDir: { x: nx, z: nz },
+      knockbackSpeed,
+      impactIntensity
+    };
+  }
+
+  // Legal frontal/side slide quality Q (Agility for defender vs Technique for carrier)
+  const skillDelta = 0.095 * ((tackler.agility ?? 3) - (target.technique ?? 3));
+  const speedReckless = fromPose === 'running' ? -0.10 : fromPose === 'jogging' ? -0.03 : 0.0;
+  const Q = 0.46 * advNorm + 0.30 * frontFactor + 0.22 + skillDelta + speedReckless;
+
+  const dislodgeMin = sCfg.dislodgeMinScore ?? 0.34;
+  let outcome;
+  let isFoul = false;
+  let evadeHop = false;
+
+  if (Q >= dislodgeMin) {
+    // Clean ball win: NEVER direct steal — pokes ball gently along tackler's slide heading
+    outcome = 'dislodge';
+  } else if ((fromPose === 'running' && approachDeg > 105) || (fallPose !== null && Q < 0.22)) {
+    // Took out carrier without winning ball -> foul
+    outcome = 'miss';
+    isFoul = true;
+  } else {
+    // Carrier reads & hurdles cleanly over the sliding tackler (HP), keeping possession!
+    outcome = 'evade';
+    evadeHop = true;
+    fallPose = null;
+    fallVariant = null;
+  }
+
+  // Goalkeeper protection: any slide tackle knocking the opposing GK down is ALWAYS a foul
+  if (target.isGk && fallPose) {
+    isFoul = true;
+    outcome = 'miss';
+    evadeHop = false;
+  }
+
+  return {
+    outcome,
+    isFoul,
+    evadeHop,
+    fallPose,
+    fallVariant,
+    score: Q,
+    sAdv,
+    approachDeg,
+    tackleSide: side,
+    footWorld: { x: footX, z: footZ },
+    slideDir: { x: sinH, z: cosH },
+    pokeSpeed,
+    knockbackDir: { x: nx, z: nz },
+    knockbackSpeed,
+    impactIntensity
+  };
+}
+
+/**
  * Pure-JS deterministic foul evaluator for violent non-tackle mannequin-mannequin collisions
  * (zero Three.js/DOM dependencies; headless-compatible).
  *

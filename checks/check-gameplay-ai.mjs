@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { Config } from '../app/config.js';
+import { Config, computeBodyDimensions } from '../app/config.js';
 import { computeTvAutoFov } from '../app/math.js';
 import { ParamRegistry, CONFIGURABLE_PARAMS } from '../app/params.js';
 import {
@@ -7,10 +7,11 @@ import {
   resolveBallGoalCollisions,
   resolveMannequinGoalCollisions,
   resolveStandingTackleContact,
+  resolveSlideTackleContact,
   evaluateCollisionFoul
 } from '../app/collisions.js';
 import { OffballAgent, OffballAgentPlanner, OffballAgentMover, buildMoverObstaclesNorm } from '../app/offball-agent.js';
-import { CpuGamer, computeCpuGamerActuatorFreqHz } from '../app/cpu-gamer.js';
+import { CpuGamer, computeCpuGamerActuatorFreqHz, evaluateCpuSlideTackleScore } from '../app/cpu-gamer.js';
 import { MatchRulesEngine, MATCH_PHASES, RESTART_TYPES, projectTargetForR4 } from '../app/match-rules.js';
 import {
   computePlayerTurnRate,
@@ -420,10 +421,10 @@ const halfW = 34.0;
 {
   const mover = new OffballAgentMover();
   const selfNorm = { u: 0, v: 0 };
-  const targetClose = { u: 1.5 / halfL, v: 0 }; // 1.5m (< 3.0m walk threshold) along +u (heading = pi/2)
+  const targetClose = { u: 1.10 / halfL, v: 0 }; // 1.10m (< 1.25m walk threshold, > 0.95m resume) along +u (heading = pi/2)
   const targetFar   = { u: 15.0 / halfL, v: 0 }; // 15m along +u
 
-  // Non-urgent + close (< 3m) -> Walk (W: moveMag < 0.80, sprint = false)
+  // Non-urgent + close (< 1.25m) -> Walk (W: moveMag < 0.80, sprint = false)
   const aWalkClose = mover.observeAndMove({ targetNorm: targetClose, urgent: false, selfNorm, selfHeadingNorm: Math.PI * 0.5 }, fieldOpts);
   assert.equal(aWalkClose.sprint, false);
   assert.ok(aWalkClose.moveMag < Config.player.stickJogThreshold, 'Non-urgent close target must walk (W)');
@@ -911,6 +912,52 @@ const halfW = 34.0;
     'P3',
     'Manual switch D must toggle to 2nd closest controllable player when 1st closest is already active'
   );
+  // 3-player cycle (2 closest + soonest-approaching remaining player under linear velocity CPA):
+  // P1 & P2 are closest to ball at (0,0) moving (+4,0); between P3 (stationary at x=-9) and
+  // P4 (sprinting from x=11 toward ball at vx=-6, closing at 10 m/s -> meets in ~1.1 s), P4 wins 3rd slot!
+  const dynSquad = [
+    { id: 'P1', x:  2, z: 0, vx: 0,  vz: 0 },
+    { id: 'P2', x: -3, z: 0, vx: 0,  vz: 0 },
+    { id: 'P3', x: -9, z: 0, vx: 0,  vz: 0 },
+    { id: 'P4', x: 11, z: 0, vx: -6, vz: 0 }
+  ];
+  const dynBallVel = { x: 4, z: 0 };
+  assert.equal(
+    selectManualSwitchPlayer({ x: 0, z: 0 }, dynSquad, { activePlayerId: 'P1', teamHasBallControl: false, ballVel: dynBallVel })?.id,
+    'P2',
+    '3-player manual switch D: 1st -> 2nd closest'
+  );
+  assert.equal(
+    selectManualSwitchPlayer({ x: 0, z: 0 }, dynSquad, { activePlayerId: 'P2', teamHasBallControl: false, ballVel: dynBallVel })?.id,
+    'P4',
+    '3-player manual switch D: 2nd closest -> soonest-approaching remaining player (CPA over P3)'
+  );
+  assert.equal(
+    selectManualSwitchPlayer({ x: 0, z: 0 }, dynSquad, { activePlayerId: 'P4', teamHasBallControl: false, ballVel: dynBallVel })?.id,
+    'P1',
+    '3-player manual switch D: 3rd candidate wraps cleanly back to 1st closest'
+  );
+
+  // Switching active player must suppress held B/A button memory so newly controlled player never auto-slides/tackles
+  {
+    const mNew = {
+      spawnConfig: { id: 'SW_NEW' },
+      poseController: new DynamicPoseController('jogging'),
+      rootPosition: { x: 0, y: 0, z: 0 },
+      facing: 0,
+      preferredFoot: 'right',
+      strength: 3, technique: 3, speed: 3, stamina: 3, agility: 3, intelligence: 3
+    };
+    const pcNew = new PlayerController(mNew);
+    pcNew.suppressHeldButtonsUntilRelease();
+    // Next frame: B is still held from the previous player's shot -> must NOT trigger slide tackle!
+    pcNew.update(0.016, { moveX: 0, moveZ: 1, moveMag: 1, hasMove: true, pass: false, shoot: true, sprint: false }, false, null);
+    assert.notEqual(mNew.poseController.transition?.variant, 'slide', 'Held B from previous player must NOT trigger slide tackle after switch');
+    // Release B -> clears latch; subsequent fresh B press triggers slide tackle normally
+    pcNew.update(0.016, { moveX: 0, moveZ: 1, moveMag: 1, hasMove: true, pass: false, shoot: false, sprint: false }, false, null);
+    pcNew.update(0.016, { moveX: 0, moveZ: 1, moveMag: 1, hasMove: true, pass: false, shoot: true, sprint: false }, false, null);
+    assert.equal(mNew.poseController.transition?.variant, 'slide', 'Fresh B press after release must trigger slide tackle normally');
+  }
 }
 
 // 9. CpuGamer 3-layer architecture (cpu-gamer-intent + cpu-gamer-actuator + cpu-gamer-presser)
@@ -1217,7 +1264,7 @@ const halfW = 34.0;
   assert.ok(chOvershootInput.moveX < -0.9, 'Overshot chaser must aim back along -X (triggering PlayerController brake-to-S)');
   assert.equal(chOvershootInput.sprint, false, 'Overshot chaser must immediately drop sprint');
 
-  // Shared OffballAgentMover in CpuGamer (Rc): close receive target (<3m) with urgent=false must walk (moveMag < 0.80)
+  // Shared OffballAgentMover in CpuGamer (Rc): close receive target (<1.25m) with urgent=false must walk (moveMag < 0.80)
   const cpuRcWalk = new CpuGamer(5);
   cpuRcWalk.reset(true);
   const rcWalkInput = cpuRcWalk.step(0.02, {
@@ -1225,7 +1272,7 @@ const halfW = 34.0;
     hasTeamPossession: true,
     teamHasBallControl: false,
     activeHasBall: false,
-    ballPos: { x: 2.0, z: 0 },
+    ballPos: { x: 1.10, z: 0 },
     ballVel: { x: 0, z: 0 },
     ballCarrierPos: null,
     activePlayer: { id: 'A1', x: 0, z: 0, heading: Math.PI * 0.5, speed: 0, isGk: false, sprintSpeed: 6.8 },
@@ -3123,6 +3170,315 @@ const halfW = 34.0;
   }
   assert.equal(mStat.poseController.currentPose, 'standing', 'Stationary facing rotation must stay in S');
   assert.ok(Math.abs(mStat.facing - Math.PI * 0.5) < 0.02, 'Stationary facing rotation must align facing to +90 deg');
+}
+
+// 29. Slide Tackle (TS) transitions (S/W/J/R -> GB, variant 'slide')
+{
+  const slides = [];
+  for (const fromPose of ['standing', 'walking', 'jogging', 'running']) {
+    const dc = new DynamicPoseController(fromPose);
+    dc.setPreferredFoot('right');
+    assert.ok(dc.requestPose('groundBack', { variant: 'slide' }), `${fromPose}->GB (TS) must trigger`);
+    assert.equal(dc.transition?.variant, 'slide');
+    assert.equal(getActiveMaxTurnRate(dc), 0, `${fromPose}->GB (TS) must lock heading (maxTurnRate = 0)`);
+
+    let travel = 0;
+    let peakArmPitch = 0;
+    let peakHeadPitch = -Infinity;
+    const slideCues = [];
+    const dt = 0.02;
+    for (let i = 0; i < 80; i++) {
+      const st = dc.update(dt);
+      slideCues.push(...dc.consumeSoundCues());
+      travel += (st.translationalSpeed || 0) * dt;
+      if (st.rightShoulderPitch < peakArmPitch) peakArmPitch = st.rightShoulderPitch;
+      if (st.headPitch > peakHeadPitch) peakHeadPitch = st.headPitch;
+      if (!dc.isTransitioning()) break;
+    }
+    assert.equal(dc.currentPose, 'groundBack', `${fromPose}->GB (TS) must finish cleanly in GB`);
+    assert.equal(slideCues.length, 1, `${fromPose}->GB (TS) must emit exactly one turf.slide sound cue`);
+    assert.equal(slideCues[0].type, 'turf.slide');
+    assert.ok(slideCues[0].duration >= 0.45 && slideCues[0].duration <= 0.90, `turf.slide duration must match central glide (${slideCues[0].duration.toFixed(2)}s)`);
+    assert.ok(peakArmPitch < -1.9, `Strong-side arm must be raised high upward during TS (got ${peakArmPitch.toFixed(2)})`);
+    assert.ok(peakHeadPitch > 0.75, `Head must look down toward strong foot contact point during TS (got ${peakHeadPitch.toFixed(2)})`);
+    slides.push(travel);
+  }
+  assert.ok(
+    slides[0] < slides[1] && slides[1] < slides[2] && slides[2] < slides[3],
+    `Slide tackle travel distance must increase strictly S < W < J < R (got ${slides.map((s) => s.toFixed(2)).join(', ')})`
+  );
+}
+
+// 30. Sideways swept-off-feet falls (FSL / FSR on S/W/J/R/Sb/Wb/Jb/Rb -> GF)
+{
+  for (const [variant, expFacingDelta] of [['sideRight', -Math.PI * 0.5], ['sideLeft', Math.PI * 0.5]]) {
+    for (const fromPose of ['standing', 'walking', 'jogging', 'running', 'standingBall', 'runningBall']) {
+      const dc = new DynamicPoseController(fromPose);
+      assert.ok(dc.requestPose('groundFront', { variant }), `${fromPose}->GF (${variant}) must trigger`);
+      assert.equal(getActiveMaxTurnRate(dc), 0, `${fromPose}->GF (${variant}) must lock turn rate`);
+      const cues = [];
+      let peakPelvisY = -Infinity;
+      for (let i = 0; i < 90; i++) {
+        const st = dc.update(0.02);
+        cues.push(...dc.consumeSoundCues());
+        if (st.pelvisOffsetY > peakPelvisY) peakPelvisY = st.pelvisOffsetY;
+        if (!dc.isTransitioning()) break;
+      }
+      assert.equal(dc.currentPose, 'groundFront', `${fromPose}->GF (${variant}) must finish cleanly in GF`);
+      const tfs = dc.consumeRootTransforms();
+      assert.equal(tfs.length, 1, `${fromPose}->GF (${variant}) must emit exact zero-pop root transform on completion`);
+      assert.ok(Math.abs(tfs[0].facingDelta - expFacingDelta) < 1e-6, `facingDelta must be ${expFacingDelta.toFixed(2)}`);
+      assert.equal(cues.length, 1, `${fromPose}->GF (${variant}) must emit one sideFall scream cue`);
+      assert.equal(cues[0].kind, 'sideFall');
+      assert.ok(peakPelvisY > 0.01, `${fromPose}->GF (${variant}) must show initial reflex mini-hop lift`);
+    }
+  }
+}
+
+// 31. Hurdle-Hop (HP on S/W/J/R & Sb/Wb/Jb/Rb) + omni-pose sideways falls (WL/WR/WB/JL/JR/JB -> GF)
+{
+  const d = computeBodyDimensions(Config.defaultPhysique);
+  const standPelvisY = d.thighLength + d.shinLength + d.footHeight + d.pelvisHeight * 0.5;
+  const footMinY = (pose, side) => {
+    const py = standPelvisY + (pose.pelvisOffsetY || 0);
+    const pp = pose.pelvisPitch || 0;
+    const hp = pose[`${side}HipPitch`] || 0;
+    const hr = pose[`${side}HipRoll`] || 0;
+    const kp = pose[`${side}KneePitch`] || 0;
+    const thighP = pp - hp;
+    const shinP = thighP + kp;
+    const drop = (d.pelvisHeight * 0.5) * Math.cos(pp)
+      + d.thighLength * Math.cos(thighP) * Math.cos(hr)
+      + d.shinLength * Math.cos(shinP) * Math.cos(hr);
+    return py - drop - d.footHeight;
+  };
+
+  for (const pose of ['standing', 'walking', 'jogging', 'running', 'standingBall', 'walkingBall', 'joggingBall', 'runningBall']) {
+    const dc = new DynamicPoseController(pose);
+    dc.setBodyDimensions(d);
+    dc.setPreferredFoot('right');
+    dc.update(0);
+    assert.ok(dc.requestPose(pose, { variant: 'hop' }), `${pose}->${pose} (HP) must trigger`);
+    assert.equal(dc.transition?.customCurve, 'hurdleHop');
+    let dist = 0;
+    let maxBothFeetY = -1;
+    const dt = 0.005;
+    while (dc.isTransitioning()) {
+      const s = dc.update(dt);
+      dist += (s.translationalSpeed || 0) * dt;
+      maxBothFeetY = Math.max(maxBothFeetY, Math.min(footMinY(s, 'right'), footMinY(s, 'left')));
+    }
+    assert.equal(dc.currentPose, pose, `${pose} HP must finish cleanly in ${pose}`);
+    if (pose === 'standing' || pose === 'standingBall') {
+      assert.ok(dist >= 0.45 && dist <= 0.55, `${pose} HP must hop ~50 cm forward (got ${(dist * 100).toFixed(1)} cm)`);
+    }
+    if (pose === 'jogging' || pose === 'running' || pose === 'joggingBall' || pose === 'runningBall') {
+      assert.ok(maxBothFeetY >= 0.48, `${pose} HP must clear ~50 cm obstacle (got ${(maxBothFeetY * 100).toFixed(1)} cm)`);
+    } else {
+      assert.ok(maxBothFeetY >= 0.38, `${pose} HP must clear >= 38 cm (got ${(maxBothFeetY * 100).toFixed(1)} cm)`);
+    }
+  }
+
+  // Omni-pose sideways falls (WL/WR/WB/JL/JR/JB -> GF) must exist and preserve initial planar drift direction
+  for (const [pose, expFwdSign, expLatSign] of [
+    ['walkingLeft', 0, 1], ['walkingRight', 0, -1], ['walkingBack', -1, 0],
+    ['joggingLeft', 0, 1], ['joggingRight', 0, -1], ['joggingBack', -1, 0]
+  ]) {
+    const dc = new DynamicPoseController(pose);
+    dc.setBodyDimensions(d);
+    dc.update(0);
+    assert.ok(dc.requestPose('groundFront', { variant: 'sideLeft' }), `${pose}->GF (FSL) must trigger`);
+    let dFwd = 0;
+    let dLat = 0;
+    while (dc.isTransitioning()) {
+      const s = dc.update(0.01);
+      dFwd += (s.translationalSpeed || 0) * 0.01;
+      dLat += (s.lateralSpeed || 0) * 0.01;
+    }
+    assert.equal(dc.currentPose, 'groundFront');
+    assert.equal(Math.sign(Math.abs(dFwd) > 0.1 ? dFwd : 0), expFwdSign, `${pose}->GF(FSL) forward drift sign mismatch`);
+    assert.equal(Math.sign(Math.abs(dLat) > 0.1 ? dLat : 0), expLatSign, `${pose}->GF(FSL) lateral drift sign mismatch`);
+  }
+}
+
+// 32. Slide Tackle gameplay mechanics (B out of possession), resolveSlideTackleContact & CpuGamer emergency Slide (Sl)
+{
+  // (a) PlayerController: B out of possession triggers TS (S/W/J/R -> GB, variant 'slide') and sets shootLatchUntilRelease
+  for (const startPose of ['standing', 'walking', 'jogging', 'running']) {
+    const m = {
+      spawnConfig: { id: 'SL_P' },
+      poseController: new DynamicPoseController(startPose),
+      rootPosition: { x: 0, y: 0, z: 0 },
+      facing: 0,
+      preferredFoot: 'right',
+      strength: 3, technique: 3, speed: 3, stamina: 3, agility: 4, intelligence: 3
+    };
+    const pc = new PlayerController(m);
+    pc.update(0.016, { moveX: 0, moveZ: 1, moveMag: 1, hasMove: true, pass: false, shoot: true, sprint: false }, false, null);
+    assert.equal(m.poseController.transition?.toPose, 'groundBack', `B out of possession from ${startPose} must trigger TS -> GB`);
+    assert.equal(m.poseController.transition?.variant, 'slide');
+    assert.equal(pc.shootLatchUntilRelease, true, 'Slide tackle must latch B until release');
+  }
+
+  // (b) resolveSlideTackleContact: clean frontal -> dislodge (NEVER steal) + inverted forward fall (GF / pushBack)
+  const frontSlide = resolveSlideTackleContact({
+    tackler: { x: 0, z: 1.5, facing: Math.PI, speed: 6.5, agility: 4, strength: 3, preferredFoot: 'right' },
+    target:  { x: 0, z: 0.0, facing: 0,       speed: 4.5, technique: 3, strength: 3, isGk: false },
+    targetHasBall: true,
+    ballWorldPos: { x: 0, z: 0.45 },
+    fromPose: 'running'
+  });
+  assert.ok(frontSlide !== null, 'Frontal slide within extended reach must contact');
+  assert.equal(frontSlide.outcome, 'dislodge', 'Best clean slide outcome must be dislodge (never direct steal)');
+  assert.equal(frontSlide.isFoul, false, 'Clean frontal slide must not be a foul');
+  assert.equal(frontSlide.fallPose, 'groundFront', 'Slide from front must pitch victim FORWARD into GF (inverted from TK)');
+  assert.equal(frontSlide.fallVariant, 'pushBack');
+
+  // (c) Slide from behind -> foul + inverted backward fall (GB / backward)
+  const rearSlide = resolveSlideTackleContact({
+    tackler: { x: 0, z: -1.35, facing: 0, speed: 6.5, agility: 3, strength: 3, preferredFoot: 'right' },
+    target:  { x: 0, z:  0.0,  facing: 0, speed: 3.0, technique: 3, strength: 3, isGk: false },
+    targetHasBall: true,
+    ballWorldPos: { x: 0, z: 0.45 },
+    fromPose: 'running'
+  });
+  assert.ok(rearSlide !== null);
+  assert.equal(rearSlide.isFoul, true, 'Rear slide into carrier heels must be a foul');
+  assert.equal(rearSlide.fallPose, 'groundBack', 'Slide from behind must drop victim BACKWARD into GB (inverted from TK)');
+  assert.equal(rearSlide.fallVariant, 'backward');
+
+  // (d) Slide from victim's left -> FSL; slide from victim's right -> FSR
+  const leftSlide = resolveSlideTackleContact({
+    tackler: { x: 1.35, z: 0.10, facing: -Math.PI * 0.5, speed: 5.5, agility: 4, strength: 3, preferredFoot: 'right' },
+    target:  { x: 0.0,  z: 0.0,  facing: 0,              speed: 4.0, technique: 3, strength: 3, isGk: false },
+    targetHasBall: true,
+    ballWorldPos: { x: 0, z: 0.45 },
+    fromPose: 'jogging'
+  });
+  assert.equal(leftSlide?.fallPose, 'groundFront');
+  assert.equal(leftSlide?.fallVariant, 'sideLeft', 'Slide from victim left must trigger FSL (sideLeft)');
+
+  const rightSlide = resolveSlideTackleContact({
+    tackler: { x: -1.35, z: 0.10, facing: Math.PI * 0.5, speed: 5.5, agility: 4, strength: 3, preferredFoot: 'right' },
+    target:  { x:  0.0,  z: 0.0,  facing: 0,             speed: 4.0, technique: 3, strength: 3, isGk: false },
+    targetHasBall: true,
+    ballWorldPos: { x: 0, z: 0.45 },
+    fromPose: 'jogging'
+  });
+  assert.equal(rightSlide?.fallPose, 'groundFront');
+  assert.equal(rightSlide?.fallVariant, 'sideRight', 'Slide from victim right must trigger FSR (sideRight)');
+
+  // (e) Agility vs Technique matchup: low-Agility tackler vs 5★ Technique carrier on marginal legal side slide -> evade (HP)
+  const evadeSlide = resolveSlideTackleContact({
+    tackler: { x: 1.20, z: 0.15, facing: -Math.PI * 0.5, speed: 2.0, agility: 1, strength: 3, preferredFoot: 'right' },
+    target:  { x: 0.0,  z: 0.0,  facing: 0,              speed: 1.6, technique: 5, strength: 3, isGk: false },
+    targetHasBall: true,
+    ballWorldPos: { x: 0, z: 0.40 },
+    fromPose: 'walking'
+  });
+  assert.equal(evadeSlide?.outcome, 'evade', 'High-Technique carrier vs low-Agility marginal slide must evade via HP');
+  assert.equal(evadeSlide?.evadeHop, true);
+  assert.equal(evadeSlide?.fallPose, null);
+  assert.equal(evadeSlide?.isFoul, false);
+
+  // (f) GK protection: knocking down GK with a slide tackle is always a foul
+  const gkSlide = resolveSlideTackleContact({
+    tackler: { x: 0, z: 1.4, facing: Math.PI, speed: 6.5, agility: 5, strength: 4, preferredFoot: 'right' },
+    target:  { x: 0, z: 0.0, facing: 0,       speed: 2.0, technique: 2, strength: 3, isGk: true },
+    targetHasBall: true,
+    ballWorldPos: { x: 0, z: 0.40 },
+    fromPose: 'running'
+  });
+  assert.equal(gkSlide?.isFoul, true, 'Slide tackle knocking down opposing GK must always be a foul');
+  assert.equal(gkSlide?.outcome, 'miss');
+
+  // (g) Too far -> clean miss (null, no special victim transition)
+  const farSlide = resolveSlideTackleContact({
+    tackler: { x: 0, z: 3.5, facing: Math.PI, speed: 6.0, agility: 4, preferredFoot: 'right' },
+    target:  { x: 0, z: 0.0, facing: 0,       speed: 4.0, technique: 3, isGk: false },
+    targetHasBall: true,
+    ballWorldPos: { x: 0, z: 0.40 },
+    fromPose: 'running'
+  });
+  assert.equal(farSlide, null, 'Out-of-reach slide must return null (no victim HP/fall)');
+
+  // (h) CpuGamer emergency slide scoring: higher near own goal & fewer covering teammates; sharp step penalty in own box
+  const makeCarrier = (cx, cz) => ({ id: 'O1', x: cx, z: cz, vx: -4.0, vz: 0, heading: -Math.PI * 0.5, isGk: false });
+  const makeDef = (ax, az) => ({ id: 'A1', x: ax, z: az, heading: Math.atan2(0, -1), speed: 4.2, agility: 4, preferredFoot: 'right', isGk: false });
+
+  // Emergency outside own box (teamSide=1 defends x=-52.5): carrier at x=-31 (21.5m from own goal), 0 covering defenders
+  const emergOutBox = evaluateCpuSlideTackleScore({
+    active: makeDef(-32.2, 2.3),
+    carrier: makeCarrier(-31.0, 0.0),
+    ballPos: { x: -31.4, z: 0.0 },
+    teammates: [
+      { id: 'A_GK', x: -51.0, z: 0, isGk: true },
+      { id: 'A1', x: -32.2, z: 2.3, isGk: false },
+      { id: 'A2', x: -20.0, z: 5.0, isGk: false } // behind play (not between carrier & own goal)
+    ],
+    teamSide: 1, fieldLength: 105, fieldWidth: 68, skillRating: 3
+  });
+  // Same geometry with 3 covering defenders between carrier & own goal
+  const wellCovered = evaluateCpuSlideTackleScore({
+    active: makeDef(-32.2, 2.3),
+    carrier: makeCarrier(-31.0, 0.0),
+    ballPos: { x: -31.4, z: 0.0 },
+    teammates: [
+      { id: 'A_GK', x: -51.0, z: 0, isGk: true },
+      { id: 'A1', x: -32.2, z: 2.3, isGk: false },
+      { id: 'A2', x: -38.0, z: -2.0, isGk: false },
+      { id: 'A3', x: -40.0, z: 3.0, isGk: false },
+      { id: 'A4', x: -42.0, z: 0.0, isGk: false }
+    ],
+    teamSide: 1, fieldLength: 105, fieldWidth: 68, skillRating: 3
+  });
+  // Same 0-cover emergency, but far upfield (x=+10)
+  const farUpfield = evaluateCpuSlideTackleScore({
+    active: makeDef(8.8, 2.3),
+    carrier: makeCarrier(10.0, 0.0),
+    ballPos: { x: 9.6, z: 0.0 },
+    teammates: [{ id: 'A_GK', x: -51.0, z: 0, isGk: true }, { id: 'A1', x: 8.8, z: 2.3, isGk: false }],
+    teamSide: 1, fieldLength: 105, fieldWidth: 68, skillRating: 3
+  });
+  // Same 0-cover emergency, but INSIDE own penalty box (x=-42, within 16.5m of x=-52.5)
+  const inOwnBox = evaluateCpuSlideTackleScore({
+    active: makeDef(-43.2, 2.3),
+    carrier: makeCarrier(-42.0, 0.0),
+    ballPos: { x: -42.4, z: 0.0 },
+    teammates: [{ id: 'A_GK', x: -51.0, z: 0, isGk: true }, { id: 'A1', x: -43.2, z: 2.3, isGk: false }],
+    teamSide: 1, fieldLength: 105, fieldWidth: 68, skillRating: 3
+  });
+
+  assert.equal(emergOutBox.feasible, true, 'Emergency outside-box slide must be geometrically feasible');
+  assert.equal(emergOutBox.shouldSlide, true, 'Last-defender emergency outside box must trigger CPU slide');
+  assert.ok(emergOutBox.score > wellCovered.score + 0.25, 'Fewer covering teammates must strictly increase slide score');
+  assert.ok(emergOutBox.score > farUpfield.score + 0.20, 'Proximity to own goal must strictly increase slide score');
+  assert.equal(inOwnBox.inOwnPenaltyBox, true);
+  assert.ok(inOwnBox.boxPenalty >= 0.45, 'Own penalty box must apply strong step penalty');
+  assert.equal(inOwnBox.shouldSlide, false, 'Penalty-box step penalty must suppress reckless in-box slides');
+
+  // (i) End-to-end CpuGamer.step emits B (shoot=true) and enters SLIDE (Sl) in emergency PRESS
+  const cpuSlide = new CpuGamer(3);
+  cpuSlide.reset(false);
+  const slideInp = cpuSlide.step(0.05, {
+    teamSide: 1,
+    hasTeamPossession: false,
+    teamHasBallControl: false,
+    activeHasBall: false,
+    ballPos: { x: -31.4, y: 0.11, z: 0.0 },
+    ballVel: { x: -4.0, z: 0.0 },
+    ballCarrierPos: { x: -31.0, z: 0.0 },
+    activePlayer: makeDef(-32.2, 2.3),
+    teammates: [
+      { id: 'A_GK', x: -51.0, z: 0, vx: 0, vz: 0, heading: Math.PI * 0.5, isGk: true },
+      { id: 'A1', x: -32.2, z: 2.3, vx: 0, vz: -4.2, heading: Math.PI, isGk: false }
+    ],
+    opponents: [makeCarrier(-31.0, 0.0)],
+    fieldLength: 105,
+    fieldWidth: 68
+  });
+  assert.equal(cpuSlide.actuatorCode, 'Sl', 'CpuGamer must enter SLIDE (Sl) state in emergency outside-box press');
+  assert.equal(slideInp.shoot, true, 'CpuGamer SLIDE must press B (shoot=true) with human-gamer parity');
 }
 
 console.log('[PASS] Gameplay, ParamRegistry, goal physics & OffballAgent/CpuGamer/MatchRules/Tackle/Formations unit tests OK');

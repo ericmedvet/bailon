@@ -1,7 +1,7 @@
 import { Config } from '../config.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const POSE_GRAPH_VIEWBOX = { width: 400, height: 436 };
+const POSE_GRAPH_VIEWBOX = { width: 424, height: 436 };
 const POSE_GRAPH_NODE_RADIUS = 13;
 
 const POSE_GRAPH_NODE_POSITIONS = {
@@ -74,7 +74,26 @@ function getTransitionVariants(transitionConfig) {
         options: { variant: 'stumble' }
       });
     }
+    if (transitionConfig.hopVariant) {
+      result.push({
+        id: 'hop',
+        label: transitionConfig.hopVariant.code || 'HP',
+        title: transitionConfig.hopVariant.label || 'Hurdle Hop',
+        options: { variant: 'hop' }
+      });
+    }
     return result;
+  }
+
+  if (transitionConfig.customCurve === 'hurdleHop') {
+    return [
+      {
+        id: 'hop',
+        label: 'HP',
+        title: 'Hurdle Hop',
+        options: { variant: 'hop' }
+      }
+    ];
   }
 
   if (transitionConfig.stumbleVariant && !transitionConfig.variants) {
@@ -228,25 +247,30 @@ export class PoseGraphView {
     const p1 = this.nodePositions[fromKey];
     const p2 = this.nodePositions[toKey];
 
-    // Self-loops (S -> S above S; W -> W & J -> J lower-left; R -> R below R)
+    // Self-loops (S->S above S; W->W & J->J lower-right; R->R below R; Sb/Wb/Jb/Rb->self on right)
     if (fromKey === toKey) {
       const r = POSE_GRAPH_NODE_RADIUS;
       let start, end, c1, c2;
-      if (fromKey === 'walking' || fromKey === 'jogging') {
+      if (fromKey.endsWith('Ball')) {
+        start = { x: p1.x + r * 0.88, y: p1.y - r * 0.50 };
+        end = { x: p1.x + r * 0.96, y: p1.y + r * 0.54 };
+        c1 = { x: p1.x + 56, y: p1.y - 24 };
+        c2 = { x: p1.x + 56, y: p1.y + 24 };
+      } else if (fromKey === 'walking' || fromKey === 'jogging') {
         start = { x: p1.x + r * 0.94, y: p1.y + r * 0.35 };
         end = { x: p1.x + r * 0.35, y: p1.y + r * 1.08 };
-        c1 = { x: p1.x + 64, y: p1.y + 18 };
-        c2 = { x: p1.x + 32, y: p1.y + 68 };
+        c1 = { x: p1.x + 76, y: p1.y + 14 };
+        c2 = { x: p1.x + 30, y: p1.y + 78 };
       } else if (fromKey === 'running') {
         start = { x: p1.x - r * 0.62, y: p1.y + r * 0.85 };
         end = { x: p1.x + r * 0.62, y: p1.y + r * 1.02 };
-        c1 = { x: p1.x - 52, y: p1.y + 52 };
-        c2 = { x: p1.x + 52, y: p1.y + 52 };
+        c1 = { x: p1.x - 58, y: p1.y + 54 };
+        c2 = { x: p1.x + 58, y: p1.y + 54 };
       } else {
         start = { x: p1.x - r * 0.62, y: p1.y - r * 0.85 };
         end = { x: p1.x + r * 0.62, y: p1.y - r * 1.02 };
-        c1 = { x: p1.x - 52, y: p1.y - 54 };
-        c2 = { x: p1.x + 52, y: p1.y - 54 };
+        c1 = { x: p1.x - 68, y: p1.y - 56 };
+        c2 = { x: p1.x + 68, y: p1.y - 56 };
       }
       return {
         isCubic: true,
@@ -312,6 +336,14 @@ export class PoseGraphView {
       ctrl = { x: midX + 8, y: midY + 10 };
     } else if (fromKey === 'runningBall' && toKey === 'walking') {
       ctrl = { x: midX + 12, y: midY + 14 };
+    } else if (fromKey === 'standing' && toKey === 'groundBack') {
+      ctrl = { x: 146, y: 84 };
+    } else if (fromKey === 'walking' && toKey === 'groundBack') {
+      ctrl = { x: 164, y: 226 };
+    } else if (fromKey === 'jogging' && toKey === 'groundBack') {
+      ctrl = { x: 158, y: 226 };
+    } else if (fromKey === 'running' && toKey === 'groundBack') {
+      ctrl = { x: 152, y: 374 };
     } else if (fromKey === 'jogging' && toKey === 'groundFront') {
       ctrl = { x: midX - 12, y: midY - 4 };
     } else if (fromKey === 'groundFront' && toKey === 'jogging') {
@@ -375,6 +407,15 @@ export class PoseGraphView {
   }
 
   #getVariantLabelTs(fromKey, toKey, count) {
+    if (fromKey === toKey && count === 1) {
+      return [0.50];
+    }
+    if (fromKey === toKey && count === 6) {
+      return [0.11, 0.27, 0.42, 0.58, 0.73, 0.89];
+    }
+    if (fromKey === toKey && count === 5) {
+      return [0.14, 0.32, 0.50, 0.68, 0.86];
+    }
     if (fromKey === toKey && count === 4) {
       return [0.16, 0.39, 0.62, 0.84];
     }
@@ -386,6 +427,10 @@ export class PoseGraphView {
       if (fromKey === 'walking' && toKey === 'standingBall') return [0.24, 0.42];
       if (fromKey === 'jogging' && toKey === 'standingBall') return [0.22, 0.38];
       if (fromKey === 'running' && toKey === 'standingBall') return [0.20, 0.35];
+      if (fromKey === 'standing' && toKey === 'groundBack') return [0.20, 0.38];
+      if (fromKey === 'walking' && toKey === 'groundBack') return [0.22, 0.44];
+      if (fromKey === 'jogging' && toKey === 'groundBack') return [0.20, 0.40];
+      if (fromKey === 'running' && toKey === 'groundBack') return [0.18, 0.36];
       return [0.35, 0.65];
     }
     if (count === 3) {
@@ -410,7 +455,7 @@ export class PoseGraphView {
       const hasReverse = Boolean(Config.transitions[`${toKey}->${fromKey}`]);
       const geom = this.#computeEdgeGeometry(fromKey, toKey, hasReverse);
       const variants = getTransitionVariants(transitionConfig);
-      const showVariantLabels = variants.length >= 2;
+      const showVariantLabels = variants.length >= 2 || (fromKey === toKey && variants.length === 1);
 
       const group = createSvgElement('g', { 'data-edge': key });
       const dStr = geom.dStr;

@@ -102,7 +102,8 @@ export class PosesTab {
         const transitionCfg = Config.transitions[`${currentPose}->${poseKey}`];
         const isTackle = overrideOptions?.variant === 'tackle';
         const isStumble = overrideOptions?.variant === 'stumble';
-        const isFirstTouch = !isTackle && !isStumble && (transitionCfg?.customCurve === 'firstTouchKick' || transitionCfg?.customCurve === 'firstTouchRunKick');
+        const isHop = overrideOptions?.variant === 'hop' || transitionCfg?.customCurve === 'hurdleHop';
+        const isFirstTouch = !isTackle && !isStumble && !isHop && (transitionCfg?.customCurve === 'firstTouchKick' || transitionCfg?.customCurve === 'firstTouchRunKick');
         const isRelease = !isStumble && transitionCfg?.customCurve === 'releaseBall';
         const isTrap = transitionCfg?.customCurve === 'trapToStandingBall' || transitionCfg?.customCurve === 'trapInMotion';
 
@@ -118,6 +119,10 @@ export class PosesTab {
           options.variant = 'tackle';
         } else if (isStumble) {
           options.variant = 'stumble';
+        } else if (isHop) {
+          options.variant = 'hop';
+        } else if (!isTrap && overrideOptions?.variant) {
+          options.variant = overrideOptions.variant;
         }
 
         if (isTrap && overrideOptions?.variant) {

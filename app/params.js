@@ -860,6 +860,34 @@ export const CONFIGURABLE_PARAMS = [
     unit: null,
     apply(v) { Config.tackle.stealMinScore = v; }
   },
+  // Contact radius around the extended sliding strong foot during a slide tackle (B out of possession).
+  {
+    id: 'slideTackle.reachRadius',
+    category: 'collisions',
+    label: 'Slide Reach Radius',
+    description: 'Effective contact radius around the extended strong foot during a slide tackle (B).',
+    type: 'number',
+    default: 1.05,
+    min: 0.65,
+    max: 1.55,
+    step: 0.05,
+    unit: 'm',
+    apply(v) { Config.slideTackle.reachRadius = v; }
+  },
+  // Minimum deterministic slide score Q required to poke the ball free cleanly.
+  {
+    id: 'slideTackle.dislodgeMinScore',
+    category: 'collisions',
+    label: 'Slide Win Threshold',
+    description: 'Minimum deterministic slide-tackle score Q (0..1+) needed to poke the ball loose instead of carrier hopping over.',
+    type: 'number',
+    default: 0.34,
+    min: 0.15,
+    max: 0.70,
+    step: 0.05,
+    unit: null,
+    apply(v) { Config.slideTackle.dislodgeMinScore = v; }
+  },
   // Rear arrival angle above which a high ball can never be controlled regardless of Technique.
   {
     id: 'collisions.ballRearBlockDeg',
@@ -984,8 +1012,8 @@ export const CONFIGURABLE_PARAMS = [
     label: 'Walk Distance Threshold',
     description: 'Target distance below which a non-urgent offball-agent-mover walks (W) instead of jogging (J).',
     type: 'number',
-    default: 3.0,
-    min: 1.0,
+    default: 1.25,
+    min: 0.5,
     max: 8.0,
     step: 0.25,
     unit: 'm',

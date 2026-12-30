@@ -184,6 +184,9 @@ export class PosesShowTab {
         this.soundEngine &&
         activeTr &&
         activeTr !== actor.lastFallTr &&
+        activeTr.variant !== 'slide' &&
+        activeTr.variant !== 'sideLeft' &&
+        activeTr.variant !== 'sideRight' &&
         (activeTr.customCurve === 'fallToGroundBack' || activeTr.customCurve === 'fallToGroundFront')
       ) {
         actor.lastFallTr = activeTr;

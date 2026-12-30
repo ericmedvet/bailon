@@ -1376,16 +1376,35 @@ export class Mannequin {
 
   update(dt) {
     const pose = this.poseController.update(dt);
+    const rootTransforms = this.poseController.consumeRootTransforms();
+    if (rootTransforms.length > 0) {
+      for (const tf of rootTransforms) {
+        const sinF = Math.sin(this.facing);
+        const cosF = Math.cos(this.facing);
+        const lx = tf.localShiftX || 0;
+        const lz = tf.localShiftZ || 0;
+        if (Math.abs(lx) > 1e-6 || Math.abs(lz) > 1e-6) {
+          this.rootPosition.x += cosF * lx + sinF * lz;
+          this.rootPosition.z += -sinF * lx + cosF * lz;
+        }
+        if (Number.isFinite(tf.facingDelta) && Math.abs(tf.facingDelta) > 1e-6) {
+          this.facing += tf.facingDelta;
+          while (this.facing > Math.PI) this.facing -= TWO_PI;
+          while (this.facing < -Math.PI) this.facing += TWO_PI;
+        }
+      }
+    }
     const cues = this.poseController.consumeSoundCues();
     if (cues.length > 0 && typeof this.onSoundEvent === 'function') {
       const headY = (this.dimensions?.totalHeight ?? 1.80) * 0.90;
       for (const cue of cues) {
+        const cueY = Number.isFinite(cue.y) ? cue.y : headY;
         this.onSoundEvent({
           ...cue,
           shoulderWidth: this.physique?.shoulderWidth || 'M',
           heightPreset: this.physique?.height || 'M',
           totalHeight: this.dimensions?.totalHeight ?? 1.80,
-          position: { x: this.rootPosition.x, y: headY, z: this.rootPosition.z }
+          position: { x: this.rootPosition.x, y: cueY, z: this.rootPosition.z }
         });
       }
     }
@@ -1501,7 +1520,7 @@ export class Mannequin {
     // Spine -> Chest
     const spineJointPos = this.#localToWorld(pelvisPos, pelvisQuat, new THREE.Vector3(0, d.pelvisHeight * 0.5, 0));
     const chestLocalQuat = new THREE.Quaternion().setFromEuler(
-      new THREE.Euler(pose.chestPitch, pose.chestYaw, 0, 'YXZ')
+      new THREE.Euler(pose.chestPitch, pose.chestYaw, pose.chestRoll || 0, 'YXZ')
     );
     const chestQuat = pelvisQuat.clone().multiply(chestLocalQuat);
     const chestPos = this.#localToWorld(spineJointPos, chestQuat, new THREE.Vector3(0, d.chestHeight * 0.5, 0));

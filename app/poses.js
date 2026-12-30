@@ -11,6 +11,7 @@ export class DynamicPoseController {
     this.transition = null;
     this.onStateChange = onStateChange;
     this.pendingSoundCues = [];
+    this.pendingRootTransforms = [];
     this.bodyDimensions = computeBodyDimensions(Config.defaultPhysique);
     this.preferredFoot = 'right';
     this.runSpeedMultiplier = 1.0;
@@ -51,6 +52,7 @@ export class DynamicPoseController {
     this.phase = 0;
     this.transition = null;
     this.pendingSoundCues = [];
+    this.pendingRootTransforms = [];
     this.update(0);
     this.#notifyStateChange();
   }
@@ -69,8 +71,19 @@ export class DynamicPoseController {
     return out;
   }
 
+  consumeRootTransforms() {
+    if (this.pendingRootTransforms.length === 0) return [];
+    const out = this.pendingRootTransforms;
+    this.pendingRootTransforms = [];
+    return out;
+  }
+
   #completeTransition(toPose, nextPhase) {
+    const completedTr = this.transition;
     const changed = toPose !== this.currentPose;
+    if (completedTr && completedTr.completionRootTransform) {
+      this.pendingRootTransforms.push(completedTr.completionRootTransform);
+    }
     this.currentPose = toPose;
     this.phase = nextPhase;
     this.transition = null;
@@ -144,7 +157,19 @@ export class DynamicPoseController {
     let flightDuration = 0;
     let jumpApex = 0;
 
-    if (options.variant === 'stumble' && transitionConfig.stumbleVariant) {
+    if (options.variant === 'hop' && transitionConfig.hopVariant) {
+      variant = 'hop';
+      variantConfig = transitionConfig.hopVariant;
+      customCurve = 'hurdleHop';
+      duration = variantConfig.duration ?? 0.54;
+      maxTurnRateOverride = Number.isFinite(variantConfig.maxTurnRate) ? variantConfig.maxTurnRate : 0.6;
+    } else if (transitionConfig.customCurve === 'hurdleHop') {
+      variant = 'hop';
+      variantConfig = transitionConfig;
+      customCurve = 'hurdleHop';
+      duration = transitionConfig.duration ?? 0.54;
+      maxTurnRateOverride = Number.isFinite(transitionConfig.maxTurnRate) ? transitionConfig.maxTurnRate : 0.6;
+    } else if (options.variant === 'stumble' && transitionConfig.stumbleVariant) {
       variant = 'stumble';
       variantConfig = transitionConfig.stumbleVariant;
       customCurve = 'stumbleToStand';
@@ -256,6 +281,14 @@ export class DynamicPoseController {
     } else if (customCurve === 'standingTackle' && targetPoseName === 'walking') {
       // Align landing walking phase so chosen tackling leg transitions smoothly from forward plant into stance push-off
       toPhase = (tackleSide || this.preferredFoot) === 'left' ? Math.PI * 0.5 : Math.PI * 1.5;
+    } else if (customCurve === 'hurdleHop') {
+      const hopMode = variantConfig?.mode || transitionConfig.mode || 'run';
+      if (hopMode === 'stand') {
+        toPhase = this.phase;
+      } else {
+        // Align landing stride so lead (preferred) leg lands cleanly into stance
+        toPhase = this.preferredFoot === 'left' ? Math.PI * 0.65 : Math.PI * 1.65;
+      }
     } else if (customCurve === 'launchStandToOmni') {
       if (targetPoseName === 'walkingLeft' || targetPoseName === 'walkingRight' || targetPoseName === 'joggingLeft' || targetPoseName === 'joggingRight') {
         // Start right at narrow gathered feet (phi = 1.5*PI) so lead leg immediately steps outward cleanly
@@ -579,6 +612,25 @@ export class DynamicPoseController {
           this.#completeTransition(tr.toPose, tr.toPhase);
         }
         return stumbleState;
+      }
+
+      if (tr.customCurve === 'hurdleHop') {
+        const isTargetMoving = (Config.poses[tr.toPose]?.translationalSpeed || 0) > 0;
+        let targetState = toState;
+        if (isTargetMoving) {
+          const toFreq = this.#getPoseFrequency(tr.toPose);
+          if (rawT <= 0.72) {
+            tr.livePhase = tr.toPhase;
+          } else {
+            tr.livePhase = (tr.livePhase + TWO_PI * toFreq * dt) % TWO_PI;
+          }
+          targetState = this.#evaluatePose(tr.toPose, tr.livePhase);
+        }
+        const hopState = this.#evaluateHurdleHop(fromState, targetState, rawT, tr);
+        if (rawT >= 1) {
+          this.#completeTransition(tr.toPose, isTargetMoving ? tr.livePhase : tr.toPhase);
+        }
+        return hopState;
       }
 
       if (tr.customCurve === 'standingTackle') {
@@ -1911,6 +1963,9 @@ export class DynamicPoseController {
   }
 
   #evaluateFallToGroundBack(fromState, toState, t, tr) {
+    if (tr.variant === 'slide') {
+      return this.#evaluateSlideTackle(fromState, toState, t, tr);
+    }
     const d = this.bodyDimensions;
     const legScale = this.#getLegScale();
     const standingPelvisHeight = d.thighLength + d.shinLength + d.footHeight + d.pelvisHeight * 0.5;
@@ -1983,7 +2038,769 @@ export class DynamicPoseController {
     return lerpPoseState(evalFallPose(1), toState, smoothstep(settleT));
   }
 
+  /**
+   * Classic soccer slide tackle (S/W/J/R -> GB, variant 'slide' / TS), always on preferredFoot:
+   *   - Moving (W/J/R, mode='moving'): smooth diving drop directly from stride onto weak buttock &
+   *     coplanar outer weak thigh/knee (>90°)/shin/foot-edge, gliding cleanly forward on turf.
+   *   - Standing (S, mode='standing'): structurally distinct 2-beat lunge-and-drop — deep forward
+   *     crouch & explosive push-off from the planted weak foot (0..30%) throwing the strong leg
+   *     forward into the low turf stretch before settling into GB.
+   * Ground-contact verified to millimeter accuracy across XS-XL:
+   *   - Pelvis turned 45° (pelvisYaw) & rolled onto weak buttock right on the turf (~0.6 cm)
+   *   - Torso turned 30° (chestYaw counter-turn) & gently rolled
+   *   - Weak leg externally rotated so outer thigh, >110° bent knee, outer shin & outer shoe edge
+   *     rest flat on the turf simultaneously (zero hover / zero lift!)
+   *   - Strong leg extended low forward skimming ~5-7 cm above the grass (ball-level tackle)
+   *   - Strong-side arm raised high upward; head level-compensated staring directly at strong foot.
+   */
+  #evaluateSlideTackle(fromState, toState, t, tr) {
+    const d = this.bodyDimensions;
+    const legScale = this.#getLegScale();
+    const standingPelvisHeight = d.thighLength + d.shinLength + d.footHeight + d.pelvisHeight * 0.5;
+    const vCfg = tr.variantConfig || tr.transitionConfig?.variants?.slide || {};
+    const isStandingLaunch = vCfg.mode === 'standing' || tr.fromPose === 'standing';
+
+    const isLeftStrong = this.preferredFoot === 'left';
+    const strongSide = isLeftStrong ? 'left' : 'right';
+    const weakSide = isLeftStrong ? 'right' : 'left';
+    const strongSign = isLeftStrong ? 1 : -1;
+    const weakSign = -strongSign;
+
+    const clamp01 = (v) => Math.max(0, Math.min(1, v));
+
+    // Phase timing differs structurally between standing lunge-drop (S) and moving slide (W/J/R)
+    let crouchEnv = 0;
+    let dropIn;
+    let settleOut;
+    let slideEnv;
+    let slideProgress;
+    let sweepPulse;
+    let translationalSpeed = 0.0;
+
+    const slideDist = (vCfg.slideDistance ?? 2.0) * legScale;
+    const gbBackOffset = Math.abs(toState.pelvisOffsetZ || 0);
+    const totalRootTravel = slideDist + gbBackOffset;
+
+    // Emit procedural turf-slide swoosh right as the body drops onto the grass, matching the central glide duration
+    const slideSoundStartT = isStandingLaunch ? 0.24 : 0.16;
+    const slideSoundEndT = 0.78;
+    if (!tr.slideSoundEmitted && t >= slideSoundStartT) {
+      tr.slideSoundEmitted = true;
+      const glideDuration = Math.max(0.32, (slideSoundEndT - slideSoundStartT) * (tr.duration || 1.0));
+      const slideIntensity = Math.max(0.32, Math.min(1.0, (vCfg.slideDistance ?? 2.0) / 4.2));
+      this.pendingSoundCues.push({
+        type: 'turf.slide',
+        duration: glideDuration,
+        intensity: slideIntensity,
+        y: 0.08
+      });
+    }
+
+    if (isStandingLaunch) {
+      // Standing lunge-and-drop:
+      //   0.00..0.28: deep crouch & explosive push-off from planted weak foot
+      //   0.20..0.38: drop onto weak buttock & outer weak leg
+      //   0.32..0.76: low ground-hugging stretch & short slide (torso gradually sinks back)
+      //   0.76..1.00: brisk sit-up & roll smoothly onto both glutes into GB
+      crouchEnv = Math.sin(Math.PI * clamp01(t / 0.30));
+      dropIn = smoothstep(clamp01((t - 0.14) / 0.22));
+      settleOut = smoothstep(clamp01((t - 0.76) / 0.24));
+      slideEnv = dropIn * (1 - settleOut);
+      slideProgress = smoothstep(clamp01((t - 0.30) / 0.46));
+      sweepPulse = Math.sin(Math.PI * clamp01((t - 0.34) / 0.42));
+
+      const pushStart = 0.10;
+      const pushEnd = 0.80;
+      if (t > pushStart && t < pushEnd && tr.duration > 0.05) {
+        const u = clamp01((t - pushStart) / (pushEnd - pushStart));
+        const ramp = smoothstep(clamp01(u / 0.24));
+        const decay = Math.pow(1 - u, 1.55);
+        // Integral of ramp * (1-u)^1.55 over [0,1] ~= 0.335
+        translationalSpeed = (totalRootTravel / ((pushEnd - pushStart) * tr.duration)) * ((ramp * decay) / 0.335);
+      }
+    } else {
+      // Moving turf slide (W/J/R):
+      //   0.00..0.22: diving drop directly from stride onto weak buttock & outer weak leg
+      //   0.22..0.76: full-extension momentum slide on grass (torso gradually sinks back)
+      //   0.76..1.00: friction halt & brisk sit-up/roll onto glutes into GB
+      dropIn = smoothstep(clamp01(t / 0.22));
+      settleOut = smoothstep(clamp01((t - 0.76) / 0.24));
+      slideEnv = dropIn * (1 - settleOut);
+      slideProgress = smoothstep(clamp01((t - 0.22) / 0.54));
+      sweepPulse = Math.sin(Math.PI * clamp01((t - 0.26) / 0.50));
+
+      const slideEndT = 0.84;
+      if (t < slideEndT && tr.duration > 0.05) {
+        const u = clamp01(t / slideEndT);
+        const launchRamp = smoothstep(clamp01(u / 0.10));
+        const frictionDecay = Math.pow(1 - u, 1.35);
+        // Integral of launchRamp * (1-u)^1.35 over [0,1] ~= 0.405
+        translationalSpeed = (totalRootTravel / (slideEndT * tr.duration)) * ((launchRamp * frictionDecay) / 0.405);
+      }
+    }
+
+    const base = lerpPoseState(fromState, toState, smoothstep(t));
+
+    // Pelvis (turned 45° = 0.785 rad, rolled -33° onto weak buttock) & Torso (turned 30° = 45°-15°):
+    // during the central glide, torso gradually reclines further down toward the turf, then pulls up
+    // briskly during the final 24% settle phase into GB.
+    const crouchPitch = isStandingLaunch ? (0.34 * crouchEnv) : 0;
+    const slidePelvisPitch = lerp(-0.52, -0.72, slideProgress);
+    const slideChestPitch = lerp(-0.16, -0.34, slideProgress);
+    const pelvisPitch = lerp(base.pelvisPitch + crouchPitch, slidePelvisPitch, slideEnv);
+    const chestPitch = lerp(base.chestPitch + crouchPitch * 0.7, slideChestPitch, slideEnv);
+    const pelvisYaw = lerp(base.pelvisYaw || 0, 0.785 * weakSign, slideEnv);
+    const chestYaw = lerp(base.chestYaw || 0, -0.26 * weakSign, slideEnv);
+    const pelvisRoll = lerp(base.pelvisRoll || 0, -0.58 * weakSign, slideEnv);
+    const chestRoll = lerp(base.chestRoll || 0, 0.24 * weakSign, slideEnv);
+
+    // Exact ground-hugging pelvis height (weak buttock ~6 mm above turf, zero hover!)
+    const slidePelvisY = d.torsoDepth * 0.44 + d.pelvisWidth * 0.26;
+    const slidePelvisOffsetY = slidePelvisY - standingPelvisHeight;
+    const crouchDropY = isStandingLaunch ? (-0.28 * legScale * crouchEnv) : 0;
+    const pelvisOffsetY = lerp(
+      lerp((fromState.pelvisOffsetY || 0) + crouchDropY, slidePelvisOffsetY, dropIn),
+      toState.pelvisOffsetY || 0,
+      settleOut
+    );
+    const pelvisOffsetZ = lerp(
+      fromState.pelvisOffsetZ || 0,
+      toState.pelvisOffsetZ || 0,
+      smoothstep(clamp01((t - (isStandingLaunch ? 0.14 : 0.0)) / (isStandingLaunch ? 0.72 : 0.86)))
+    );
+
+    // Head: counter-yawed (-30° -> looks straight forward along +Z) & pitched down at the strong foot
+    const torsoPitch = pelvisPitch + chestPitch;
+    const targetWorldDown = 0.24;
+    const gazeLocalPitch = Math.max(-0.4, Math.min(1.18, targetWorldDown - torsoPitch));
+    const headPitch = lerp(base.headPitch || 0, gazeLocalPitch, slideEnv);
+    const headYaw = lerp(base.headYaw || 0, -0.46 * weakSign, slideEnv);
+    const headRoll = lerp(base.headRoll || 0, 0.34 * weakSign, slideEnv);
+
+    const state = {
+      ...base,
+      pelvisOffsetX: base.pelvisOffsetX * (1 - dropIn),
+      pelvisOffsetY,
+      pelvisOffsetZ,
+      pelvisPitch,
+      pelvisYaw,
+      pelvisRoll,
+      chestPitch,
+      chestYaw,
+      chestRoll,
+      headPitch,
+      headYaw,
+      headRoll,
+      flatFootBlend: lerp(fromState.flatFootBlend || 0, 0.0, dropIn),
+      translationalSpeed,
+      lateralSpeed: (fromState.lateralSpeed || 0) * (1 - dropIn)
+    };
+
+    // Strong (tackling) leg: shoots low along the turf (~5-7 cm off grass), compensating 45° pelvisYaw
+    // via hipSwingYaw so the boot tracks straight forward (+Z) with a crisp inward hooking sweep.
+    // Compensate pelvisPitch progression so the strong leg stays steadily low along the turf as torso sinks!
+    const pelvisPitchDelta = slidePelvisPitch - (-0.56);
+    const crouchStrongHip = isStandingLaunch ? (0.48 * crouchEnv) : 0;
+    const crouchStrongKnee = isStandingLaunch ? (0.65 * crouchEnv) : 0;
+    state[`${strongSide}HipPitch`] = lerp(base[`${strongSide}HipPitch`] + crouchStrongHip, 0.78 + pelvisPitchDelta + 0.05 * sweepPulse, slideEnv);
+    state[`${strongSide}HipSwingYaw`] = lerp(base[`${strongSide}HipSwingYaw`] || 0, (0.62 + 0.16 * sweepPulse) * weakSign, slideEnv);
+    state[`${strongSide}HipYaw`] = 0;
+    state[`${strongSide}HipRoll`] = lerp(base[`${strongSide}HipRoll`], strongSign * 0.04, slideEnv);
+    state[`${strongSide}KneePitch`] = lerp(base[`${strongSide}KneePitch`] + crouchStrongKnee, 0.10, slideEnv);
+    state[`${strongSide}AnklePitch`] = lerp(base[`${strongSide}AnklePitch`], -0.22, slideEnv);
+    state[`${strongSide}AnkleYaw`] = lerp(base[`${strongSide}AnkleYaw`] || 0, 0.35 * weakSign * (0.5 + 0.5 * sweepPulse), slideEnv);
+    state[`${strongSide}AnkleRoll`] = 0;
+
+    // Weak (support/sled) leg: externally rotated (hipYaw = 1.04) & bent 112° (kneePitch = 1.95)
+    // so outer thigh, outer shin & outer edge of shoe all slide flat on the turf simultaneously!
+    const crouchWeakHip = isStandingLaunch ? (0.52 * crouchEnv) : 0;
+    const crouchWeakKnee = isStandingLaunch ? (0.85 * crouchEnv) : 0;
+    state[`${weakSide}HipPitch`] = lerp(base[`${weakSide}HipPitch`] + crouchWeakHip, 0.86 + pelvisPitchDelta * 0.65, slideEnv);
+    state[`${weakSide}HipSwingYaw`] = 0;
+    state[`${weakSide}HipYaw`] = lerp(base[`${weakSide}HipYaw`] || 0, 1.04 * weakSign, slideEnv);
+    state[`${weakSide}HipRoll`] = lerp(base[`${weakSide}HipRoll`], -0.06 * weakSign, slideEnv);
+    state[`${weakSide}KneePitch`] = lerp(base[`${weakSide}KneePitch`] + crouchWeakKnee, 1.95, slideEnv);
+    state[`${weakSide}AnklePitch`] = lerp(base[`${weakSide}AnklePitch`], 0.14, slideEnv);
+    state[`${weakSide}AnkleYaw`] = 0;
+    state[`${weakSide}AnkleRoll`] = 0;
+
+    // Strong-foot arm: raised high upward, progressively bending ~20° (0.35 rad) toward the forehead
+    // across the central slide so it stays organically alive rather than frozen in place.
+    const armFoldRad = 0.35 * slideProgress; // ~20 deg
+    state[`${strongSide}ShoulderPitch`] = lerp(base[`${strongSide}ShoulderPitch`], -2.42 + 0.16 * slideProgress, slideEnv);
+    state[`${strongSide}ShoulderYaw`] = lerp(base[`${strongSide}ShoulderYaw`] || 0, (0.14 - 0.10 * slideProgress) * strongSign, slideEnv);
+    state[`${strongSide}ShoulderRoll`] = lerp(base[`${strongSide}ShoulderRoll`], strongSign * (0.42 - 0.06 * slideProgress), slideEnv);
+    state[`${strongSide}ElbowPitch`] = lerp(base[`${strongSide}ElbowPitch`], 0.40 + armFoldRad, slideEnv);
+
+    // Weak-foot arm: bracing low back-outward near the turf behind the weak hip (~3-7 cm clearance)
+    state[`${weakSide}ShoulderPitch`] = lerp(base[`${weakSide}ShoulderPitch`], 0.28 + 0.14 * slideProgress, slideEnv);
+    state[`${weakSide}ShoulderYaw`] = 0;
+    state[`${weakSide}ShoulderRoll`] = lerp(base[`${weakSide}ShoulderRoll`], weakSign * 0.88, slideEnv);
+    state[`${weakSide}ElbowPitch`] = lerp(base[`${weakSide}ElbowPitch`], 0.45, slideEnv);
+
+    return state;
+  }
+
+  /**
+   * Theatrical swept-off-feet sideways fall into GF (S/W/J/R/Sb/Wb/Jb/Rb -> GF, variants 'sideLeft' / FSL
+   * & 'sideRight' / FSR):
+   *   - fallSign = +1 (FSR): swept from right (-X) -> feet kick up left (+X), shoulders fall right (-X)
+   *     while twisting CW (-90°) around the spine so shoulders land parallel to the turf face-down in GF
+   *     with final facing rotated by -90°.
+   *   - fallSign = -1 (FSL): exact mirror (swept from left -> feet kick right, shoulders fall left, CCW +90°).
+   *   1. Reflex Hop (0..18%): brief mini-hop lifting both feet slightly with bent knees as if jumping a low sweep.
+   *   2. Double Rotation Around High Torso Pivot (18..66%): simultaneous 90° lateral tilt + 90° axial spine twist
+   *      pivoting near the shoulders/mid-torso so the legs & hips whip upward dramatically; arms spread wide
+   *      (rising-feet-side arm stretched upward, opposite arm flung backward); legs & feet stay asymmetrical and
+   *      chaotic, knees flexing to ~90° at turf impact.
+   *   3. Impact & Slow Extension (66..100%): CoM coasts smoothly along the original running heading to a stop
+   *      while legs straighten slowly and arms settle seamlessly into GF (with zero-pop root+facing handoff).
+   */
+  #evaluateSideFallToGroundFront(fromState, toState, t, tr) {
+    const d = this.bodyDimensions;
+    const legScale = this.#getLegScale();
+    const standingPelvisHeight = d.thighLength + d.shinLength + d.footHeight + d.pelvisHeight * 0.5;
+    const vCfg = tr.variantConfig || tr.transitionConfig?.variants?.[tr.variant] || {};
+    const fallSign = vCfg.fallSign ?? (tr.variant === 'sideLeft' ? -1 : 1);
+    // Side where the feet kick upward (+1 = left for FSR, -1 = right for FSL)
+    const riseSign = fallSign;
+    const riseSide = riseSign > 0 ? 'left' : 'right';
+    const backSide = riseSign > 0 ? 'right' : 'left';
+    const backSign = -riseSign;
+
+    const clamp01 = (v) => Math.max(0, Math.min(1, v));
+
+    // Emit dramatic shouted "AAAAAAGH!" vocalization early as the player is swept off their feet
+    if (!tr.sideFallSoundEmitted && t >= 0.06) {
+      tr.sideFallSoundEmitted = true;
+      this.pendingSoundCues.push({
+        type: 'voice.collision',
+        kind: 'sideFall',
+        fallPose: 'groundFront',
+        intensity: 0.85
+      });
+    }
+
+    // Center of mass continues along initial planar movement vector (forward, backward, or lateral)
+    // and smoothly decelerates on turf contact.
+    const fromFwd = fromState.translationalSpeed || 0;
+    const fromLat = fromState.lateralSpeed || 0;
+    const fromPlanarSpeed = Math.hypot(fromFwd, fromLat);
+    const maxRunSpeed = Math.max(1.0, (Config.poses.running?.translationalSpeed ?? 6.8) * legScale);
+    const speedFrac = clamp01(fromPlanarSpeed / maxRunSpeed); // 0 for S, ~0.2 W/omniW, ~0.55 J/omniJ, ~1.0 R
+    const speedCarryScale = vCfg.speedCarryScale ?? 0.90;
+    const impactT = 0.66;
+    const carryDecay = t <= impactT
+      ? (1 - 0.14 * (t / impactT))
+      : 0.86 * Math.pow(Math.max(0, 1 - (t - impactT) / Math.max(0.05, 1 - impactT)), 2.0);
+    const translationalSpeed = Math.abs(fromFwd) <= 0.001 ? 0.0 : fromFwd * speedCarryScale * carryDecay;
+    const lateralSpeed = Math.abs(fromLat) <= 0.001 ? 0.0 : fromLat * speedCarryScale * carryDecay;
+
+    // Phase envelopes (crisp lightning-fast initial shin-snap reflex ~70 ms, unchanged total duration)
+    const hopAttack = smoothstep(clamp01(t / 0.055));
+    const hopDecay = 1 - smoothstep(clamp01((t - 0.075) / 0.115));
+    const hopEnv = hopAttack * hopDecay;
+    const rotU = smoothstep(clamp01((t - 0.08) / 0.58));      // 0 -> 1 across 8%..66%
+    const airEnv = smoothstep(clamp01((t - 0.07) / 0.14)) * (1 - smoothstep(clamp01((t - 0.64) / 0.34)));
+    const impactEnv = smoothstep(clamp01((t - 0.12) / 0.54)) * (1 - smoothstep(clamp01((t - 0.68) / 0.32)));
+    const settleU = smoothstep(clamp01((t - 0.66) / 0.34));   // 0 -> 1 across 66%..100%
+
+    // Exact double rotation: M(u) = Rz(fallSign * a) * Ry(-fallSign * a), a in [0, pi/2]
+    const a = fallSign * rotU * Math.PI * 0.5;
+    const ca = Math.cos(a * 0.5);
+    const sa = Math.sin(a * 0.5);
+    // Quaternion product qZ(a) * qY(-a): qZ = [0, 0, sa, ca], qY = [0, -sa, 0, ca]
+    const qx = sa * sa;
+    const qy = -ca * sa;
+    const qz = ca * sa;
+    const qw = ca * ca;
+
+    // Exact Three.js Euler('YXZ') extraction from [qx, qy, qz, qw]
+    const m02 = 2 * (qx * qz + qy * qw);
+    const m10 = 2 * (qx * qy + qz * qw);
+    const m11 = 1 - 2 * (qx * qx + qz * qz);
+    const m12 = 2 * (qy * qz - qx * qw);
+    const m22 = 1 - 2 * (qx * qx + qy * qy);
+    const pelvisPitchRot = Math.asin(Math.max(-1, Math.min(1, -m12)));
+    let pelvisYawRot;
+    let pelvisRollRot;
+    if (Math.abs(m12) < 0.9995) {
+      pelvisYawRot = Math.atan2(m02, m22);
+      pelvisRollRot = Math.atan2(m10, m11);
+    } else {
+      pelvisYawRot = -fallSign * Math.PI * 0.5;
+      pelvisRollRot = 0;
+    }
+
+    // Pivot center near upper torso / shoulders so the legs & pelvis whip dramatically UP-and-sideways
+    // while the upper body rotates into the grass before gravity drops the whole horizontal body flat.
+    const pivotH = d.pelvisHeight * 0.5 + d.chestHeight * 0.72;
+    const gfPelvisY = toState.pelvisOffsetY + standingPelvisHeight;
+    const startPivotY = standingPelvisHeight + pivotH;
+    const hopLiftY = (0.12 + 0.03 * speedFrac) * legScale * hopEnv;
+    // Gravity drop accelerates cleanly from apex (t ~ 0.16) to turf impact (t = 0.66), plus tiny bounce
+    const dropFrac = Math.pow(clamp01((t - 0.14) / 0.54), 1.85);
+    const impactBounce = t > 0.64 && t < 0.80
+      ? Math.sin(((t - 0.64) / 0.16) * Math.PI) * 0.032 * legScale
+      : 0;
+    const pivotY = lerp(startPivotY + hopLiftY, gfPelvisY, dropFrac) + impactBounce;
+
+    const absA = Math.abs(a);
+    const rawPelvisY = pivotY - pivotH * Math.cos(absA);
+    const pelvisOffsetY = lerp(
+      Math.max(gfPelvisY, rawPelvisY) - standingPelvisHeight,
+      toState.pelvisOffsetY,
+      settleU
+    );
+
+    // Lateral swing of pelvis toward rising-feet side (+fallSign) around the upper-torso pivot
+    const endOffsetX = fallSign * pivotH * 0.58;
+    const pelvisOffsetX = lerp(
+      fromState.pelvisOffsetX || 0,
+      fallSign * pivotH * Math.sin(absA) * lerp(0.92, 0.58, settleU),
+      smoothstep(clamp01(t / 0.68))
+    );
+    const pelvisOffsetZ = (fromState.pelvisOffsetZ || 0) * (1 - smoothstep(clamp01(t / 0.25)));
+
+    // Register exact zero-pop world handoff on completion into GF (facing += -fallSign * pi/2)
+    const gfFwdZ = toState.pelvisOffsetZ || (0.72 * legScale);
+    tr.completionRootTransform = {
+      facingDelta: -fallSign * Math.PI * 0.5,
+      localShiftX: endOffsetX + fallSign * gfFwdZ,
+      localShiftZ: 0
+    };
+
+    const entryBlend = smoothstep(clamp01(t / 0.16));
+    const pelvisPitch = lerp(fromState.pelvisPitch || 0, pelvisPitchRot, entryBlend);
+    const pelvisYaw = lerp(fromState.pelvisYaw || 0, pelvisYawRot, entryBlend);
+    const pelvisRoll = lerp(fromState.pelvisRoll || 0, pelvisRollRot, entryBlend);
+
+    // Subtle chest arch & reactive head look during the airborne tumble, easing cleanly into GF
+    const chestPitch = lerp(
+      lerp(fromState.chestPitch || 0, -0.18 * airEnv, entryBlend),
+      toState.chestPitch || 0,
+      settleU
+    );
+    const chestYaw = lerp(fromState.chestYaw || 0, -0.18 * fallSign * airEnv, entryBlend) * (1 - settleU);
+    const chestRoll = 0.14 * fallSign * airEnv * (1 - settleU);
+    const headPitch = lerp(
+      lerp(fromState.headPitch || 0, -0.26 * airEnv, entryBlend),
+      toState.headPitch || 0,
+      settleU
+    );
+    const headYaw = lerp(fromState.headYaw || 0, 0.30 * fallSign * airEnv, entryBlend) * (1 - settleU);
+    const headRoll = 0;
+
+    // Legs: lightning-fast reflex snap folding SHINS back (~70 ms attack, knees stay low; foot height scales
+    // from S up to ~40 cm at R); the leg on the swept-from side (backSide) pulls its knee backward (-20° at R)
+    // and rotates its lower leg inward proportionally to speed, then both legs stay chaotic/asymmetrical (~90° at impact).
+    const legEntryBlend = smoothstep(clamp01(t / 0.055));
+    const hopKneeFlex = 0.58 + 0.72 * speedFrac; // ~33° on S, ~75° on R -> crisp ~40 cm shin snap
+    const sweptBackHipOffset = -0.40 * speedFrac; // ~-20° backward thigh pull on swept side at R (0° at S)
+    const sweptInwardYaw = backSign * 0.42 * speedFrac; // rotates bent shin inward toward midline proportionally to speed
+
+    const riseHip = lerp(
+      lerp(fromState[`${riseSide}HipPitch`] || 0, 0.08 * hopEnv + 0.54 * impactEnv, legEntryBlend),
+      toState[`${riseSide}HipPitch`] || 0,
+      settleU
+    );
+    const backHip = lerp(
+      lerp(fromState[`${backSide}HipPitch`] || 0, (0.04 + sweptBackHipOffset) * hopEnv + (-0.18 + sweptBackHipOffset * 0.85) * impactEnv, legEntryBlend),
+      toState[`${backSide}HipPitch`] || 0,
+      settleU
+    );
+    const riseKnee = lerp(
+      lerp(fromState[`${riseSide}KneePitch`] || 0, hopKneeFlex * hopEnv + 1.66 * impactEnv, legEntryBlend),
+      toState[`${riseSide}KneePitch`] || 0,
+      settleU
+    );
+    const backKnee = lerp(
+      lerp(fromState[`${backSide}KneePitch`] || 0, (hopKneeFlex * 0.94) * hopEnv + 1.42 * impactEnv, legEntryBlend),
+      toState[`${backSide}KneePitch`] || 0,
+      settleU
+    );
+    const riseHipRoll = lerp(
+      lerp(fromState[`${riseSide}HipRoll`] || 0, riseSign * (0.10 * hopEnv + 0.36 * impactEnv), legEntryBlend),
+      toState[`${riseSide}HipRoll`] || 0,
+      settleU
+    );
+    const backHipRoll = lerp(
+      lerp(fromState[`${backSide}HipRoll`] || 0, backSign * (0.08 * hopEnv + 0.22 * impactEnv), legEntryBlend),
+      toState[`${backSide}HipRoll`] || 0,
+      settleU
+    );
+    const backHipYaw = sweptInwardYaw * Math.max(hopEnv, impactEnv) * (1 - settleU);
+    const riseAnklePitch = lerp(0.32 * impactEnv, toState[`${riseSide}AnklePitch`] || 0, settleU);
+    const backAnklePitch = lerp(-0.24 * impactEnv, toState[`${backSide}AnklePitch`] || 0, settleU);
+    const riseAnkleYaw = 0.26 * riseSign * impactEnv * (1 - settleU);
+    const backAnkleYaw = (backSign * 0.26 * speedFrac * Math.max(hopEnv, impactEnv) - 0.14 * backSign * impactEnv) * (1 - settleU);
+
+    // Arms: wide out from body; rising-feet-side arm stretches upward (-2.35 pitch), opposite arm
+    // flings backward (+0.85 pitch), then both glide smoothly into GF's braced prone arms!
+    const riseShPitch = lerp(
+      lerp(fromState[`${riseSide}ShoulderPitch`] || 0, -2.35, airEnv),
+      toState[`${riseSide}ShoulderPitch`] || 0,
+      settleU
+    );
+    const riseShRoll = lerp(
+      lerp(fromState[`${riseSide}ShoulderRoll`] || 0, riseSign * 0.78, airEnv),
+      toState[`${riseSide}ShoulderRoll`] || 0,
+      settleU
+    );
+    const riseShYaw = lerp(fromState[`${riseSide}ShoulderYaw`] || 0, toState[`${riseSide}ShoulderYaw`] || 0, settleU);
+    const riseElb = lerp(
+      lerp(fromState[`${riseSide}ElbowPitch`] || 0, 0.36, airEnv),
+      toState[`${riseSide}ElbowPitch`] || 0,
+      settleU
+    );
+
+    const backShPitch = lerp(
+      lerp(fromState[`${backSide}ShoulderPitch`] || 0, 0.85, airEnv),
+      toState[`${backSide}ShoulderPitch`] || 0,
+      settleU
+    );
+    const backShRoll = lerp(
+      lerp(fromState[`${backSide}ShoulderRoll`] || 0, backSign * 0.86, airEnv),
+      toState[`${backSide}ShoulderRoll`] || 0,
+      settleU
+    );
+    const backShYaw = lerp(fromState[`${backSide}ShoulderYaw`] || 0, toState[`${backSide}ShoulderYaw`] || 0, settleU);
+    const backElb = lerp(
+      lerp(fromState[`${backSide}ElbowPitch`] || 0, 0.52, airEnv),
+      toState[`${backSide}ElbowPitch`] || 0,
+      settleU
+    );
+
+    return {
+      pelvisOffsetX,
+      pelvisOffsetY,
+      pelvisOffsetZ,
+      pelvisPitch,
+      pelvisYaw,
+      pelvisRoll,
+      chestPitch,
+      chestYaw,
+      chestRoll,
+      headPitch,
+      headYaw,
+      headRoll,
+      [`${riseSide}HipPitch`]: riseHip,
+      [`${riseSide}HipRoll`]: riseHipRoll,
+      [`${riseSide}HipYaw`]: 0,
+      [`${riseSide}HipSwingYaw`]: 0,
+      [`${riseSide}KneePitch`]: riseKnee,
+      [`${riseSide}AnklePitch`]: riseAnklePitch,
+      [`${riseSide}AnkleYaw`]: riseAnkleYaw,
+      [`${riseSide}AnkleRoll`]: 0,
+      [`${backSide}HipPitch`]: backHip,
+      [`${backSide}HipRoll`]: backHipRoll,
+      [`${backSide}HipYaw`]: backHipYaw,
+      [`${backSide}HipSwingYaw`]: 0,
+      [`${backSide}KneePitch`]: backKnee,
+      [`${backSide}AnklePitch`]: backAnklePitch,
+      [`${backSide}AnkleYaw`]: backAnkleYaw,
+      [`${backSide}AnkleRoll`]: 0,
+      flatFootBlend: 0.0,
+      [`${riseSide}ShoulderPitch`]: riseShPitch,
+      [`${riseSide}ShoulderYaw`]: riseShYaw,
+      [`${riseSide}ShoulderRoll`]: riseShRoll,
+      [`${riseSide}ElbowPitch`]: riseElb,
+      [`${backSide}ShoulderPitch`]: backShPitch,
+      [`${backSide}ShoulderYaw`]: backShYaw,
+      [`${backSide}ShoulderRoll`]: backShRoll,
+      [`${backSide}ElbowPitch`]: backElb,
+      translationalSpeed,
+      lateralSpeed
+    };
+  }
+
+  /**
+   * Hurdle-hop self-transition ('HP') shared across S/W/J/R and Sb/Wb/Jb/Rb:
+   * - 'stand' (S/Sb): brief SCb->SJb-style strong-foot scoop (0..28%) followed by a nearly
+   *   two-footed ~50 cm forward hop clearing a low slide-tackle leg, with soft landing.
+   * - 'walk' (W/Wb): compact nearly two-footed hop while maintaining walking forward speed.
+   * - 'run' (J/Jb, R/Rb): minimal-prep athletic in-stride hurdle clearing a ~50 cm obstacle.
+   */
+  #evaluateHurdleHop(fromState, toState, t, tr) {
+    const d = this.bodyDimensions;
+    const legScale = this.#getLegScale();
+    const standingPelvisHeight = d.thighLength + d.shinLength + d.footHeight + d.pelvisHeight * 0.5;
+    const vCfg = tr.variantConfig || tr.transitionConfig || {};
+    const mode = vCfg.mode || 'run';
+    const isLeftPreferred = this.preferredFoot === 'left';
+    const prefSign = isLeftPreferred ? 1 : -1;
+    const weakSign = -prefSign;
+    const prefSide = isLeftPreferred ? 'left' : 'right';
+    const weakSide = isLeftPreferred ? 'right' : 'left';
+
+    const clamp01 = (v) => Math.max(0, Math.min(1, v));
+    const bell = (u, a, b) => {
+      if (u <= a || u >= b) return 0;
+      return Math.sin(Math.PI * ((u - a) / (b - a)));
+    };
+
+    const base = lerpPoseState(fromState, toState, smoothstep(t));
+
+    if (mode === 'stand') {
+      // Phase 1 (0.00 -> 0.28): brisk SCb->SJb-style toe-scoop with preferred foot while standing foot stays planted
+      // Phase 2 (0.26 -> 0.80): nearly two-footed forward hop (~50 cm travel, ~45-50 cm foot clearance)
+      // Phase 3 (0.78 -> 1.00): soft two-footed landing back into S / Sb
+      const scoopEnd = 0.28;
+      const hopStart = 0.26;
+      const hopEnd = 0.80;
+
+      const scoopEnv = smoothstep(clamp01(t / 0.08)) * (1 - smoothstep(clamp01((t - 0.24) / 0.12)));
+      const hopU = clamp01((t - hopStart) / (hopEnd - hopStart));
+      const airArc = (t > hopStart && t < hopEnd) ? Math.sin(hopU * Math.PI) : 0;
+      const airLift = Math.pow(airArc, 0.86);
+      const tuckEnv = (t > hopStart && t < hopEnd) ? Math.sin(Math.pow(hopU, 0.92) * Math.PI) : 0;
+      const landBell = bell(t, 0.76, 1.00);
+
+      // Forward translation during hop: exact sin^2 bell integrating to forwardHopDist * legScale (0.50 m on M)
+      const moveStart = 0.24;
+      const moveEnd = 0.82;
+      const forwardDist = (vCfg.forwardHopDist ?? 0.50) * legScale;
+      let translationalSpeed = 0.0;
+      if (t > moveStart && t < moveEnd) {
+        const moveU = (t - moveStart) / (moveEnd - moveStart);
+        const moveSpan = (moveEnd - moveStart) * Math.max(0.1, tr.duration);
+        const s = Math.sin(Math.PI * moveU);
+        translationalSpeed = (forwardDist / (0.5 * moveSpan)) * s * s;
+      }
+
+      // Compute scoop-phase IK on preferred foot (flat foot sweeping 45 deg up-and-forward, echoing SCb->SJb)
+      const scoopLeanBack = bell(t, 0.06, 0.30);
+      const pelvisPitch = base.pelvisPitch - 0.10 * scoopLeanBack + 0.14 * airLift + 0.06 * landBell;
+      const chestPitch = base.chestPitch - 0.14 * scoopLeanBack + 0.14 * airLift + 0.06 * landBell;
+      const headPitch = base.headPitch + 0.24 * scoopLeanBack - 0.16 * airLift - 0.06 * landBell;
+
+      // Grounded stance height during scoop phase
+      const weakStandSpread = Math.abs(base[`${weakSide}HipRoll`] || 0.22);
+      const weakStandHip = base[`${weakSide}HipPitch`] + 0.08 * scoopEnv;
+      const weakStandKnee = base[`${weakSide}KneePitch`] + 0.14 * scoopEnv;
+      const weakThighP = pelvisPitch - weakStandHip;
+      const weakShinP = weakThighP + weakStandKnee;
+      const actualAnkleDrop =
+        (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch) +
+        d.thighLength * Math.cos(weakThighP) * Math.cos(weakStandSpread) +
+        d.shinLength * Math.cos(weakShinP) * Math.cos(weakStandSpread);
+      const nominalAnkleDrop = d.pelvisHeight * 0.5 + d.thighLength + d.shinLength;
+      const scoopPelvisOffsetY = actualAnkleDrop - nominalAnkleDrop;
+      const scoopPelvisY = standingPelvisHeight + scoopPelvisOffsetY;
+
+      // Ankle waypoints for the rapid toe-under-ball 45-degree scoop
+      const startAnkleY = d.footHeight + 0.01;
+      const startAnkleZ = 0.02 * legScale;
+      const tuckAnkleY = d.footHeight + 0.015;
+      const tuckAnkleZ = -0.05 * legScale;
+      const scoopPeakY = d.footHeight + 0.24 * legScale;
+      const scoopPeakZ = 0.17 * legScale;
+
+      let scoopAnkleY = startAnkleY;
+      let scoopAnkleZ = startAnkleZ;
+      if (t <= 0.10) {
+        const u = smoothstep(t / 0.10);
+        scoopAnkleY = lerp(startAnkleY, tuckAnkleY, u);
+        scoopAnkleZ = lerp(startAnkleZ, tuckAnkleZ, u);
+      } else {
+        const u = smoothstep(clamp01((t - 0.10) / (scoopEnd - 0.10)));
+        scoopAnkleY = lerp(tuckAnkleY, scoopPeakY, u);
+        scoopAnkleZ = lerp(tuckAnkleZ, scoopPeakZ, u);
+      }
+      const prefSpreadScoop = Math.abs(base[`${prefSide}HipRoll`] || 0.16) * 0.55;
+      const scoopIK = this.#solveLegIK(scoopPelvisY, pelvisPitch, scoopAnkleY, scoopAnkleZ, prefSpreadScoop);
+
+      // Pelvis height: grounded during scoop, rising +25 cm in air, soft cushion dip on landing
+      const airPelvisOffsetY = base.pelvisOffsetY + 0.25 * legScale * airLift - 0.055 * legScale * landBell;
+      const pelvisOffsetY = lerp(airPelvisOffsetY, scoopPelvisOffsetY, scoopEnv * (1 - airLift));
+
+      // Nearly two-footed tucked hop angles (tiny natural asymmetry)
+      const hopPrefHip = lerp(base[`${prefSide}HipPitch`], 1.18, tuckEnv) + 0.16 * landBell;
+      const hopWeakHip = lerp(base[`${weakSide}HipPitch`], 1.08, tuckEnv) + 0.16 * landBell;
+      const hopPrefKnee = lerp(base[`${prefSide}KneePitch`], 1.66, tuckEnv) + 0.26 * landBell;
+      const hopWeakKnee = lerp(base[`${weakSide}KneePitch`], 1.60, tuckEnv) + 0.26 * landBell;
+
+      const prefHip = lerp(hopPrefHip, scoopIK.hipPitch, scoopEnv);
+      const prefKnee = lerp(hopPrefKnee, scoopIK.kneePitch, scoopEnv);
+      const weakHip = lerp(hopWeakHip, weakStandHip, scoopEnv);
+      const weakKnee = lerp(hopWeakKnee, weakStandKnee, scoopEnv);
+
+      const prefSpread = lerp(base[`${prefSide}HipRoll`], prefSign * 0.18, tuckEnv);
+      const weakSpread = lerp(base[`${weakSide}HipRoll`], weakSign * 0.18, tuckEnv);
+
+      const takeoffPlantar = bell(t, 0.24, 0.42);
+      const prefAnkle = lerp(-0.22 * takeoffPlantar, 0, scoopEnv);
+      const weakAnkle = -0.24 * takeoffPlantar;
+
+      // Arms: reach slightly forward on scoop, then swing up/out cleanly clear of hips during hop
+      const armReach = Math.max(scoopLeanBack * 0.8, airLift);
+      const leftShPitch = lerp(base.leftShoulderPitch, -0.56, armReach * 0.85);
+      const rightShPitch = lerp(base.rightShoulderPitch, -0.56, armReach * 0.85);
+      const leftShRoll = base.leftShoulderRoll + 0.18 * scoopLeanBack + 0.24 * airLift;
+      const rightShRoll = base.rightShoulderRoll - 0.18 * scoopLeanBack - 0.24 * airLift;
+      const leftElb = lerp(base.leftElbowPitch, 0.92, airLift * 0.75);
+      const rightElb = lerp(base.rightElbowPitch, 0.92, airLift * 0.75);
+
+      return {
+        ...base,
+        pelvisOffsetY,
+        pelvisPitch,
+        chestPitch,
+        headPitch,
+        [`${prefSide}HipPitch`]: prefHip,
+        [`${prefSide}HipRoll`]: lerp(prefSpread, prefSign * prefSpreadScoop, scoopEnv),
+        [`${prefSide}KneePitch`]: prefKnee,
+        [`${prefSide}AnklePitch`]: prefAnkle,
+        [`${prefSide}FlatFootBlend`]: lerp(1.0 - 0.95 * airArc, 1.0, scoopEnv),
+        [`${weakSide}HipPitch`]: weakHip,
+        [`${weakSide}HipRoll`]: weakSpread,
+        [`${weakSide}KneePitch`]: weakKnee,
+        [`${weakSide}AnklePitch`]: weakAnkle,
+        [`${weakSide}FlatFootBlend`]: lerp(1.0 - 0.95 * airArc, 1.0, scoopEnv),
+        leftShoulderPitch: leftShPitch,
+        leftShoulderRoll: leftShRoll,
+        leftElbowPitch: leftElb,
+        rightShoulderPitch: rightShPitch,
+        rightShoulderRoll: rightShRoll,
+        rightElbowPitch: rightElb,
+        translationalSpeed,
+        lateralSpeed: 0.0
+      };
+    }
+
+    if (mode === 'walk') {
+      // Compact nearly two-footed hop while continuing forward at walking speed
+      const prepEnd = 0.15;
+      const hopStart = 0.14;
+      const hopEnd = 0.80;
+
+      const prepBell = bell(t, 0.0, prepEnd + 0.04);
+      const hopU = clamp01((t - hopStart) / (hopEnd - hopStart));
+      const airArc = (t > hopStart && t < hopEnd) ? Math.sin(hopU * Math.PI) : 0;
+      const airLift = Math.pow(airArc, 0.85);
+      const tuckEnv = (t > hopStart && t < hopEnd) ? Math.sin(Math.pow(hopU, 0.92) * Math.PI) : 0;
+      const landBell = bell(t, 0.78, 1.00);
+      const takeoffPlantar = bell(t, 0.12, 0.30);
+
+      const pelvisOffsetY = base.pelvisOffsetY - 0.055 * legScale * prepBell + 0.25 * legScale * airLift - 0.045 * legScale * landBell;
+      const pelvisPitch = base.pelvisPitch + 0.12 * prepBell + 0.14 * airLift + 0.06 * landBell;
+      const chestPitch = base.chestPitch + 0.12 * prepBell + 0.14 * airLift + 0.06 * landBell;
+      const headPitch = base.headPitch - 0.14 * airLift - 0.06 * prepBell;
+
+      // Nearly two-footed symmetrical tuck (tiny natural stagger)
+      const prefHip = lerp(base[`${prefSide}HipPitch`], 1.16, tuckEnv) + 0.14 * prepBell + 0.14 * landBell;
+      const weakHip = lerp(base[`${weakSide}HipPitch`], 1.06, tuckEnv) + 0.14 * prepBell + 0.14 * landBell;
+      const prefKnee = lerp(base[`${prefSide}KneePitch`], 1.66, tuckEnv) + 0.26 * prepBell + 0.24 * landBell;
+      const weakKnee = lerp(base[`${weakSide}KneePitch`], 1.60, tuckEnv) + 0.26 * prepBell + 0.24 * landBell;
+
+      const prefRoll = lerp(base[`${prefSide}HipRoll`], prefSign * 0.16, tuckEnv);
+      const weakRoll = lerp(base[`${weakSide}HipRoll`], weakSign * 0.16, tuckEnv);
+
+      const fromSpeed = Math.max(0.5, fromState.translationalSpeed || (Config.poses.walking.translationalSpeed * legScale));
+      const translationalSpeed = fromSpeed * (0.95 - 0.08 * prepBell - 0.06 * landBell);
+
+      return {
+        ...base,
+        pelvisOffsetY,
+        pelvisPitch,
+        chestPitch,
+        headPitch,
+        [`${prefSide}HipPitch`]: prefHip,
+        [`${prefSide}HipRoll`]: prefRoll,
+        [`${prefSide}KneePitch`]: prefKnee,
+        [`${prefSide}AnklePitch`]: lerp(base[`${prefSide}AnklePitch`], -0.24, takeoffPlantar),
+        [`${weakSide}HipPitch`]: weakHip,
+        [`${weakSide}HipRoll`]: weakRoll,
+        [`${weakSide}KneePitch`]: weakKnee,
+        [`${weakSide}AnklePitch`]: lerp(base[`${weakSide}AnklePitch`], -0.24, takeoffPlantar),
+        leftShoulderPitch: lerp(base.leftShoulderPitch, -0.52, airLift * 0.80),
+        leftShoulderRoll: base.leftShoulderRoll + 0.26 * airLift,
+        leftElbowPitch: lerp(base.leftElbowPitch, 0.96, airLift * 0.80),
+        rightShoulderPitch: lerp(base.rightShoulderPitch, -0.52, airLift * 0.80),
+        rightShoulderRoll: base.rightShoulderRoll - 0.26 * airLift,
+        rightElbowPitch: lerp(base.rightElbowPitch, 0.96, airLift * 0.80),
+        translationalSpeed,
+        lateralSpeed: 0.0
+      };
+    }
+
+    // mode === 'run' (J/Jb & R/Rb): minimal-prep athletic in-stride hurdle clearing a ~50 cm obstacle
+    const prepBell = bell(t, 0.0, 0.12);
+    const hopStart = 0.09;
+    const hopEnd = 0.84;
+    const hopU = clamp01((t - hopStart) / (hopEnd - hopStart));
+    const airArc = (t > hopStart && t < hopEnd) ? Math.sin(hopU * Math.PI) : 0;
+    const airLift = Math.pow(airArc, 0.84);
+    const landBell = bell(t, 0.82, 1.00);
+
+    // Lead leg (preferred) drives forward-upward first, then drops into stride;
+    // Trail leg (weak) pushes off briefly, then snaps up and tucks tight over the 50 cm hurdle.
+    const leadDrive = bell(t, 0.07, 0.74);
+    const trailPush = bell(t, 0.05, 0.24);
+    const trailTuck = bell(t, 0.20, 0.86);
+
+    const pelvisOffsetY = base.pelvisOffsetY - 0.032 * legScale * prepBell + 0.29 * legScale * airLift - 0.035 * legScale * landBell;
+    const pelvisPitch = base.pelvisPitch + 0.08 * airLift + 0.04 * landBell;
+    const chestPitch = base.chestPitch + 0.10 * airLift + 0.04 * landBell;
+    const pelvisYaw = lerp(base.pelvisYaw || 0, prefSign * 0.10 * (leadDrive - 0.5 * trailTuck), airArc);
+    const chestYaw = lerp(base.chestYaw || 0, -prefSign * 0.14 * leadDrive + prefSign * 0.08 * trailTuck, airArc);
+    const headPitch = base.headPitch - 0.14 * airLift;
+
+    const prefHip = lerp(base[`${prefSide}HipPitch`], 1.50, leadDrive);
+    const prefKnee = lerp(base[`${prefSide}KneePitch`], 1.56, leadDrive) + 0.18 * landBell;
+    const prefRoll = lerp(base[`${prefSide}HipRoll`], prefSign * 0.08, leadDrive);
+    const prefAnkle = lerp(base[`${prefSide}AnklePitch`], -0.10, leadDrive);
+
+    const weakPushHip = lerp(base[`${weakSide}HipPitch`], -0.44, trailPush);
+    const weakPushKnee = lerp(base[`${weakSide}KneePitch`], 0.36, trailPush);
+    const weakHip = lerp(weakPushHip, 0.94, trailTuck);
+    const weakKnee = lerp(weakPushKnee, 1.94, trailTuck);
+    const weakRoll = lerp(base[`${weakSide}HipRoll`], weakSign * 0.24, trailTuck);
+    const weakAnkle = lerp(base[`${weakSide}AnklePitch`], -0.34 * trailPush - 0.16 * trailTuck, Math.max(trailPush, trailTuck));
+
+    // Athletic hurdle arms: opposite arm drives forward-upward, lead-side arm counterbalances back/out
+    const oppShPitch = lerp(base[`${weakSide}ShoulderPitch`], -1.16, airLift * 0.85);
+    const oppShRoll = base[`${weakSide}ShoulderRoll`] + weakSign * 0.28 * airLift;
+    const oppElb = lerp(base[`${weakSide}ElbowPitch`], 1.12, airLift * 0.75);
+
+    const leadShPitch = lerp(base[`${prefSide}ShoulderPitch`], 0.56, airLift * 0.80);
+    const leadShRoll = base[`${prefSide}ShoulderRoll`] + prefSign * 0.30 * airLift;
+    const leadElb = lerp(base[`${prefSide}ElbowPitch`], 1.38, airLift * 0.70);
+
+    const fromSpeed = Math.max(1.0, fromState.translationalSpeed || (Config.poses.jogging.translationalSpeed * legScale));
+    const translationalSpeed = fromSpeed * (0.97 - 0.04 * prepBell - 0.04 * landBell);
+
+    return {
+      ...base,
+      pelvisOffsetY,
+      pelvisPitch,
+      pelvisYaw,
+      chestPitch,
+      chestYaw,
+      headPitch,
+      [`${prefSide}HipPitch`]: prefHip,
+      [`${prefSide}HipRoll`]: prefRoll,
+      [`${prefSide}KneePitch`]: prefKnee,
+      [`${prefSide}AnklePitch`]: prefAnkle,
+      [`${weakSide}HipPitch`]: weakHip,
+      [`${weakSide}HipRoll`]: weakRoll,
+      [`${weakSide}KneePitch`]: weakKnee,
+      [`${weakSide}AnklePitch`]: weakAnkle,
+      [`${weakSide}ShoulderPitch`]: oppShPitch,
+      [`${weakSide}ShoulderRoll`]: oppShRoll,
+      [`${weakSide}ElbowPitch`]: oppElb,
+      [`${prefSide}ShoulderPitch`]: leadShPitch,
+      [`${prefSide}ShoulderRoll`]: leadShRoll,
+      [`${prefSide}ElbowPitch`]: leadElb,
+      translationalSpeed,
+      lateralSpeed: 0.0
+    };
+  }
+
   #evaluateFallToGroundFront(fromState, toState, t, tr) {
+    if (tr.variant === 'sideLeft' || tr.variant === 'sideRight') {
+      return this.#evaluateSideFallToGroundFront(fromState, toState, t, tr);
+    }
     const d = this.bodyDimensions;
     const legScale = this.#getLegScale();
     const standingPelvisHeight = d.thighLength + d.shinLength + d.footHeight + d.pelvisHeight * 0.5;

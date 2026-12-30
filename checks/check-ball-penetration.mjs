@@ -74,7 +74,7 @@ function evalFK(pose, d, partBounds) {
   const pPos = [pose.pelvisOffsetX || 0, standH + (pose.pelvisOffsetY || 0), pose.pelvisOffsetZ || 0];
   const pQ = qYXZ(pose.pelvisPitch, pose.pelvisYaw || 0, pose.pelvisRoll || 0);
   const spine = add(pPos, vQ([0, d.pelvisHeight * 0.5, 0], pQ));
-  const cQ = qMul(pQ, qYXZ(pose.chestPitch, pose.chestYaw || 0, 0));
+  const cQ = qMul(pQ, qYXZ(pose.chestPitch, pose.chestYaw || 0, pose.chestRoll || 0));
   const cPos = add(spine, vQ([0, d.chestHeight * 0.5, 0], cQ));
   const neck = add(cPos, vQ([0, d.chestHeight * 0.5 + d.neckLength * 0.5, 0], cQ));
   const hQ = qMul(cQ, qYXZ(pose.headPitch, pose.headYaw || 0, 0));
@@ -239,8 +239,56 @@ function evalTransitionBallLocal(tr, d, prefFoot = 'right') {
 
   const fromPhase = tr.customCurve === 'shiftGait' ? tr.livePhase : tr.fromPhase;
   const fromLocal = evalPoseBallLocal(tr.fromPose, fromPhase, d, prefFoot);
-  const toPhase = (tr.customCurve === 'trapInMotion' || tr.customCurve === 'shiftGait') ? tr.livePhase : tr.toPhase;
+  const toPhase = (
+    tr.customCurve === 'trapInMotion' ||
+    tr.customCurve === 'shiftGait' ||
+    (tr.customCurve === 'hurdleHop' && tr.toPose !== 'standingBall')
+  ) ? tr.livePhase : tr.toPhase;
   const toLocal = evalPoseBallLocal(tr.toPose, toPhase, d, prefFoot);
+
+  if (tr.customCurve === 'hurdleHop' && fromLocal && toLocal) {
+    const rawT = tr.duration > 0 ? Math.min(1, tr.elapsed / tr.duration) : 1;
+    const vCfg = tr.variantConfig || tr.transitionConfig || {};
+    const mode = vCfg.mode || 'run';
+    const peakY = Math.max(r + 0.25, (vCfg.ballPeakY ?? 0.75) * legScale);
+    const landT = 0.86;
+    if (mode === 'stand') {
+      const scoopStart = 0.10, scoopEnd = 0.26;
+      const releaseY = Math.min(peakY - 0.12, r + 0.24 * legScale);
+      const launchZ = Math.max(fromLocal[2], toLocal[2]) + 0.20 * legScale;
+      const peakZ = Math.max(fromLocal[2], toLocal[2]) + 0.30 * legScale;
+      if (rawT <= scoopStart) return [...fromLocal];
+      if (rawT <= scoopEnd) {
+        const u = smoothstep((rawT - scoopStart) / (scoopEnd - scoopStart));
+        return [lerp(fromLocal[0], toLocal[0], u), lerp(fromLocal[1], releaseY, Math.pow(u, 0.80)), lerp(fromLocal[2], launchZ, u)];
+      }
+      if (rawT <= landT) {
+        const v = (rawT - scoopEnd) / (landT - scoopEnd);
+        const baseY = lerp(releaseY, toLocal[1], v);
+        const arcH = peakY - 0.5 * (releaseY + toLocal[1]);
+        return [toLocal[0], baseY + arcH * 4 * v * (1 - v), lerp(launchZ, toLocal[2], smoothstep(v)) + (peakZ - 0.5 * (launchZ + toLocal[2])) * Math.sin(v * Math.PI)];
+      }
+      const w = (rawT - landT) / Math.max(0.001, 1 - landT);
+      return [toLocal[0], toLocal[1] + 0.04 * legScale * Math.sin(w * Math.PI), toLocal[2]];
+    }
+    const launchT = 0.12;
+    const startY = r + 0.04 * legScale;
+    const startZ = Math.max(fromLocal[2], toLocal[2]) + 0.12 * legScale;
+    const zClearExtra = (mode === 'run' ? 0.36 : 0.24) * legScale;
+    const peakZ = Math.max(fromLocal[2], toLocal[2]) + zClearExtra;
+    if (rawT <= launchT) {
+      const u = rawT / launchT;
+      return [lerp(fromLocal[0], toLocal[0], u * 0.25), lerp(fromLocal[1], startY, u), lerp(fromLocal[2], startZ, u)];
+    }
+    if (rawT <= landT) {
+      const v = (rawT - launchT) / (landT - launchT);
+      const baseY = lerp(startY, toLocal[1], v);
+      const arcH = peakY - 0.5 * (startY + toLocal[1]);
+      return [lerp(fromLocal[0], toLocal[0], 0.25 + 0.75 * smoothstep(v)), baseY + arcH * 4 * v * (1 - v), lerp(startZ, toLocal[2], smoothstep(v)) + (peakZ - 0.5 * (startZ + toLocal[2])) * Math.sin(v * Math.PI)];
+    }
+    const w = (rawT - landT) / Math.max(0.001, 1 - landT);
+    return [toLocal[0], toLocal[1] + 0.035 * legScale * Math.sin(w * Math.PI), toLocal[2]];
+  }
 
   if ((tr.customCurve === 'trapToStandingBall' || tr.customCurve === 'trapInMotion') && toLocal) {
     const rawT = tr.duration > 0 ? Math.min(1, tr.elapsed / tr.duration) : 1;

@@ -700,15 +700,20 @@ export function selectProbableReceiver(
  * triggers manual player switch (button D):
  *   - Permitted only when the ball is free (in flight / rolling) OR controlled by an
  *     opponent (i.e. NOT in direct control of a player on this team).
- *   - Finds the two controllable teammates closest to the ball: if the closest is already
- *     controlled by the gamer, returns the 2nd closest; otherwise returns the 1st.
+ *   - Builds a 3-player cyclic pool:
+ *       1) Closest controllable teammate to the ball,
+ *       2) 2nd closest controllable teammate to the ball,
+ *       3) Among all remaining teammates, the one approaching the ball/carrier soonest
+ *          under linear constant-velocity extrapolation (CPA dist + 1.5 * t_cpa over [0, 3 s]).
+ *   - Cycles c0 -> c1 -> c2 -> c0 if the active player is in the pool; otherwise picks c0.
  */
 export function selectManualSwitchPlayer(
   ballPos,
   controllableTeammates,
   {
     activePlayerId = null,
-    teamHasBallControl = false
+    teamHasBallControl = false,
+    ballVel = null
   } = {}
 ) {
   if (teamHasBallControl) return null;
@@ -717,19 +722,56 @@ export function selectManualSwitchPlayer(
 
   const bx = ballPos?.x || 0;
   const bz = ballPos?.z || 0;
+  const bvx = ballVel?.x || 0;
+  const bvz = ballVel?.z || 0;
+
   const ranked = list
     .map((tm, idx) => {
       const px = tm.x ?? tm.pos?.x ?? 0;
       const pz = tm.z ?? tm.pos?.z ?? 0;
-      return { tm, dist: Math.hypot(px - bx, pz - bz), idx };
+      const pvx = tm.vx ?? tm.vel?.x ?? 0;
+      const pvz = tm.vz ?? tm.vel?.z ?? 0;
+      return { tm, px, pz, pvx, pvz, dist: Math.hypot(px - bx, pz - bz), idx };
     })
     .sort((a, b) => (a.dist - b.dist) || (a.idx - b.idx));
 
-  const first = ranked[0].tm;
-  if (first.id === activePlayerId && ranked.length >= 2) {
-    return ranked[1].tm;
+  const cycle = [ranked[0].tm];
+  if (ranked.length >= 2) {
+    cycle.push(ranked[1].tm);
   }
-  return first;
+  if (ranked.length >= 3) {
+    const tMax = 3.0;
+    const timeWeight = 1.5;
+    let bestRest = null;
+    let bestScore = Infinity;
+
+    for (let i = 2; i < ranked.length; i++) {
+      const cand = ranked[i];
+      const rx = cand.px - bx;
+      const rz = cand.pz - bz;
+      const rvx = cand.pvx - bvx;
+      const rvz = cand.pvz - bvz;
+      const rvSq = rvx * rvx + rvz * rvz;
+      const tCpa = rvSq > 1e-4
+        ? Math.max(0, Math.min(tMax, -(rx * rvx + rz * rvz) / rvSq))
+        : 0;
+      const distCpa = Math.hypot(rx + rvx * tCpa, rz + rvz * tCpa);
+      const score = distCpa + timeWeight * tCpa;
+      if (score < bestScore - 1e-6) {
+        bestScore = score;
+        bestRest = cand.tm;
+      }
+    }
+    if (bestRest) {
+      cycle.push(bestRest);
+    }
+  }
+
+  const activeIdx = cycle.findIndex((tm) => tm.id === activePlayerId);
+  if (activeIdx >= 0 && cycle.length >= 2) {
+    return cycle[(activeIdx + 1) % cycle.length];
+  }
+  return cycle[0];
 }
 
 /**
@@ -1053,7 +1095,11 @@ export class PlayerController {
     this.pendingTackle = null;     // { remaining }
     this.tackleCooldown = 0;
     this._wasTackling = false;
+    this.pendingSlideTackle = null; // { remaining }
+    this.slideTackleCooldown = 0;
+    this._wasSliding = false;
     this.passLatchUntilRelease = false;
+    this.shootLatchUntilRelease = false;
     this.juggleState = null;       // null | 'entering' | 'active' | 'exiting'
     this.lastSprintTapAge = Infinity;
     this.prevPass = false;
@@ -1082,13 +1128,38 @@ export class PlayerController {
     this.pendingTackle = null;
     this.tackleCooldown = 0;
     this._wasTackling = false;
+    this.pendingSlideTackle = null;
+    this.slideTackleCooldown = 0;
+    this._wasSliding = false;
     this.passLatchUntilRelease = false;
+    this.shootLatchUntilRelease = false;
     this.juggleState = null;
     this.lastSprintTapAge = Infinity;
     this.prevPass = false;
     this.prevShoot = false;
     this.prevSprint = false;
     this.lastKickSummary = null;
+  }
+
+  /**
+   * Clears any residual charge/buffer state and latches A/B/C until physically released
+   * so switching active player (manual or automatic) never carries a previously held pass/shot
+   * press onto the newly controlled player (e.g. preventing accidental slide tackles on B).
+   */
+  suppressHeldButtonsUntilRelease() {
+    this.chargeAction = null;
+    this.chargeMode = null;
+    this.chargeLevel = 0.0;
+    this.firstTouchAimLocked = false;
+    this.pendingPossessionKick = null;
+    this.pendingFirstTouch = null;
+    this.pendingTackle = null;
+    this.pendingSlideTackle = null;
+    this.passLatchUntilRelease = true;
+    this.shootLatchUntilRelease = true;
+    this.prevPass = true;
+    this.prevShoot = true;
+    this.prevSprint = true;
   }
 
   #getFreeBallProximity(ball) {
@@ -1134,6 +1205,14 @@ export class PlayerController {
     if (dt > 0 && this.tackleCooldown > 0 && !isTackling) {
       this.tackleCooldown = Math.max(0, this.tackleCooldown - dt);
     }
+    const isSliding = ctrl.transition?.customCurve === 'fallToGroundBack' && ctrl.transition?.variant === 'slide';
+    if (this._wasSliding && !isSliding) {
+      this.slideTackleCooldown = Math.max(this.slideTackleCooldown, Config.slideTackle?.cooldownSec ?? 0.45);
+    }
+    this._wasSliding = Boolean(isSliding);
+    if (dt > 0 && this.slideTackleCooldown > 0 && !isSliding && !isGrounded) {
+      this.slideTackleCooldown = Math.max(0, this.slideTackleCooldown - dt);
+    }
     const maxTurnRate = getActiveMaxTurnRate(ctrl);
 
     const passPressed = Boolean(input.pass) && !this.prevPass;
@@ -1142,6 +1221,9 @@ export class PlayerController {
     const anyButtonPressed = passPressed || shootPressed || sprintPressed;
     if (!input.pass) {
       this.passLatchUntilRelease = false;
+    }
+    if (!input.shoot) {
+      this.shootLatchUntilRelease = false;
     }
     this.prevPass = Boolean(input.pass);
     this.prevShoot = Boolean(input.shoot);
@@ -1371,7 +1453,9 @@ export class PlayerController {
         this.chargeMode = 'possession';
       }
       const wantsPass = Boolean(input.pass) && !this.passLatchUntilRelease;
-      const wantsShoot = Boolean(input.shoot);
+      const wantsShoot = Boolean(input.shoot) && !this.shootLatchUntilRelease;
+      this.pendingTackle = null;
+      this.pendingSlideTackle = null;
 
       if (!this.chargeAction && (wantsPass || wantsShoot)) {
         this.chargeAction = wantsShoot ? 'shoot' : 'pass';
@@ -1423,8 +1507,8 @@ export class PlayerController {
         this.firstTouchAimLocked = false;
       }
 
-      const wantsPass = Boolean(input.pass);
-      const wantsShoot = Boolean(input.shoot);
+      const wantsPass = Boolean(input.pass) && !this.passLatchUntilRelease;
+      const wantsShoot = Boolean(input.shoot) && !this.shootLatchUntilRelease;
       const canArmFirstTouchPose =
         activePoseName === 'standing' ||
         activePoseName === 'walking' ||
@@ -1465,9 +1549,20 @@ export class PlayerController {
         return started;
       };
 
+      const tryStartSlideTackle = () => {
+        if (!canFirstTouchNow || ctrl.isTransitioning()) return false;
+        const trCfg = Config.transitions[`${currentPose}->groundBack`];
+        if (!trCfg?.variants?.slide) return false;
+        const started = ctrl.requestPose('groundBack', { variant: 'slide' });
+        if (started) {
+          this.shootLatchUntilRelease = true;
+        }
+        return started;
+      };
+
       if (this.pendingTackle) {
         this.pendingTackle.remaining -= dt;
-        if (!allowTackle || isTackling || inFirstTouchWindow || this.pendingTackle.remaining <= 0) {
+        if (!allowTackle || isTackling || isSliding || inFirstTouchWindow || this.pendingTackle.remaining <= 0) {
           this.pendingTackle = null;
         } else if (!ctrl.isTransitioning()) {
           this.pendingTackle = null;
@@ -1481,11 +1576,29 @@ export class PlayerController {
         }
       }
 
+      if (this.pendingSlideTackle) {
+        this.pendingSlideTackle.remaining -= dt;
+        if (!allowTackle || isTackling || isSliding || inFirstTouchWindow || this.pendingSlideTackle.remaining <= 0) {
+          this.pendingSlideTackle = null;
+        } else if (!ctrl.isTransitioning()) {
+          this.pendingSlideTackle = null;
+          if (tryStartSlideTackle()) {
+            this.chargeAction = null;
+            this.chargeMode = null;
+            this.chargeLevel = 0;
+            this.firstTouchAimLocked = false;
+            return;
+          }
+        }
+      }
+
       if (
         allowTackle &&
         passPressed &&
+        !this.passLatchUntilRelease &&
         !this.chargeAction &&
         !isTackling &&
+        !isSliding &&
         this.tackleCooldown <= 0 &&
         !inFirstTouchWindow
       ) {
@@ -1496,10 +1609,30 @@ export class PlayerController {
         }
       }
 
-      if (!this.chargeAction && !isTackling && (wantsPass || wantsShoot)) {
+      // Slide Tackle (B out of possession, NOT receiving a free ball in first-touch window):
+      // Always uses preferredFoot along current heading (S/W/J/R -> GB, variant 'slide').
+      if (
+        allowTackle &&
+        shootPressed &&
+        !this.shootLatchUntilRelease &&
+        !this.chargeAction &&
+        !isTackling &&
+        !isSliding &&
+        this.slideTackleCooldown <= 0 &&
+        !inFirstTouchWindow
+      ) {
+        if (!ctrl.isTransitioning()) {
+          if (tryStartSlideTackle()) return;
+        } else {
+          this.pendingSlideTackle = { remaining: Config.slideTackle?.bufferSec ?? 0.25 };
+        }
+      }
+
+      if (!this.chargeAction && !isTackling && !isSliding && (wantsPass || wantsShoot)) {
         if (inFirstTouchWindow) {
           this.pendingFirstTouch = null;
           this.pendingTackle = null;
+          this.pendingSlideTackle = null;
           this.chargeAction = wantsShoot ? 'shoot' : 'pass';
           this.chargeMode = 'firstTouch';
           this.chargeLevel = 0;
@@ -1655,6 +1788,11 @@ export class PlayerController {
       if (!ctrl.isTransitioning() && currentPose !== 'standingBall' && ctrl.canTransitionTo('standingBall')) {
         ctrl.requestPose('standingBall');
       }
+      return;
+    }
+
+    if (isSliding) {
+      // Slide tackle is committed along its glide trajectory (maxTurnRate = 0)
       return;
     }
 

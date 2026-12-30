@@ -110,7 +110,7 @@ function evaluateMinY(pose, d, partVerts) {
   const transforms = { pelvis: [pelvisPos, pelvisQuat] };
 
   const spineJointPos = localToWorld(pelvisPos, pelvisQuat, [0, d.pelvisHeight * 0.5, 0]);
-  const chestQuat = qMul(pelvisQuat, qFromEulerYXZ(pose.chestPitch, pose.chestYaw, 0));
+  const chestQuat = qMul(pelvisQuat, qFromEulerYXZ(pose.chestPitch, pose.chestYaw, pose.chestRoll || 0));
   const chestPos = localToWorld(spineJointPos, chestQuat, [0, d.chestHeight * 0.5, 0]);
   transforms.chest = [chestPos, chestQuat];
 
@@ -221,6 +221,13 @@ for (const { name: physName, p: phys } of physiques) {
       cases.push(
         { opts: { variant: 'stumble' }, ph: 0 },
         { opts: { variant: 'stumble' }, ph: 0.25 }
+      );
+    }
+    if (trCfg.hopVariant) {
+      cases.push(
+        { opts: { variant: 'hop' }, ph: 0 },
+        { opts: { variant: 'hop' }, ph: 0.25 },
+        { opts: { variant: 'hop' }, ph: 0.5 }
       );
     }
 

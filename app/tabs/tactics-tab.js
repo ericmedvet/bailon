@@ -6,6 +6,7 @@ import { createActivePlayerRing, createHeightScaledBallRing } from '../renderer.
 import {
   CollisionEngine,
   resolveStandingTackleContact,
+  resolveSlideTackleContact,
   evaluateCollisionFoul,
   resolveMannequinGoalCollisions
 } from '../collisions.js';
@@ -570,6 +571,9 @@ export class TacticsTab {
       });
     }
     this.teamActiveActors[teamId] = nextActor;
+    if (nextActor) {
+      nextActor.controller.suppressHeldButtonsUntilRelease();
+    }
     this.cpuGamers[teamId].presser.cancelPress();
     if (prev) this.#syncActorBadge(prev);
     if (nextActor) this.#syncActorBadge(nextActor);
@@ -916,6 +920,15 @@ export class TacticsTab {
       ? this.ballCarrierActor.mannequin.rootPosition
       : null;
 
+    const ballOrCarrierVelWorld = this.tacticsBall?.mode === 'free'
+      ? { x: this.tacticsBall.freeVelocity.x, z: this.tacticsBall.freeVelocity.z }
+      : this.ballCarrierActor
+        ? {
+            x: Math.sin(this.ballCarrierActor.mannequin.heading) * this.ballCarrierActor.mannequin.getLocomotionSpeed(),
+            z: Math.cos(this.ballCarrierActor.mannequin.heading) * this.ballCarrierActor.mannequin.getLocomotionSpeed()
+          }
+        : { x: 0, z: 0 };
+
     // 2b. Step active team gamer(s) (CPU or Human) and resolve manual (D) / auto player switching
     //     During STOPPAGE_DRIFT and RESTART_SETUP no player is controlled by a gamer;
     //     during RESTART_READY ONLY the restarting team's gamer controls the taker (locked in Sb).
@@ -967,6 +980,7 @@ export class TacticsTab {
             height: activeActor.mannequin.dimensions.totalHeight,
             preferredFoot: activeActor.mannequin.preferredFoot,
             technique: activeActor.mannequin.technique,
+            agility: activeActor.mannequin.agility,
             isGk: activeActor.role.line === 'gk',
             sprintSpeed: getMannequinSprintSpeed(activeActor.mannequin)
           },
@@ -981,7 +995,8 @@ export class TacticsTab {
           const controllable = teamSnapshots[teamId].filter((tm) => !tm.isGk);
           const switched = selectManualSwitchPlayer(this.ballWorldPos, controllable, {
             activePlayerId: activeActor.id,
-            teamHasBallControl
+            teamHasBallControl,
+            ballVel: ballOrCarrierVelWorld
           });
           if (switched?.actor && switched.actor !== activeActor) {
             this.#setTeamActiveActor(teamId, switched.actor);
@@ -1008,7 +1023,8 @@ export class TacticsTab {
           const controllable = teamSnapshots[teamId].filter((tm) => !tm.isGk);
           const switched = selectManualSwitchPlayer(this.ballWorldPos, controllable, {
             activePlayerId: activeActor.id,
-            teamHasBallControl
+            teamHasBallControl,
+            ballVel: ballOrCarrierVelWorld
           });
           if (switched?.actor && switched.actor !== activeActor) {
             hState.autoSwitchPending = false;
@@ -1251,9 +1267,10 @@ export class TacticsTab {
       this.#syncActorBadge(actor);
     }
 
-    // 4. Resolve active Standing Tackles (TK) against opposing players before body-body collisions
+    // 4. Resolve active Standing Tackles (TK) and Slide Tackles (TS) against opposing players before body-body collisions
     if (matchPhase === MATCH_PHASES.LIVE) {
       this.#resolveActiveStandingTackles();
+      this.#resolveActiveSlideTackles();
     }
 
     // 4b. Resolve mannequin-mannequin collisions across active players + vocalizations
@@ -1583,6 +1600,257 @@ export class TacticsTab {
               }
 
               // Choose stumble side along the lateral direction of the foul knock
+              const leftX = Math.cos(om.heading);
+              const leftZ = -Math.sin(om.heading);
+              const latKnock = res.knockbackDir.x * leftX + res.knockbackDir.z * leftZ;
+              const stumbleSide = latKnock >= 0 ? 'left' : 'right';
+
+              if (target === this.ballCarrierActor) {
+                const bx = this.tacticsBall?.mesh?.position?.x ?? om.rootPosition.x;
+                const bz = this.tacticsBall?.mesh?.position?.z ?? om.rootPosition.z;
+                const driftSpd = Math.max(1.8, oSpd * 0.85);
+                this.#releaseCurrentCarrierToFree({ preservePose: true });
+                if (this.tacticsBall) {
+                  this.tacticsBall.launchFree(
+                    { x: bx, y: this.tacticsBall.radius, z: bz },
+                    { x: Math.sin(om.heading) * driftSpd, y: 0, z: Math.cos(om.heading) * driftSpd },
+                    { bounceAtBounds: false, hasGoals: true, fieldLength: this.fieldLength, fieldWidth: this.fieldWidth }
+                  );
+                }
+              }
+              const noBallStumbleFrom = stumbleFrom.endsWith('Ball')
+                ? stumbleFrom.slice(0, -4)
+                : stumbleFrom;
+              oCtrl.reset(noBallStumbleFrom);
+              oCtrl.phase = targetPrevPhase;
+              oCtrl.requestPose('standing', { variant: 'stumble', stumbleSide });
+              om.update(0);
+            }
+          }
+        }
+
+        this.syncUI();
+        break;
+      }
+    }
+  }
+
+  #resolveActiveSlideTackles() {
+    const sCfg = Config.slideTackle || {};
+    const sStart = sCfg.strikeStart ?? 0.14;
+    const sEnd = sCfg.strikeEnd ?? 0.64;
+
+    for (const tackler of this.actors) {
+      const ctrl = tackler.mannequin.poseController;
+      const tr = ctrl.transition;
+      if (!tr || tr.customCurve !== 'fallToGroundBack' || tr.variant !== 'slide' || tr.tackleResolved) continue;
+
+      const u = tr.duration > 0 ? (tr.elapsed / tr.duration) : 1;
+      if (u < sStart || u > sEnd) continue;
+
+      const tm = tackler.mannequin;
+      const tSpd = tm.getLocomotionSpeed();
+      const tSnap = {
+        x: tm.rootPosition.x,
+        z: tm.rootPosition.z,
+        heading: tm.heading,
+        facing: tm.facing,
+        speed: tSpd,
+        vx: Math.sin(tm.heading) * tSpd,
+        vz: Math.cos(tm.heading) * tSpd,
+        agility: tm.agility,
+        strength: tm.strength,
+        preferredFoot: tm.preferredFoot,
+        hipHeight: tm.dimensions.hipHeight
+      };
+
+      const opponents = this.actors
+        .filter((a) => {
+          if (a.teamId === tackler.teamId) return false;
+          const p = a.mannequin.poseController.currentPose;
+          return p !== 'groundBack' && p !== 'groundFront';
+        })
+        .sort((a, b) => (b === this.ballCarrierActor ? 1 : 0) - (a === this.ballCarrierActor ? 1 : 0));
+
+      for (const target of opponents) {
+        const om = target.mannequin;
+        const oSpd = om.getLocomotionSpeed();
+        const targetHasBall = target === this.ballCarrierActor;
+        const ballPos = targetHasBall
+          ? (this.tacticsBall?.mesh?.position || this.ballWorldPos)
+          : null;
+
+        const res = resolveSlideTackleContact({
+          tackler: tSnap,
+          target: {
+            x: om.rootPosition.x,
+            z: om.rootPosition.z,
+            heading: om.heading,
+            facing: om.facing,
+            speed: oSpd,
+            vx: Math.sin(om.heading) * oSpd,
+            vz: Math.cos(om.heading) * oSpd,
+            strength: om.strength,
+            technique: om.technique,
+            isGk: target.role.line === 'gk'
+          },
+          targetHasBall,
+          ballWorldPos: ballPos,
+          fromPose: tr.fromPose
+        });
+        if (!res) continue;
+
+        tr.tackleResolved = true;
+
+        const oCtrl = om.poseController;
+        const targetPrevPose = oCtrl.transition ? oCtrl.transition.toPose : oCtrl.currentPose;
+        const targetFromPose = oCtrl.transition ? oCtrl.transition.fromPose : oCtrl.currentPose;
+        const targetPrevPhase = oCtrl.transition ? (oCtrl.transition.livePhase ?? oCtrl.phase) : oCtrl.phase;
+
+        // Outcome A: Carrier cleanly hurdles over the slide (HP), keeping possession!
+        if (targetHasBall && res.evadeHop) {
+          const hopPose = ['standingBall', 'walkingBall', 'joggingBall', 'runningBall'].includes(targetPrevPose)
+            ? targetPrevPose
+            : 'standingBall';
+          if (!oCtrl.isTransitioning() && oCtrl.currentPose === hopPose && oCtrl.canTransitionTo(hopPose)) {
+            oCtrl.requestPose(hopPose, { variant: 'hop' });
+          } else {
+            oCtrl.reset(hopPose);
+            oCtrl.phase = targetPrevPhase;
+            oCtrl.requestPose(hopPose, { variant: 'hop' });
+            om.update(0);
+          }
+          this.lastTackleSummary = `${tackler.teamId} ${tackler.role.code} (SLIDE) -> EVADE HP (Q=${res.score.toFixed(2)})`;
+          this.syncUI();
+          break;
+        }
+
+        // Outcome B/C: Contact with impact — apply knockback & inverted slide fall (GB / GF / FSL / FSR)
+        om.applyCollisionImpulse(
+          res.knockbackDir.x * res.knockbackSpeed,
+          res.knockbackDir.z * res.knockbackSpeed,
+          0
+        );
+
+        let didFall = false;
+        const fallOpts = res.fallVariant ? { variant: res.fallVariant } : {};
+        if (res.fallPose) {
+          const alreadyGrounded =
+            targetPrevPose === 'groundBack' || targetPrevPose === 'groundFront' ||
+            oCtrl.currentPose === 'groundBack' || oCtrl.currentPose === 'groundFront';
+          if (!alreadyGrounded) {
+            if (!oCtrl.isTransitioning() && oCtrl.canTransitionTo(res.fallPose)) {
+              didFall = oCtrl.requestPose(res.fallPose, fallOpts);
+            } else {
+              const fallStartPose = Config.transitions[`${targetPrevPose}->${res.fallPose}`]
+                ? targetPrevPose
+                : (targetHasBall ? 'standingBall' : 'standing');
+              oCtrl.reset(fallStartPose);
+              oCtrl.phase = targetPrevPhase;
+              didFall = oCtrl.requestPose(res.fallPose, fallOpts);
+              om.update(0);
+            }
+          }
+        }
+
+        // Note: sideLeft/sideRight (FSL/FSR) emit their own dramatic 'sideFall' scream inside poses.js!
+        const isSideFall = res.fallVariant === 'sideLeft' || res.fallVariant === 'sideRight';
+        if (this.soundEngine && !isSideFall) {
+          this.soundEngine.emit({
+            type: SOUND_EVENTS.VOICE_COLLISION,
+            shoulderWidth: om.physique?.shoulderWidth || 'M',
+            kind: res.fallPose ? 'fall' : 'bump',
+            fallPose: res.fallPose || 'groundFront',
+            intensity: res.impactIntensity,
+            position: { x: om.rootPosition.x, y: 1.0, z: om.rootPosition.z }
+          });
+        }
+
+        // Dislodge (best clean outcome — NEVER direct steal): poke ball gently along slide direction
+        if (targetHasBall && res.outcome === 'dislodge') {
+          const bx = ballPos?.x ?? om.rootPosition.x;
+          const bz = ballPos?.z ?? om.rootPosition.z;
+          this.#releaseCurrentCarrierToFree({ preservePose: true });
+          if (!didFall) {
+            if (targetPrevPose === 'joggingBall' || targetPrevPose === 'runningBall') {
+              const noBallPose = targetPrevPose === 'runningBall' ? 'running' : 'jogging';
+              oCtrl.reset(noBallPose);
+              oCtrl.phase = targetPrevPhase;
+              oCtrl.requestPose('walking');
+              om.update(0);
+            } else if (targetPrevPose === 'walkingBall') {
+              oCtrl.reset('walking');
+              oCtrl.phase = targetPrevPhase;
+              om.update(0);
+            } else if (Config.poses[targetPrevPose]?.hasBall) {
+              oCtrl.reset('standing');
+              om.update(0);
+            }
+          }
+          this.matchRules.recordTouch(tackler.teamId);
+          if (this.tacticsBall) {
+            this.tacticsBall.launchFree(
+              { x: bx, y: this.tacticsBall.radius + 0.04, z: bz },
+              { x: res.slideDir.x * res.pokeSpeed, y: 0.30, z: res.slideDir.z * res.pokeSpeed },
+              { bounceAtBounds: !this.matchRulesEnabled, hasGoals: true, fieldLength: this.fieldLength, fieldWidth: this.fieldWidth }
+            );
+            this.tacticsBall.lastKickerId = om.spawnConfig?.id || null;
+            this.tacticsBall.kickIgnoreTimer = 0.28;
+          }
+          if (this.soundEngine) {
+            this.soundEngine.emit({
+              type: SOUND_EVENTS.BALL_KICK,
+              action: 'pass',
+              kickType: 'pass',
+              energy: 0.30,
+              position: { x: bx, y: 0.2, z: bz }
+            });
+          }
+        }
+
+        const tag = res.isFoul ? 'FOUL' : res.outcome.toUpperCase();
+        const fallCode = res.fallVariant === 'sideLeft'
+          ? 'FSL'
+          : res.fallVariant === 'sideRight'
+            ? 'FSR'
+            : res.fallPose === 'groundFront'
+              ? 'GF'
+              : res.fallPose === 'groundBack'
+                ? 'GB'
+                : '';
+        const fallTag = fallCode ? ` + ${fallCode}` : '';
+        this.lastTackleSummary = `${tackler.teamId} ${tackler.role.code} (SLIDE) -> ${tag}${fallTag} (Q=${res.score.toFixed(2)}, adv=${res.sAdv.toFixed(2)}m)`;
+
+        if (res.isFoul && this.matchRulesEnabled) {
+          const ev = this.matchRules.triggerFoul(
+            { x: om.rootPosition.x, z: om.rootPosition.z },
+            target.teamId
+          );
+          if (ev?.whistle) {
+            this.soundEngine?.emit({
+              type: SOUND_EVENTS.WHISTLE,
+              kind: ev.whistle.kind,
+              reason: ev.whistle.reason
+            });
+          }
+
+          if (!didFall) {
+            const STUMBLE_MOVING_POSES = new Set([
+              'walking', 'jogging', 'running', 'runningCall',
+              'walkingBall', 'joggingBall', 'runningBall'
+            ]);
+            const isVictimGrounded =
+              oCtrl.currentPose === 'groundBack' || oCtrl.currentPose === 'groundFront' ||
+              targetPrevPose === 'groundBack' || targetPrevPose === 'groundFront';
+            if (!isVictimGrounded) {
+              let stumbleFrom;
+              if (STUMBLE_MOVING_POSES.has(targetPrevPose)) {
+                stumbleFrom = targetPrevPose;
+              } else if (STUMBLE_MOVING_POSES.has(targetFromPose) && oSpd > 0.6) {
+                stumbleFrom = targetFromPose;
+              } else {
+                stumbleFrom = 'standing';
+              }
               const leftX = Math.cos(om.heading);
               const leftZ = -Math.sin(om.heading);
               const latKnock = res.knockbackDir.x * leftX + res.knockbackDir.z * leftZ;
