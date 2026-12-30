@@ -15,10 +15,11 @@ import { OffballAgentMover, buildMoverObstaclesNorm } from './offball-agent.js';
  * Out-of-possession intent: PRESS (immediate press).
  */
 export const CPU_GAMER_INTENTS = {
-  HOLD:  { id: 'HOLD',  code: 'H', label: 'Hold Possession' },
-  ADV:   { id: 'ADV',   code: 'A', label: 'Advance Attack' },
-  SHOOT: { id: 'SHOOT', code: 'S', label: 'Shoot on Goal' },
-  PRESS: { id: 'PRESS', code: 'P', label: 'Immediate Press' }
+  HOLD:      { id: 'HOLD',      code: 'H',  label: 'Hold Possession' },
+  ADV:       { id: 'ADV',       code: 'A',  label: 'Advance Attack' },
+  SHOOT:     { id: 'SHOOT',     code: 'S',  label: 'Shoot on Goal' },
+  PRESS:     { id: 'PRESS',     code: 'P',  label: 'Immediate Press' },
+  SET_PIECE: { id: 'SET_PIECE', code: 'SP', label: 'Set Piece' }
 };
 
 /**
@@ -77,7 +78,7 @@ function estimateBallMeetingPoint(playerPos, ballPos, ballVel, runnerSpeed, half
  * Selects the best of 5 quantized pass charge levels ('veryShort' | 'short' | 'med' | 'long' | 'veryLong')
  * whose estimated low-pass travel distance best matches `targetDist` (m).
  */
-function selectQuantizedPassLevel(targetDist) {
+function selectQuantizedPassLevel(targetDist, distMult = 1.12) {
   const cCfg = Config.cpuGamer || {};
   const pCfg = Config.player || {};
   const levels = cCfg.passChargeLevels || {
@@ -90,8 +91,8 @@ function selectQuantizedPassLevel(targetDist) {
   const minSpeed = pCfg.passMinSpeed ?? 6.5;
   const maxSpeed = pCfg.passMaxSpeed ?? 22.0;
 
-  // Aim slightly past the receiver (~1.12x) so ground passes arrive briskly
-  const desiredDist = Math.max(2.5, targetDist * 1.12);
+  // Aim slightly past feet (~1.12x) or settle gently on running line (~1.03x)
+  const desiredDist = Math.max(2.5, targetDist * distMult);
   let bestKey = 'veryShort';
   let bestCharge = levels.veryShort ?? 0.08;
   let bestErr = Infinity;
@@ -167,7 +168,7 @@ function selectQuantizedLoftPassLevel(targetDist, targetHeight = 1.80) {
  *     against the real aerial flight time (so opponents 6-12m away who can easily sprint to the drop
  *     zone during a ~2s flight are never ignored!).
  */
-function computeLoftInterceptionTimeMargin(ax, az, launchHeading, launchSpeed, elevRad, passDist, opponents) {
+function computeLoftInterceptionTimeMargin(ax, az, launchHeading, launchSpeed, elevRad, passDist, opponents, minReceiveTime = 0) {
   if (!opponents || opponents.length === 0 || passDist <= 5.0) return Infinity;
   const ux = Math.sin(launchHeading);
   const uz = Math.cos(launchHeading);
@@ -178,6 +179,7 @@ function computeLoftInterceptionTimeMargin(ax, az, launchHeading, launchSpeed, e
       ? est.firstBounceTime
       : (passDist / Math.max(8.0, launchSpeed * Math.cos(elevRad)))
   );
+  const receiveTime = Math.max(flightTime, Number(minReceiveTime) || 0);
   const horizSpeed0 = Math.max(4.0, launchSpeed * Math.cos(elevRad));
   const takeoffZoneMax = 4.5;
   const landX = ax + ux * passDist;
@@ -218,8 +220,32 @@ function computeLoftInterceptionTimeMargin(ax, az, launchHeading, launchSpeed, e
       turnLandT = Math.abs(wrapCpuAngle(angToLand - opp.heading)) / oppTurnRateEst;
     }
     const tOppLand = (effLandDist / oppSpeed) + turnLandT;
-    const landMargin = tOppLand - flightTime;
+    const landMargin = tOppLand - receiveTime;
     if (landMargin < minMargin) minMargin = landMargin;
+  }
+  return minMargin;
+}
+
+/**
+ * Computes minimum opponent arrival-time margin `min(t_opp(Q) - tTeammate)` at a future
+ * running-line meeting point Q = (qx, qz), ensuring the teammate wins the race to Q even
+ * when the ball arrives up to ~1.0 s before the teammate.
+ */
+function computePointArrivalRaceMargin(qx, qz, teammateArriveTime, opponents, reach = 0.95) {
+  if (!opponents || opponents.length === 0) return Infinity;
+  const oppTurnRateEst = 5.5;
+  let minMargin = Infinity;
+  for (const opp of opponents) {
+    const d = Math.hypot(opp.x - qx, opp.z - qz);
+    const effDist = Math.max(0, d - reach);
+    const oppSpeed = Math.max(3.0, opp.sprintSpeed || 5.5);
+    let turnT = 0;
+    if (effDist > 0.20 && typeof opp.heading === 'number') {
+      const angToQ = Math.atan2(qx - opp.x, qz - opp.z);
+      turnT = Math.abs(wrapCpuAngle(angToQ - opp.heading)) / oppTurnRateEst;
+    }
+    const margin = (effDist / oppSpeed) + turnT - teammateArriveTime;
+    if (margin < minMargin) minMargin = margin;
   }
   return minMargin;
 }
@@ -370,6 +396,16 @@ export class CpuGamerIntent {
   }
 
   observeAndDecide(obs) {
+    if (obs.restartLocked) {
+      if (this.state !== CPU_GAMER_INTENTS.SET_PIECE.id) {
+        this.state = CPU_GAMER_INTENTS.SET_PIECE.id;
+        this.stateElapsed = 0;
+      }
+      this.shootRecycleCooldown = 0;
+      this._hadPossession = true;
+      return this.state;
+    }
+
     if (!obs.hasTeamPossession) {
       if (this.state !== CPU_GAMER_INTENTS.PRESS.id) {
         this.state = CPU_GAMER_INTENTS.PRESS.id;
@@ -433,8 +469,12 @@ export class CpuGamerIntent {
       return this.state;
     }
 
-    // 1. Fresh possession recovery outside shooting range
-    if (!this._hadPossession || this.state === CPU_GAMER_INTENTS.PRESS.id) {
+    // 1. Fresh possession recovery (or just exited SET_PIECE) outside shooting range
+    if (
+      !this._hadPossession ||
+      this.state === CPU_GAMER_INTENTS.PRESS.id ||
+      this.state === CPU_GAMER_INTENTS.SET_PIECE.id
+    ) {
       this._hadPossession = true;
       this.state = (ballU >= 0.0 || isCounterSpace)
         ? CPU_GAMER_INTENTS.ADV.id
@@ -498,6 +538,7 @@ export class CpuGamerActuator {
     this.restartWaitElapsed = 0;
     this._wasCarrier = false;
     this._lastChaseSide = 0; // +1 = carrier left, -1 = carrier right, 0 = none
+    this._lockedSetPiecePlan = null; // Locked target plan during SET_PIECE (prevents left/right corner ping-pong)
   }
 
   get stateCode() {
@@ -514,6 +555,7 @@ export class CpuGamerActuator {
     this.restartWaitElapsed = 0;
     this._wasCarrier = false;
     this._lastChaseSide = 0;
+    this._lockedSetPiecePlan = null;
   }
 
   tickTimers(dt, activeHasBall, restartLocked = false) {
@@ -531,6 +573,7 @@ export class CpuGamerActuator {
       this.restartWaitElapsed += dt;
     } else {
       this.restartWaitElapsed = 0;
+      this._lockedSetPiecePlan = null;
     }
     if (activeHasBall) {
       if (!this._wasCarrier) {
@@ -799,6 +842,200 @@ export class CpuGamerActuator {
             if (!best || score > best.score) {
               best = {
                 type: 'high', tm, leadX, leadZ, dx, dz, dxFwd, dist: evalDist, aimAngle, quant,
+                score, sEase, sLane, sOpen, sRecv, progressTerm
+              };
+            }
+          }
+        }
+      }
+
+      // ---- Candidates C & D: Running-line through-ball passes (LOW-LEAD & HIGH-LEAD) ----
+      // For any actively running non-GK teammate (J/R/RC), estimate meeting point Q along their
+      // velocity vector where the ball arrives/settles up to ~1.0 s BEFORE the teammate reaches Q.
+      const runVx = tm.vx || 0;
+      const runVz = tm.vz || 0;
+      const runSpeed = Math.hypot(runVx, runVz);
+      if (!tm.isGk && !tm.isBraking && runSpeed >= 2.8) {
+        const aRoll = Math.max(0.5, Config.ball?.freePhysics?.rollingFriction ?? 8.0);
+        const runFwdX = runVx / runSpeed;
+        const runFwdZ = runVz / runSpeed;
+        const pitchMargin = 1.8;
+
+        const scoreRecvAtArrival = (launchHeading, vBallAtTm) => {
+          const relVx = Math.sin(launchHeading) * vBallAtTm - runVx;
+          const relVz = Math.cos(launchHeading) * vBallAtTm - runVz;
+          const relMag = Math.hypot(relVx, relVz);
+          const faceDot = relMag > 1e-4
+            ? (runFwdX * (-relVx / relMag) + runFwdZ * (-relVz / relMag))
+            : 1.0;
+          if (faceDot >= frontalConeCos) return 1.0;
+          const u = Math.max(0, (faceDot + 1.0) / (frontalConeCos + 1.0));
+          return 0.15 + 0.85 * u;
+        };
+
+        // ---- Candidate C: LOW running-line through-ball (ball arrives/settles <= ~1.0 s before runner) ----
+        for (const tCand of [0.85, 1.25, 1.65, 2.05, 2.45]) {
+          const qx = Math.max(-halfL + pitchMargin, Math.min(halfL - pitchMargin, tm.x + runVx * tCand));
+          const qz = Math.max(-halfW + pitchMargin, Math.min(halfW - pitchMargin, tm.z + runVz * tCand));
+          const runStepDist = Math.hypot(qx - tm.x, qz - tm.z);
+          const tTmActual = runStepDist / runSpeed;
+          const dx = qx - originX;
+          const dz = qz - originZ;
+          const dist = Math.hypot(dx, dz);
+
+          if (runStepDist < 2.8 || dist < lowMinDist || dist > lowMaxDist) continue;
+
+          const aimAngle = Math.atan2(dx, dz);
+          const insideAimCone = !maxAimCone ||
+            Math.abs(wrapCpuAngle(aimAngle - maxAimCone.heading)) <= maxAimCone.maxAngleRad;
+          if (!insideAimCone) continue;
+
+          const quant = selectQuantizedPassLevel(dist, 1.03);
+          const rawSpeed = minPassSpeed + quant.charge * (maxPassSpeed - minPassSpeed);
+          const assisted = computeAssistedKickHeading({
+            action: 'pass',
+            rawHeading: aimAngle,
+            lockedHeading: aimAngle,
+            kickerPos: originPos,
+            totalSpeed: rawSpeed,
+            elevRad: 0.02,
+            loftFactor: 0.0,
+            minSpeed: minPassSpeed,
+            maxSpeed: maxPassSpeed,
+            technique: active.technique ?? (Config.sport?.defaultTechnique ?? 3),
+            teammates: otherTeammates,
+            fieldLength: halfL * 2,
+            fieldWidth: halfW * 2
+          });
+          const launchHeading = assisted.heading;
+          const launchSpeed = assisted.speed ?? rawSpeed;
+          const evalDist = assisted.targetDist > 0.5 ? assisted.targetDist : dist;
+          const sStopLaunch = Math.max(1.0, estimatePassDistance(launchSpeed, 0.0).totalDist);
+          const aEff = (launchSpeed * launchSpeed) / (2 * sStopLaunch);
+          const tBallArrive = (launchSpeed - Math.sqrt(Math.max(0, launchSpeed * launchSpeed - 2 * aEff * Math.min(evalDist, sStopLaunch)))) / aEff;
+          const leadGapSec = tTmActual - tBallArrive;
+
+          // Require launch speed to reach Q (using exact drag+turf stopping distance) and ball to arrive ahead of runner by up to ~1.05 s
+          if (sStopLaunch < evalDist * 0.90 || leadGapSec < -0.20 || leadGapSec > 1.05) continue;
+
+          let sEase;
+          if (evalDist >= 5.0 && evalDist <= 22.0) {
+            sEase = 1.0;
+          } else if (evalDist < 5.0) {
+            sEase = Math.max(0, evalDist / 5.0);
+          } else {
+            const upperSpan = Math.max(6.0, (lowMaxDist + 8.0) - 22.0);
+            sEase = Math.max(0, 1.0 - (evalDist - 22.0) / upperSpan);
+          }
+
+          const pathMargin = computeInterceptionTimeMargin(
+            originX,
+            originZ,
+            launchHeading,
+            launchSpeed,
+            evalDist,
+            evalOpponents
+          );
+          const raceMargin = computePointArrivalRaceMargin(qx, qz, tTmActual, evalOpponents, 0.95);
+          const minMargin = Math.min(pathMargin, raceMargin);
+          const sLane = minMargin > 0 ? Math.min(1.0, minMargin / safeMarginSec) : 0;
+          if (sLane < minLaneScore) continue;
+
+          const sOpen = computeReceiverOpennessScore(qx, qz, evalOpponents);
+          const vBallAtTm = Math.max(0, launchSpeed - aRoll * tTmActual);
+          const sRecv = scoreRecvAtArrival(launchHeading, vBallAtTm);
+          const progressTerm = computeProgressTerm(qx);
+          const dxFwd = (qx - originX) * teamSide;
+          // Mild projection-uncertainty discount (-0.05) so safe open feet-passes win on ties,
+          // while through-balls into open/forward space (higher s_open, s_recv, progressTerm) win decisively.
+          const score = 0.15 * sEase + 0.45 * sLane + 0.25 * sOpen + 0.15 * sRecv + lowBias + progressTerm - 0.05;
+          if (!best || score > best.score) {
+            best = {
+              type: 'low', isLead: true, tm, leadX: qx, leadZ: qz, dx, dz, dxFwd, dist: evalDist, aimAngle, quant,
+              score, sEase, sLane, sOpen, sRecv, progressTerm
+            };
+          }
+        }
+
+        // ---- Candidate D: HIGH lofted running-line through-ball (ball drops <= ~1.0 s before runner) ----
+        if (canLoftNow) {
+          for (const tCand of [1.20, 1.70, 2.20, 2.70]) {
+            const qx = Math.max(-halfL + pitchMargin, Math.min(halfL - pitchMargin, tm.x + runVx * tCand));
+            const qz = Math.max(-halfW + pitchMargin, Math.min(halfW - pitchMargin, tm.z + runVz * tCand));
+            const runStepDist = Math.hypot(qx - tm.x, qz - tm.z);
+            const tTmActual = runStepDist / runSpeed;
+            const dx = qx - originX;
+            const dz = qz - originZ;
+            const dist = Math.hypot(dx, dz);
+
+            if (runStepDist < 3.2 || dist < highMinDist || dist > highMaxDist) continue;
+
+            const aimAngle = Math.atan2(dx, dz);
+            const quant = selectQuantizedLoftPassLevel(dist, tm.height ?? 1.80);
+            const rawSpeed = minPassSpeed + quant.charge * (maxHighPassSpeed - minPassSpeed);
+            const elevDeg = 34 * (0.35 + 0.65 * quant.charge);
+            const elevRad = (elevDeg * Math.PI) / 180;
+
+            const assisted = computeAssistedKickHeading({
+              action: 'pass',
+              rawHeading: aimAngle,
+              lockedHeading: aimAngle,
+              kickerPos: originPos,
+              totalSpeed: rawSpeed,
+              elevRad,
+              loftFactor: 1.0,
+              minSpeed: minPassSpeed,
+              maxSpeed: maxHighPassSpeed,
+              technique: active.technique ?? (Config.sport?.defaultTechnique ?? 3),
+              teammates: otherTeammates,
+              fieldLength: halfL * 2,
+              fieldWidth: halfW * 2
+            });
+            const launchHeading = assisted.heading;
+            const launchSpeed = assisted.speed ?? rawSpeed;
+            const evalDist = assisted.targetDist > 0.5 ? assisted.targetDist : dist;
+            const estLaunch = estimatePassDistance(launchSpeed, elevRad, Config.ball?.freePhysics || {}, (tm.height ?? 1.80) * 0.48);
+            const flightLaunch = estLaunch.descendCatchTime > 0.15
+              ? estLaunch.descendCatchTime
+              : (estLaunch.firstBounceTime > 0.15 ? estLaunch.firstBounceTime : (evalDist / Math.max(8.0, launchSpeed * Math.cos(elevRad))));
+            const leadGapSec = tTmActual - flightLaunch;
+
+            if (leadGapSec < -0.20 || leadGapSec > 1.05) continue;
+
+            let sEase;
+            if (evalDist >= 26.0 && evalDist <= 50.0) {
+              sEase = 1.0;
+            } else if (evalDist < 26.0) {
+              sEase = Math.max(0, (evalDist - 15.0) / 11.0);
+            } else {
+              sEase = Math.max(0, 1.0 - (evalDist - 50.0) / Math.max(5.0, highMaxDist - 50.0));
+            }
+
+            const minMargin = computeLoftInterceptionTimeMargin(
+              originX,
+              originZ,
+              launchHeading,
+              launchSpeed,
+              elevRad,
+              evalDist,
+              evalOpponents,
+              tTmActual
+            );
+            const sLane = minMargin > 0 ? Math.min(1.0, minMargin / safeMarginSec) : 0;
+            if (sLane < minLaneScore) continue;
+
+            const sOpen = computeReceiverOpennessScore(qx, qz, evalOpponents);
+            const airDrag = Config.ball?.freePhysics?.airDrag ?? 0.40;
+            const postLandDt = Math.max(0, tTmActual - flightLaunch);
+            const horizAtDrop = launchSpeed * Math.cos(elevRad) * Math.exp(-airDrag * flightLaunch) * 0.80;
+            const vBallAtTm = Math.max(0, horizAtDrop - aRoll * postLandDt);
+            const sRecv = scoreRecvAtArrival(launchHeading, vBallAtTm);
+            const progressTerm = computeProgressTerm(qx);
+            const dxFwd = (qx - originX) * teamSide;
+            const score = 0.15 * sEase + 0.45 * sLane + 0.25 * sOpen + 0.15 * sRecv + highBias + progressTerm - 0.05;
+            if (!best || score > best.score) {
+              best = {
+                type: 'high', isLead: true, tm, leadX: qx, leadZ: qz, dx, dz, dxFwd, dist: evalDist, aimAngle, quant,
                 score, sEase, sLane, sOpen, sRecv, progressTerm
               };
             }
@@ -1087,166 +1324,161 @@ export class CpuGamerActuator {
     }
 
     // =========================================================================
-    // SET-PIECE RESTART EXECUTION (locked in Sb — never dribble/stall!)
-    // - PENALTY: always shoots (B) at the best open corner via #findBestShotTarget.
-    // - FREE_KICK within shooting range: shoots directly (B) when a clear shot scores >= shootMinScore.
-    // - Otherwise: rotates in place toward best available teammate and fires A cleanly.
+    // INTENT: SET_PIECE (SP) — Dedicated deadlock-free execution in locked Sb
+    // Locks the target plan ONCE (corner for PENALTY/close FK, teammate for other restarts)
+    // so tiny GK/taker micro-movements can NEVER cause left/right target ping-pong!
     // =========================================================================
     if (obs.restartLocked && obs.activeHasBall) {
       this.passCooldownRemaining = 0;
 
-      const isPenalty = obs.restartType === 'PENALTY';
-      const isFreeKick = obs.restartType === 'FREE_KICK';
-      if (isPenalty || isFreeKick) {
-        const oppGoalX = (obs.teamSide || 1) * halfL;
-        const distToGoal = Math.hypot(oppGoalX - active.x, 0 - active.z);
-        const maxFkShotDist = Math.max(20.0, cCfg.shootIntentMaxDist ?? 26.0);
-        const fkPlayableAngle = Math.abs(oppGoalX - active.x) > 3.0;
+      // 1. Lock set-piece plan once upon entering RESTART_READY
+      if (!this._lockedSetPiecePlan) {
+        const isPenalty = obs.restartType === 'PENALTY';
+        const isFreeKick = obs.restartType === 'FREE_KICK';
+        const teamSide = obs.teamSide || 1;
+        const oppGoalX = teamSide * halfL;
+        const halfInnerW = (Config.goals?.innerWidth ?? 7.32) * 0.5;
+        const cornerOffset = Math.max(0.8, halfInnerW - 0.65);
 
-        if (isPenalty || (distToGoal <= maxFkShotDist && fkPlayableAngle)) {
-          const bestShot = this.#findBestShotTarget(obs, halfL);
-          const minShotScore = Math.max(0.1, Math.min(0.95, cCfg.shootMinScore ?? 0.45));
-          // On a FREE_KICK, verify the lane is clear of OUTFIELD blockers (do not refuse a 20 m free kick
-          // solely because the goalkeeper on the line might attempt a save!).
-          let fkOutfieldClear = true;
-          if (isFreeKick && bestShot) {
-            const outfieldOpps = (obs.opponents || []).filter((o) => !o.isGk);
-            const estSpd = (Config.player?.shootMinSpeed ?? 10.0) +
-              (bestShot.charge ?? 0.65) * ((Config.player?.shootMaxSpeedByStrength?.[2] ?? 30.0) - (Config.player?.shootMinSpeed ?? 10.0));
-            fkOutfieldClear = computeShotLaneScore(
-              active.x, active.z, bestShot.aimAngle, estSpd, bestShot.dist, outfieldOpps
-            ) > 0.25;
+        if (isPenalty) {
+          // Pick the open corner opposite the defending GK (deterministic tie-break via preferredFoot)
+          const oppGk = (obs.opponents || []).find((o) => o.isGk) || null;
+          let cornerZ;
+          if (oppGk && Math.abs(oppGk.z) > 0.15) {
+            cornerZ = oppGk.z > 0 ? -cornerOffset : cornerOffset;
+          } else {
+            cornerZ = (active.preferredFoot === 'left') ? -cornerOffset : cornerOffset;
           }
-          const shouldShootSetPiece = Boolean(
-            bestShot &&
-            (isPenalty || (fkOutfieldClear && bestShot.score >= minShotScore))
+          this._lockedSetPiecePlan = {
+            kind: 'shoot',
+            targetId: cornerZ < 0 ? 'leftCorner' : 'rightCorner',
+            targetX: oppGoalX,
+            targetZ: cornerZ,
+            durationSec: 0.26
+          };
+        } else if (isFreeKick) {
+          const distToGoal = Math.hypot(oppGoalX - active.x, 0 - active.z);
+          const maxFkShotDist = Math.max(20.0, cCfg.shootIntentMaxDist ?? 26.0);
+          const fkPlayableAngle = Math.abs(oppGoalX - active.x) > 3.0;
+          if (distToGoal <= maxFkShotDist && fkPlayableAngle) {
+            const bestShot = this.#findBestShotTarget(obs, halfL);
+            const minShotScore = Math.max(0.1, Math.min(0.95, cCfg.shootMinScore ?? 0.45));
+            if (bestShot && bestShot.score >= minShotScore) {
+              const outfieldOpps = (obs.opponents || []).filter((o) => !o.isGk);
+              const estSpd = (Config.player?.shootMinSpeed ?? 10.0) +
+                (bestShot.charge ?? 0.65) * ((Config.player?.shootMaxSpeedByStrength?.[2] ?? 30.0) - (Config.player?.shootMinSpeed ?? 10.0));
+              const fkOutfieldClear = computeShotLaneScore(
+                active.x, active.z, bestShot.aimAngle, estSpd, bestShot.dist, outfieldOpps
+              ) > 0.25;
+              if (fkOutfieldClear) {
+                this._lockedSetPiecePlan = {
+                  kind: 'shoot',
+                  targetId: bestShot.targetId,
+                  targetX: bestShot.x,
+                  targetZ: bestShot.z,
+                  durationSec: bestShot.durationSec
+                };
+              }
+            }
+          }
+        }
+
+        // If not shooting, choose & lock the best passing teammate (with guaranteed fallback after 0.75 s)
+        if (!this._lockedSetPiecePlan) {
+          const isGoalKickOrCorner = obs.restartType === 'GOAL_KICK' || obs.restartType === 'CORNER';
+          const progressCfg = isGoalKickOrCorner
+            ? { fwdBonus: 0.25, backPenalty: 0.35 }
+            : null;
+          let bestTarget = this.#findBestPassTarget(
+            obs,
+            halfL,
+            halfW,
+            Infinity,
+            biasOverrides,
+            {
+              minScoreOverride: 0.32,
+              minLaneScore: 0.12,
+              progress: progressCfg
+            }
           );
 
-          if (shouldShootSetPiece) {
-            const dx = bestShot.x - active.x;
-            const dz = bestShot.z - active.z;
-            const dLen = Math.max(1e-4, Math.hypot(dx, dz));
-            const dirX = dx / dLen;
-            const dirZ = dz / dLen;
-            const maxPreTurnRad = (20 * Math.PI) / 180;
-
-            // Rotate smoothly in locked Sb until aligned with chosen corner before firing B
-            if (Math.abs(bestShot.aimDiff) > maxPreTurnRad) {
-              this.state = CPU_GAMER_ACTUATOR_STATES.SHOOT_SETUP.id;
-              this.passTargetId = null;
-              return {
-                moveX: dirX,
-                moveZ: dirZ,
-                hasMove: true,
-                sprint: false,
-                switchTap: false,
-                press: null
-              };
-            }
-
-            this.state = CPU_GAMER_ACTUATOR_STATES.SHOOT_EXEC.id;
-            this.passTargetId = null;
-            const maxKickAimRad = ((Config.player?.maxKickAimAngleDeg ?? 45) * Math.PI) / 180;
-            const uLeft = Math.max(-0.95, Math.min(0.95, bestShot.aimDiff / maxKickAimRad));
-            const uFwd = Math.sqrt(Math.max(0.05, 1.0 - uLeft * uLeft));
-            const fwdX = Math.sin(active.heading);
-            const fwdZ = Math.cos(active.heading);
-            const leftX = Math.cos(active.heading);
-            const leftZ = -Math.sin(active.heading);
-            const aimStickX = uFwd * fwdX + uLeft * leftX;
-            const aimStickZ = uFwd * fwdZ + uLeft * leftZ;
-            const shotDur = isPenalty
-              ? Math.max(0.20, Math.min(0.30, bestShot.durationSec))
-              : bestShot.durationSec;
-
-            return {
-              moveX: aimStickX,
-              moveZ: aimStickZ,
-              hasMove: false,
-              sprint: false,
-              switchTap: false,
-              press: {
-                button: 'shoot',
-                level: bestShot.targetId,
-                durationSec: shotDur,
-                aimX: aimStickX,
-                aimZ: aimStickZ
+          if (!bestTarget && this.restartWaitElapsed >= 0.75) {
+            const others = (obs.teammates || []).filter((tm) => tm.id !== active.id);
+            let fallbackBest = null;
+            for (const tm of others) {
+              const dx = tm.x - active.x;
+              const dz = tm.z - active.z;
+              const dist = Math.hypot(dx, dz);
+              if (dist < 3.5) continue;
+              const sOpen = computeReceiverOpennessScore(tm.x, tm.z, obs.opponents);
+              const fwdPref = isGoalKickOrCorner ? Math.max(0, ((dx * (obs.teamSide || 1)) / 30.0)) * 0.45 : 0;
+              const distPref = dist <= 32.0 ? 0.25 : 0.10;
+              let gkFallbackPen = 0;
+              if (tm.isGk && obs.opponents) {
+                for (const opp of obs.opponents) {
+                  const dOppGk = Math.hypot(opp.x - tm.x, opp.z - tm.z);
+                  if (dOppGk < dist || dOppGk <= 10.0) {
+                    gkFallbackPen = -0.80;
+                    break;
+                  }
+                }
               }
+              const sc = sOpen + fwdPref + distPref + gkFallbackPen;
+              if (!fallbackBest || sc > fallbackBest.sc) {
+                const useHigh = dist > 26.0 && !tm.isGk;
+                fallbackBest = {
+                  sc,
+                  type: useHigh ? 'high' : 'low',
+                  tm,
+                  dist,
+                  quant: useHigh ? selectQuantizedLoftPassLevel(dist, tm.height ?? 1.80) : selectQuantizedPassLevel(dist)
+                };
+              }
+            }
+            bestTarget = fallbackBest;
+          }
+
+          if (bestTarget) {
+            this._lockedSetPiecePlan = {
+              kind: 'pass',
+              tmId: bestTarget.tm.id,
+              type: bestTarget.type,
+              targetX: bestTarget.tm.x,
+              targetZ: bestTarget.tm.z,
+              height: bestTarget.tm.height ?? 1.80
             };
           }
         }
       }
 
-      const isGoalKickOrCorner = obs.restartType === 'GOAL_KICK' || obs.restartType === 'CORNER';
-      const progressCfg = isGoalKickOrCorner
-        ? { fwdBonus: 0.25, backPenalty: 0.35 }
-        : null;
-
-      let bestTarget = this.#findBestPassTarget(
-        obs,
-        halfL,
-        halfW,
-        Infinity,
-        biasOverrides,
-        {
-          minScoreOverride: 0.32,
-          minLaneScore: 0.12,
-          progress: progressCfg
-        }
-      );
-
-      // Guaranteed anti-deadlock fallback after 0.9 s (or immediately if no clean pass scored):
-      // pick the safest available teammate regardless of score threshold so set pieces always execute.
-      if (!bestTarget && this.restartWaitElapsed >= 0.75) {
-        const others = (obs.teammates || []).filter((tm) => tm.id !== active.id);
-        let fallbackBest = null;
-        for (const tm of others) {
-          const dx = tm.x - active.x;
-          const dz = tm.z - active.z;
-          const dist = Math.hypot(dx, dz);
-          if (dist < 3.5) continue;
-          const sOpen = computeReceiverOpennessScore(tm.x, tm.z, obs.opponents);
-          const fwdPref = isGoalKickOrCorner ? Math.max(0, ((dx * (obs.teamSide || 1)) / 30.0)) * 0.45 : 0;
-          const distPref = dist <= 32.0 ? 0.25 : 0.10;
-          let gkFallbackPen = 0;
-          if (tm.isGk && obs.opponents) {
-            for (const opp of obs.opponents) {
-              const dOppGk = Math.hypot(opp.x - tm.x, opp.z - tm.z);
-              if (dOppGk < dist || dOppGk <= 10.0) {
-                gkFallbackPen = -0.80;
-                break;
-              }
-            }
-          }
-          const sc = sOpen + fwdPref + distPref + gkFallbackPen;
-          if (!fallbackBest || sc > fallbackBest.sc) {
-            const useHigh = dist > 26.0 && !tm.isGk;
-            fallbackBest = {
-              sc,
-              type: useHigh ? 'high' : 'low',
-              tm,
-              dx,
-              dz,
-              dist,
-              aimAngle: Math.atan2(dx, dz),
-              quant: useHigh ? selectQuantizedLoftPassLevel(dist, tm.height ?? 1.80) : selectQuantizedPassLevel(dist)
-            };
+      // 2. Execute the locked set-piece plan: rotate cleanly in place, then fire B (shoot) or A (pass)
+      const plan = this._lockedSetPiecePlan;
+      if (plan) {
+        let tx = plan.targetX;
+        let tz = plan.targetZ;
+        if (plan.kind === 'pass') {
+          const liveTm = (obs.teammates || []).find((t) => t.id === plan.tmId);
+          if (liveTm) {
+            tx = liveTm.x;
+            tz = liveTm.z;
           }
         }
-        bestTarget = fallbackBest;
-      }
 
-      if (bestTarget) {
-        this.state = CPU_GAMER_ACTUATOR_STATES.PASS.id;
-        this.passTargetId = bestTarget.tm.id;
-        const rawLen = Math.max(1e-4, Math.hypot(bestTarget.dx, bestTarget.dz));
-        const dirX = bestTarget.dx / rawLen;
-        const dirZ = bestTarget.dz / rawLen;
-        const aimDiff = wrapCpuAngle(bestTarget.aimAngle - active.heading);
-        const maxPreTurnRad = (18 * Math.PI) / 180;
+        const dx = tx - active.x;
+        const dz = tz - active.z;
+        const dist = Math.max(1e-4, Math.hypot(dx, dz));
+        const dirX = dx / dist;
+        const dirZ = dz / dist;
+        const aimAngle = Math.atan2(dx, dz);
+        const aimDiff = wrapCpuAngle(aimAngle - active.heading);
+        const maxPreTurnRad = (22 * Math.PI) / 180;
+        const forceFireNow = this.restartWaitElapsed >= 1.6;
 
-        // Rotate in place in locked Sb until aligned within ±18 deg
-        if (Math.abs(aimDiff) > maxPreTurnRad) {
+        if (Math.abs(aimDiff) > maxPreTurnRad && !forceFireNow) {
+          this.state = plan.kind === 'shoot'
+            ? CPU_GAMER_ACTUATOR_STATES.SHOOT_SETUP.id
+            : CPU_GAMER_ACTUATOR_STATES.PASS.id;
+          this.passTargetId = plan.kind === 'pass' ? plan.tmId : null;
           return {
             moveX: dirX,
             moveZ: dirZ,
@@ -1257,8 +1489,43 @@ export class CpuGamerActuator {
           };
         }
 
-        const quant = bestTarget.quant || selectQuantizedPassLevel(bestTarget.dist);
-        if (bestTarget.type === 'high') {
+        // Aligned (or safety timeout reached) -> fire immediately & clear locked plan!
+        this._lockedSetPiecePlan = null;
+
+        if (plan.kind === 'shoot') {
+          this.state = CPU_GAMER_ACTUATOR_STATES.SHOOT_EXEC.id;
+          this.passTargetId = null;
+          const maxKickAimRad = ((Config.player?.maxKickAimAngleDeg ?? 45) * Math.PI) / 180;
+          const uLeft = Math.max(-0.95, Math.min(0.95, aimDiff / maxKickAimRad));
+          const uFwd = Math.sqrt(Math.max(0.05, 1.0 - uLeft * uLeft));
+          const fwdX = Math.sin(active.heading);
+          const fwdZ = Math.cos(active.heading);
+          const leftX = Math.cos(active.heading);
+          const leftZ = -Math.sin(active.heading);
+          const aimStickX = uFwd * fwdX + uLeft * leftX;
+          const aimStickZ = uFwd * fwdZ + uLeft * leftZ;
+          return {
+            moveX: aimStickX,
+            moveZ: aimStickZ,
+            hasMove: false,
+            sprint: false,
+            switchTap: false,
+            press: {
+              button: 'shoot',
+              level: plan.targetId,
+              durationSec: plan.durationSec,
+              aimX: aimStickX,
+              aimZ: aimStickZ
+            }
+          };
+        }
+
+        this.state = CPU_GAMER_ACTUATOR_STATES.PASS.id;
+        this.passTargetId = plan.tmId;
+        const quant = plan.type === 'high'
+          ? selectQuantizedLoftPassLevel(dist, plan.height ?? 1.80)
+          : selectQuantizedPassLevel(dist);
+        if (plan.type === 'high') {
           const maxAimRad = ((Config.player?.maxKickAimAngleDeg ?? 45) * Math.PI) / 180;
           const uLeft = Math.max(-0.45, Math.min(0.45, aimDiff / maxAimRad));
           const uFwd = -Math.sqrt(Math.max(0.1, 1.0 - uLeft * uLeft));
@@ -2161,6 +2428,7 @@ export class CpuGamer {
     this._moverAccum = Infinity;
     this._activeMoveTarget = null;
     this._lastActivePlayerId = null;
+    this._wasRestartLocked = false;
   }
 
   step(dt, obs) {
@@ -2178,6 +2446,14 @@ export class CpuGamer {
       this.presser.cancelPress();
       this.actuator.passCooldownRemaining = 0;
       this._moverAccum = Infinity;
+    }
+
+    // Immediate intent & actuator tick on entering/exiting SET_PIECE (restartLocked edge)
+    const nowRestartLocked = Boolean(obs.restartLocked);
+    if (nowRestartLocked !== this._wasRestartLocked) {
+      this._wasRestartLocked = nowRestartLocked;
+      this._intentAccum = Infinity;
+      this._actuatorAccum = Infinity;
     }
 
     this.intent.tickTimers(dt);

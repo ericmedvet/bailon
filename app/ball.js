@@ -720,7 +720,7 @@ export class Ball {
     }
 
     if (
-      (tr.customCurve === 'fallToGroundBack' || tr.customCurve === 'fallToGroundFront') &&
+      (tr.customCurve === 'fallToGroundBack' || tr.customCurve === 'fallToGroundFront' || tr.customCurve === 'stumbleToStand') &&
       Config.poses[tr.fromPose]?.hasBall
     ) {
       if (this.lastLaunchedTransition !== tr) {

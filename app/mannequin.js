@@ -228,6 +228,7 @@ export class Mannequin {
     this.poseController = new DynamicPoseController(spawnConfig.pose || 'standing', onPoseStateChange);
     this.poseController.setBodyDimensions(this.dimensions);
     this.poseController.setPreferredFoot(this.preferredFoot);
+    this.onSoundEvent = null;
     this.#syncRunSpeedMultiplier();
 
     this.materials = {
@@ -1345,6 +1346,19 @@ export class Mannequin {
 
   update(dt) {
     const pose = this.poseController.update(dt);
+    const cues = this.poseController.consumeSoundCues();
+    if (cues.length > 0 && typeof this.onSoundEvent === 'function') {
+      const headY = (this.dimensions?.totalHeight ?? 1.80) * 0.90;
+      for (const cue of cues) {
+        this.onSoundEvent({
+          ...cue,
+          shoulderWidth: this.physique?.shoulderWidth || 'M',
+          heightPreset: this.physique?.height || 'M',
+          totalHeight: this.dimensions?.totalHeight ?? 1.80,
+          position: { x: this.rootPosition.x, y: headY, z: this.rootPosition.z }
+        });
+      }
+    }
     this.#updateLocomotion(dt, pose.translationalSpeed, pose.lateralSpeed || 0);
     this.#applyForwardKinematics(pose, dt);
   }
@@ -1458,7 +1472,7 @@ export class Mannequin {
     // Neck -> Head
     const neckJointPos = this.#localToWorld(chestPos, chestQuat, new THREE.Vector3(0, d.chestHeight * 0.5 + d.neckLength * 0.5, 0));
     const headQuat = chestQuat.clone().multiply(
-      new THREE.Quaternion().setFromEuler(new THREE.Euler(pose.headPitch, pose.headYaw || 0, 0, 'YXZ'))
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(pose.headPitch, pose.headYaw || 0, pose.headRoll || 0, 'YXZ'))
     );
     const headPos = this.#localToWorld(neckJointPos, headQuat, new THREE.Vector3(0, d.headRadius + d.neckLength * 0.5, 0));
     this.#setPartTransform('head', headPos, headQuat, dt);

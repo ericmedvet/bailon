@@ -13,6 +13,7 @@ const POSE_GRAPH_NODE_POSITIONS = {
   walking:              { x: 100, y: 146 },
   jogging:              { x: 100, y: 230 },
   running:              { x: 100, y: 314 },
+  runningCall:          { x: 34,  y: 356 },
   standingControlBall:  { x: 192, y: 18 },
   standingJugglingBall: { x: 258, y: 18 },
   standingBall:         { x: 244, y: 62 },
@@ -59,7 +60,32 @@ function getTransitionVariants(transitionConfig) {
         options: { variant: 'tackle' }
       });
     }
+    if (transitionConfig.stumbleVariant) {
+      result.push({
+        id: 'stumble',
+        label: transitionConfig.stumbleVariant.code || 'ST',
+        title: transitionConfig.stumbleVariant.label || 'Stumble',
+        options: { variant: 'stumble' }
+      });
+    }
     return result;
+  }
+
+  if (transitionConfig.stumbleVariant && !transitionConfig.variants) {
+    return [
+      {
+        id: 'gait',
+        label: 'Stop',
+        title: 'Brake to Stand',
+        options: {}
+      },
+      {
+        id: 'stumble',
+        label: transitionConfig.stumbleVariant.code || 'ST',
+        title: transitionConfig.stumbleVariant.label || 'Stumble',
+        options: { variant: 'stumble' }
+      }
+    ];
   }
 
   if (transitionConfig.tackleVariant && !transitionConfig.variants) {

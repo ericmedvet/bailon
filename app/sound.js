@@ -15,6 +15,7 @@ export const SOUND_EVENTS = {
   BALL_NET:        'ball.net',
   VOICE_COLLISION: 'voice.collision',
   VOICE_MAX_SHOT:  'voice.maxShot',
+  VOICE_CALL:      'voice.call',
   WHISTLE:         'match.whistle'
 };
 
@@ -43,6 +44,7 @@ export class SoundEngine {
     this.lastBounceTime = -1;
     this.lastPostTime = -1;
     this.lastNetTime = -1;
+    this.lastCallTime = -1;
 
     this._onUserGesture = () => this.unlock();
     if (typeof window !== 'undefined') {
@@ -95,6 +97,9 @@ export class SoundEngine {
         break;
       case SOUND_EVENTS.VOICE_MAX_SHOT:
         this.playMaxShotVocalization({ ...event, ...coords });
+        break;
+      case SOUND_EVENTS.VOICE_CALL:
+        this.playCallVocalization({ ...event, ...coords });
         break;
       case SOUND_EVENTS.WHISTLE:
         this.playWhistle(event);
@@ -969,6 +974,132 @@ export class SoundEngine {
 
     osc.start(tVoice);
     osc.stop(tEnd + 0.06);
+  }
+
+  /**
+   * Plays a prolonged shouted "OOOOH!" call-for-ball vocalization when entering pose RC (runningCall).
+   * Pitch and vocal-tract formants scale with both shoulderWidth (S higher, L deeper) and
+   * mannequin totalHeight (shorter higher, taller deeper), with organic vibrato and randomization.
+   */
+  playCallVocalization({
+    shoulderWidth = 'M',
+    totalHeight = 1.80,
+    x = 0,
+    y = 1.6,
+    z = 0,
+    delaySec = 0
+  } = {}) {
+    if (!this.#isAudible()) return;
+    this.unlock();
+    if (!this.ctx || this.ctx.state !== 'running') return;
+
+    const now = this.ctx.currentTime + Math.max(0, delaySec);
+    if (now - this.lastCallTime < 0.14) return;
+    this.lastCallTime = now;
+
+    const out = this.#createOutputNode(x, y, z, 'voice');
+    if (!out) return;
+
+    const sizeProfile = SHOULDER_VOICE_PROFILES[shoulderWidth] || SHOULDER_VOICE_PROFILES.M;
+    const clampedHeight = Math.max(1.40, Math.min(2.25, Number(totalHeight) || 1.80));
+    const heightPitchScale = Math.pow(1.80 / clampedHeight, 0.38);
+    const heightFormantScale = Math.pow(1.80 / clampedHeight, 0.22);
+
+    const f0 = this.#jitter(sizeProfile.baseF0 * heightPitchScale, 0.10);
+    const formantScale = sizeProfile.formantScale * heightFormantScale;
+    const dur = this.#jitter(0.66, 0.12); // prolonged athletic call (~0.58-0.74 s)
+    const gainPeak = this.#jitter(0.36, 0.08);
+
+    // 1. Projected shout glottal source: brisk upward scoop -> sustained high "OOOOH" -> falling tail
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    const fStart = f0 * 1.46;
+    const fPeak = f0 * 1.74;
+    const fSustain = f0 * 1.64;
+    const fEnd = Math.max(60, f0 * 1.24);
+
+    osc.frequency.setValueAtTime(fStart, now);
+    osc.frequency.exponentialRampToValueAtTime(fPeak, now + 0.085);
+    osc.frequency.linearRampToValueAtTime(fSustain, now + dur * 0.62);
+    osc.frequency.exponentialRampToValueAtTime(fEnd, now + dur);
+
+    // Subtle organic vocal vibrato (~5.6 Hz) during the sustained shout
+    const vibOsc = this.ctx.createOscillator();
+    vibOsc.type = 'sine';
+    vibOsc.frequency.setValueAtTime(this.#jitter(5.6, 0.12), now);
+    const vibDepth = this.ctx.createGain();
+    vibDepth.gain.setValueAtTime(0.0, now);
+    vibDepth.gain.linearRampToValueAtTime(fPeak * 0.016, now + 0.14);
+    vibDepth.gain.linearRampToValueAtTime(fEnd * 0.008, now + dur);
+    vibOsc.connect(vibDepth);
+    vibDepth.connect(osc.frequency);
+
+    const glottalLP = this.ctx.createBiquadFilter();
+    glottalLP.type = 'lowpass';
+    glottalLP.frequency.setValueAtTime(this.#jitter(2650 * formantScale, 0.08), now);
+    glottalLP.frequency.exponentialRampToValueAtTime(this.#jitter(1650 * formantScale, 0.08), now + dur);
+    glottalLP.Q.value = 0.75;
+
+    const env = this.ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(gainPeak, now + 0.032);
+    env.gain.linearRampToValueAtTime(gainPeak * 0.94, now + dur * 0.56);
+    env.gain.exponentialRampToValueAtTime(Math.max(0.001, gainPeak * 0.28), now + dur * 0.84);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + dur + 0.05);
+
+    osc.connect(glottalLP);
+    glottalLP.connect(env);
+
+    // 2. Parallel 3-formant rounded open /o/ ("OOOOH") vocal tract with bright shout-ring F3
+    const oFormants = [
+      { f1: 470,  f2: 425,  q: 4.6, gain: 1.00 },
+      { f1: 840,  f2: 750,  q: 5.4, gain: 0.78 },
+      { f1: 2520, f2: 2320, q: 6.0, gain: 0.38 }
+    ];
+    for (const fm of oFormants) {
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      const startF = this.#jitter(fm.f1 * formantScale, 0.06);
+      const endF = Math.max(180, this.#jitter(fm.f2 * formantScale, 0.06));
+      bp.frequency.setValueAtTime(startF, now);
+      bp.frequency.exponentialRampToValueAtTime(endF, now + dur);
+      bp.Q.value = this.#jitter(fm.q, 0.08);
+
+      const fg = this.ctx.createGain();
+      fg.gain.value = fm.gain;
+      env.connect(bp);
+      bp.connect(fg);
+      fg.connect(out);
+    }
+
+    osc.start(now);
+    osc.stop(now + dur + 0.06);
+    vibOsc.start(now);
+    vibOsc.stop(now + dur + 0.06);
+
+    // 3. Shout breathiness / trailing "-h" aspiration
+    if (this.noiseBuffer) {
+      const breath = this.ctx.createBufferSource();
+      breath.buffer = this.noiseBuffer;
+
+      const breathFilter = this.ctx.createBiquadFilter();
+      breathFilter.type = 'bandpass';
+      breathFilter.frequency.setValueAtTime(this.#jitter(1050 * formantScale, 0.10), now);
+      breathFilter.Q.value = 1.4;
+
+      const breathGain = this.ctx.createGain();
+      const bPeak = this.#jitter(0.085, 0.12);
+      breathGain.gain.setValueAtTime(0.0001, now);
+      breathGain.gain.linearRampToValueAtTime(bPeak * 0.75, now + 0.04);
+      breathGain.gain.linearRampToValueAtTime(bPeak, now + dur * 0.65);
+      breathGain.gain.exponentialRampToValueAtTime(0.0001, now + dur + 0.05);
+
+      breath.connect(breathFilter);
+      breathFilter.connect(breathGain);
+      breathGain.connect(out);
+      breath.start(now);
+      breath.stop(now + dur + 0.06);
+    }
   }
 
   /**

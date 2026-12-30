@@ -237,6 +237,7 @@ for (const { name, p } of trPhysiques) {
     const [fromPose, toPose] = key.split('->');
     const optRuns = [cfg.speeds ? { speed: 'M', kickSpeed: 'M', height: 'L', angle: 'center' } : {}];
     if (cfg.tackleVariant) optRuns.push({ variant: 'tackle' });
+    if (cfg.stumbleVariant) optRuns.push({ variant: 'stumble' });
     for (const runOpts of optRuns) {
       const c = new DynamicPoseController(fromPose);
       c.setBodyDimensions(d);

@@ -404,7 +404,18 @@ export const Config = {
     freeMarkedDistance: 2.5,      // Max distance (m) to nearest opponent A1 to enter Free (F) (stay hysteresis 1.6x)
     freeMarkerMaxSpeed: 2.5,      // Max speed (m/s) of marker A1 to consider oneself caught up / marked in F
     freeTacticMaxDistance: 3.0,   // Max distance (m) from natural T target to enter/stay in F before returning to T
-    freePeelDistance: 5.0         // Perpendicular peel-off distance d (m) of target N from A1 orthogonal to A2-A1
+    freePeelDistance: 5.0,        // Perpendicular peel-off distance d (m) of target N from A1 orthogonal to A2-A1
+    deepRunCheckDist: 15.0,       // Free corridor check distance (m) required ahead to trigger Deep Run (D)
+    deepRunTargetDist: 20.0,      // Locked sprint target distance (m) along selected open corridor in D
+    deepRunConeDeg: 20,           // Full cone opening angle (deg, +/-10 deg) that must be clear of opponents up to checkDist
+    deepRunFanMaxDeg: 45,         // Max angular deviation (deg) from +u (perpendicular to opp goal line) sampled in D
+    deepRunClearanceCap: 15.0,    // Cap (m) on opponent-to-segment clearance so clear space breaks ties straight toward goal (0 deg)
+    deepRunCallDurationSec: 2.0,  // Duration (s) of RC (runningCall) poseHint at start of D before switching to standard R
+    deepRunMaxDurationSec: 3.8,   // Safety timeout (s) exiting D if locked target is not reached
+    deepRunArriveDist: 1.5,       // Distance (m) from locked target terminating D cleanly
+    deepRunBlockDist: 4.0,        // Opponent distance (m) directly ahead along run vector aborting D early
+    deepRunCooldownSec: 2.0,      // Cooldown (s) after exiting D before the same player can re-enter D
+    deepRunMaxCarrierDist: 55.0   // Max distance (m) from ball carrier to initiate a Deep Run (D)
   },
   cpuGamer: {
     defaultSkill: 3,              // Default CPU gamer skill level (1..5 stars)
@@ -743,6 +754,37 @@ export const Config = {
       elbowSwingAmplitude: 0.36,
       headPitchCompensation: -0.54
     },
+    runningCall: {
+      type: 'periodic',
+      label: 'RC',
+      title: 'Running Calling for Ball',
+      onEnterSound: { type: 'voice.call' },
+      translationalSpeed: 6.8,
+      stepFrequency: 1.85,
+      thighSwingAmplitude: 1.20,
+      thighForwardBias: 0.24,
+      kneeSwingFlexion: 1.86,
+      kneeStanceFlexion: 0.18,
+      anklePushOffAmplitude: 0.50,
+      pelvisBobAmplitude: 0.080,
+      pelvisBounceFrequencyMultiplier: 2,
+      pelvisLean: 0.22,
+      pelvisSwayAmplitude: 0.048,
+      pelvisYawAmplitude: 0.15,
+      chestLean: 0.20,
+      chestYawAmplitude: 0.20,
+      shoulderSwingAmplitude: 1.12,
+      shoulderAbduction: 0.23,
+      elbowBaseFlexion: 1.48,
+      elbowSwingAmplitude: 0.34,
+      callArmShoulderPitch: -2.55,
+      callArmShoulderRoll: 0.30,
+      callArmElbowPitch: 0.44,
+      callHeadYaw: 1.05, // ~60 deg toward weak-foot side
+      callHeadPitch: -0.22,
+      callHeadRoll: -0.34,
+      headPitchCompensation: -0.22
+    },
     standingBall: {
       type: 'periodic',
       label: 'Sb',
@@ -919,13 +961,22 @@ export const Config = {
   // Directed transitions between poses (durations in seconds)
   transitions: {
     'standing->walking': { duration: 0.36, arcDip: 0.0, customCurve: 'launchStandToMove' },
-    'walking->standing': { duration: 0.42, arcDip: 0.030 },
+    'walking->standing': {
+      duration: 0.42,
+      arcDip: 0.030,
+      stumbleVariant: { code: 'ST', label: 'Stumble', duration: 1.10, maxTurnRate: 0.0 }
+    },
     'standing->standingWide': { duration: 0.52, arcDip: 0.0, customCurve: 'stepWideStance' },
     'standingWide->standing': { duration: 0.52, arcDip: 0.0, customCurve: 'stepWideStance' },
     'standing->standingKneeling': { duration: 0.78, arcDip: 0.0, customCurve: 'kneelFromStanding', maxTurnRate: 0.0 },
     'standingKneeling->standing': { duration: 0.72, arcDip: 0.0, customCurve: 'standUpFromKneeling', maxTurnRate: 0.0 },
     'standing->jogging': { duration: 0.38, arcDip: 0.0, customCurve: 'launchStandToMove' },
-    'jogging->standing': { duration: 0.50, arcDip: 0.0, customCurve: 'brakeRunToStand' },
+    'jogging->standing': {
+      duration: 0.50,
+      arcDip: 0.0,
+      customCurve: 'brakeRunToStand',
+      stumbleVariant: { code: 'ST', label: 'Stumble', duration: 1.20, maxTurnRate: 0.0 }
+    },
     'walking->jogging':  { duration: 0.34, arcDip: 0.0, customCurve: 'shiftGait' },
     'jogging->walking':  {
       duration: 0.38,
@@ -943,7 +994,23 @@ export const Config = {
       tackleVariant: { code: 'TK', label: 'Standing Tackle', duration: 0.50, maxTurnRate: 0.4, strikeStart: 0.22, strikeEnd: 0.54, strikePeak: 0.38 }
     },
     'standing->running': { duration: 0.42, arcDip: 0.0, customCurve: 'launchStandToMove' },
-    'running->standing': { duration: 0.58, arcDip: 0.0, customCurve: 'brakeRunToStand' },
+    'running->standing': {
+      duration: 0.58,
+      arcDip: 0.0,
+      customCurve: 'brakeRunToStand',
+      stumbleVariant: { code: 'ST', label: 'Stumble', duration: 1.30, maxTurnRate: 0.0 }
+    },
+    'running->runningCall': { duration: 0.28, arcDip: 0.0, customCurve: 'shiftGait' },
+    'runningCall->running': { duration: 0.28, arcDip: 0.0, customCurve: 'shiftGait' },
+    'jogging->runningCall': { duration: 0.34, arcDip: 0.0, customCurve: 'shiftGait' },
+    'runningCall->jogging': { duration: 0.38, arcDip: 0.0, customCurve: 'shiftGait' },
+    'runningCall->walking': { duration: 0.44, arcDip: 0.0, customCurve: 'shiftGait' },
+    'runningCall->standing': {
+      duration: 0.58,
+      arcDip: 0.0,
+      customCurve: 'brakeRunToStand',
+      stumbleVariant: { code: 'ST', label: 'Stumble', duration: 1.30, maxTurnRate: 0.0 }
+    },
 
     'standingBall->walkingBall': { duration: 0.36, arcDip: 0.0, customCurve: 'launchStandToMove' },
     'walkingBall->standingBall': { duration: 0.42, arcDip: 0.030 },
@@ -962,10 +1029,12 @@ export const Config = {
     'walking->groundBack':  FALL_TO_GROUND_BACK_TRANSITION,
     'jogging->groundBack':  FALL_TO_GROUND_BACK_TRANSITION,
     'running->groundBack':  FALL_TO_GROUND_BACK_TRANSITION,
+    'runningCall->groundBack': FALL_TO_GROUND_BACK_TRANSITION,
     'standing->groundFront': FALL_TO_GROUND_FRONT_TRANSITION,
     'walking->groundFront':  FALL_WALK_TO_GROUND_FRONT_TRANSITION,
     'jogging->groundFront':  FALL_JOG_TO_GROUND_FRONT_TRANSITION,
     'running->groundFront':  FALL_RUN_TO_GROUND_FRONT_TRANSITION,
+    'runningCall->groundFront': FALL_RUN_TO_GROUND_FRONT_TRANSITION,
 
     'standingBall->groundBack':  FALL_TO_GROUND_BACK_TRANSITION,
     'walkingBall->groundBack':   FALL_TO_GROUND_BACK_TRANSITION,
@@ -987,6 +1056,7 @@ export const Config = {
     'walking->walkingBall':   TRAP_IN_MOTION_TRANSITION,
     'jogging->joggingBall':   TRAP_IN_MOTION_TRANSITION,
     'running->runningBall':   TRAP_IN_MOTION_TRANSITION,
+    'runningCall->runningBall': TRAP_IN_MOTION_TRANSITION,
 
     'standingBall->standingControlBall': { duration: 0.42, arcDip: 0.0, customCurve: 'stepBallControl' },
     'standingControlBall->standingBall': { duration: 0.42, arcDip: 0.0, customCurve: 'stepBallControl' },
@@ -995,7 +1065,8 @@ export const Config = {
 
     'standing->standing': {
       ...FIRST_TOUCH_KICK_TRANSITION,
-      tackleVariant: { code: 'TK', label: 'Standing Tackle', duration: 0.44, maxTurnRate: 0.4, strikeStart: 0.22, strikeEnd: 0.54, strikePeak: 0.38 }
+      tackleVariant: { code: 'TK', label: 'Standing Tackle', duration: 0.44, maxTurnRate: 0.4, strikeStart: 0.22, strikeEnd: 0.54, strikePeak: 0.38 },
+      stumbleVariant: { code: 'ST', label: 'Stumble', duration: 1.05, maxTurnRate: 0.0 }
     },
     'walking->walking': {
       ...FIRST_TOUCH_KICK_TRANSITION,
@@ -1004,16 +1075,28 @@ export const Config = {
     'jogging->jogging':       FIRST_TOUCH_KICK_TRANSITION,
     'running->running':       FIRST_TOUCH_RUN_KICK_TRANSITION,
 
-    'standingBall->standing': RELEASE_BALL_TRANSITION,
+    'standingBall->standing': {
+      ...RELEASE_BALL_TRANSITION,
+      stumbleVariant: { code: 'ST', label: 'Stumble', duration: 1.05, maxTurnRate: 0.0 }
+    },
     'walkingBall->walking':   RELEASE_BALL_TRANSITION,
-    'walkingBall->standing':  RELEASE_BALL_TRANSITION,
+    'walkingBall->standing': {
+      ...RELEASE_BALL_TRANSITION,
+      stumbleVariant: { code: 'ST', label: 'Stumble', duration: 1.10, maxTurnRate: 0.0 }
+    },
     'joggingBall->jogging':   RELEASE_BALL_TRANSITION,
     'joggingBall->walking':   RELEASE_BALL_TRANSITION,
-    'joggingBall->standing':  RELEASE_BALL_TRANSITION,
+    'joggingBall->standing': {
+      ...RELEASE_BALL_TRANSITION,
+      stumbleVariant: { code: 'ST', label: 'Stumble', duration: 1.20, maxTurnRate: 0.0 }
+    },
     'runningBall->running':   RELEASE_BALL_TRANSITION,
     'runningBall->jogging':   RELEASE_BALL_TRANSITION,
     'runningBall->walking':   RELEASE_BALL_TRANSITION,
-    'runningBall->standing':  RELEASE_BALL_TRANSITION,
+    'runningBall->standing': {
+      ...RELEASE_BALL_TRANSITION,
+      stumbleVariant: { code: 'ST', label: 'Stumble', duration: 1.30, maxTurnRate: 0.0 }
+    },
 
     'groundBack->standing': { duration: 1.15, arcDip: 0.0, customCurve: 'standUpFromBack', maxTurnRate: 0.0 },
     'groundFront->standing': { duration: 1.55, arcDip: 0.0, customCurve: 'standUpFromFront', maxTurnRate: 0.0 },

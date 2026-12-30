@@ -10,6 +10,7 @@ export class DynamicPoseController {
     this.phase = 0;
     this.transition = null;
     this.onStateChange = onStateChange;
+    this.pendingSoundCues = [];
     this.bodyDimensions = computeBodyDimensions(Config.defaultPhysique);
     this.preferredFoot = 'right';
     this.runSpeedMultiplier = 1.0;
@@ -33,7 +34,9 @@ export class DynamicPoseController {
   }
 
   #getPoseSpeedScale(poseName) {
-    return (poseName === 'running' || poseName === 'runningBall') ? this.runSpeedMultiplier : 1.0;
+    return (poseName === 'running' || poseName === 'runningCall' || poseName === 'runningBall')
+      ? this.runSpeedMultiplier
+      : 1.0;
   }
 
   #getPoseFrequency(poseName) {
@@ -47,7 +50,33 @@ export class DynamicPoseController {
     this.currentPose = poseName;
     this.phase = 0;
     this.transition = null;
+    this.pendingSoundCues = [];
     this.update(0);
+    this.#notifyStateChange();
+  }
+
+  #queuePoseEnterSound(poseName) {
+    const cue = Config.poses[poseName]?.onEnterSound;
+    if (cue && cue.type) {
+      this.pendingSoundCues.push({ ...cue, pose: poseName });
+    }
+  }
+
+  consumeSoundCues() {
+    if (this.pendingSoundCues.length === 0) return [];
+    const out = this.pendingSoundCues;
+    this.pendingSoundCues = [];
+    return out;
+  }
+
+  #completeTransition(toPose, nextPhase) {
+    const changed = toPose !== this.currentPose;
+    this.currentPose = toPose;
+    this.phase = nextPhase;
+    this.transition = null;
+    if (changed) {
+      this.#queuePoseEnterSound(toPose);
+    }
     this.#notifyStateChange();
   }
 
@@ -68,6 +97,7 @@ export class DynamicPoseController {
     if (this.canJumpInPlayground(targetPoseName)) {
       this.currentPose = targetPoseName;
       this.phase = 0;
+      this.#queuePoseEnterSound(targetPoseName);
       this.#notifyStateChange();
       return true;
     }
@@ -101,6 +131,7 @@ export class DynamicPoseController {
     let customCurve = transitionConfig.customCurve || null;
     let maxTurnRateOverride = null;
     let tackleSide = null;
+    let stumbleSide = null;
     let variant = null;
     let variantConfig = null;
     let contactT = 0.5;
@@ -113,7 +144,16 @@ export class DynamicPoseController {
     let flightDuration = 0;
     let jumpApex = 0;
 
-    if (options.variant === 'tackle' && transitionConfig.tackleVariant) {
+    if (options.variant === 'stumble' && transitionConfig.stumbleVariant) {
+      variant = 'stumble';
+      variantConfig = transitionConfig.stumbleVariant;
+      customCurve = 'stumbleToStand';
+      stumbleSide = (options.stumbleSide === 'left' || options.stumbleSide === 'right')
+        ? options.stumbleSide
+        : this.preferredFoot;
+      duration = variantConfig.duration ?? 1.20;
+      maxTurnRateOverride = Number.isFinite(variantConfig.maxTurnRate) ? variantConfig.maxTurnRate : 0.0;
+    } else if (options.variant === 'tackle' && transitionConfig.tackleVariant) {
       variant = 'tackle';
       variantConfig = transitionConfig.tackleVariant;
       customCurve = 'standingTackle';
@@ -236,6 +276,7 @@ export class DynamicPoseController {
       customCurve,
       maxTurnRate: maxTurnRateOverride,
       tackleSide,
+      stumbleSide,
       tackleResolved: false,
       transitionConfig,
       variant,
@@ -271,8 +312,8 @@ export class DynamicPoseController {
    */
   canPromoteLocomotionTransitionToBall() {
     const tr = this.transition;
-    if (!tr || tr.customCurve === 'standingTackle') return false;
-    const map = { standing: 'standingBall', walking: 'walkingBall', jogging: 'joggingBall', running: 'runningBall' };
+    if (!tr || tr.customCurve === 'standingTackle' || tr.customCurve === 'stumbleToStand') return false;
+    const map = { standing: 'standingBall', walking: 'walkingBall', jogging: 'joggingBall', running: 'runningBall', runningCall: 'runningBall' };
     const nextFrom = map[tr.fromPose];
     const nextTo = map[tr.toPose];
     if (!nextFrom || !nextTo || nextFrom === nextTo) return false;
@@ -287,7 +328,7 @@ export class DynamicPoseController {
   promoteLocomotionTransitionToBall() {
     if (!this.canPromoteLocomotionTransitionToBall()) return null;
     const tr = this.transition;
-    const map = { standing: 'standingBall', walking: 'walkingBall', jogging: 'joggingBall', running: 'runningBall' };
+    const map = { standing: 'standingBall', walking: 'walkingBall', jogging: 'joggingBall', running: 'runningBall', runningCall: 'runningBall' };
     const nextFrom = map[tr.fromPose];
     const nextTo = map[tr.toPose];
     const nextCfg = Config.transitions[`${nextFrom}->${nextTo}`];
@@ -496,10 +537,7 @@ export class DynamicPoseController {
         }
 
         if (rawT >= 1) {
-          this.currentPose = tr.toPose;
-          this.phase = isTargetMoving ? tr.livePhase : tr.toPhase;
-          this.transition = null;
-          this.#notifyStateChange();
+          this.#completeTransition(tr.toPose, isTargetMoving ? tr.livePhase : tr.toPhase);
         }
         return kickState;
       }
@@ -515,12 +553,17 @@ export class DynamicPoseController {
           motionState = lerpPoseState(gaitState, motionState, entryEase);
         }
         if (rawT >= 1) {
-          this.currentPose = tr.toPose;
-          this.phase = tr.livePhase;
-          this.transition = null;
-          this.#notifyStateChange();
+          this.#completeTransition(tr.toPose, tr.livePhase);
         }
         return motionState;
+      }
+
+      if (tr.customCurve === 'stumbleToStand') {
+        const stumbleState = this.#evaluateStumbleToStand(fromState, toState, rawT, tr);
+        if (rawT >= 1) {
+          this.#completeTransition(tr.toPose, tr.toPhase);
+        }
+        return stumbleState;
       }
 
       if (tr.customCurve === 'standingTackle') {
@@ -537,10 +580,7 @@ export class DynamicPoseController {
         }
         const tackleState = this.#evaluateStandingTackle(fromState, targetState, rawT, tr);
         if (rawT >= 1) {
-          this.currentPose = tr.toPose;
-          this.phase = isTargetMoving ? tr.livePhase : tr.toPhase;
-          this.transition = null;
-          this.#notifyStateChange();
+          this.#completeTransition(tr.toPose, isTargetMoving ? tr.livePhase : tr.toPhase);
         }
         return tackleState;
       }
@@ -553,10 +593,7 @@ export class DynamicPoseController {
 
         const shiftedState = this.#evaluateShiftGait(rawT, tr, liveFreq);
         if (rawT >= 1) {
-          this.currentPose = tr.toPose;
-          this.phase = tr.livePhase;
-          this.transition = null;
-          this.#notifyStateChange();
+          this.#completeTransition(tr.toPose, tr.livePhase);
         }
         return shiftedState;
       }
@@ -613,10 +650,7 @@ export class DynamicPoseController {
           }
         }
         if (rawT >= 1) {
-          this.currentPose = tr.toPose;
-          this.phase = tr.toPhase;
-          this.transition = null;
-          this.#notifyStateChange();
+          this.#completeTransition(tr.toPose, tr.toPhase);
         }
         return customBlended;
       }
@@ -626,10 +660,7 @@ export class DynamicPoseController {
       blended.pelvisOffsetY -= Math.sin(rawT * Math.PI) * tr.arcDip * this.#getLegScale();
 
       if (rawT >= 1) {
-        this.currentPose = tr.toPose;
-        this.phase = tr.toPhase;
-        this.transition = null;
-        this.#notifyStateChange();
+        this.#completeTransition(tr.toPose, tr.toPhase);
       }
 
       return blended;
@@ -3440,7 +3471,7 @@ export class DynamicPoseController {
     const elbowOscLeft = pose.elbowSwingAmplitude * Math.max(0, Math.sin(phi + Math.PI));
     const elbowOscRight = pose.elbowSwingAmplitude * Math.max(0, Math.sin(phi));
 
-    return {
+    const state = {
       pelvisOffsetY,
       pelvisOffsetX: (pose.pelvisSwayAmplitude * legScale) * swayWave,
       pelvisOffsetZ: 0,
@@ -3450,6 +3481,8 @@ export class DynamicPoseController {
       chestPitch: pose.chestLean,
       chestYaw: -pose.chestYawAmplitude * yawWave,
       headPitch: pose.headPitchCompensation,
+      headYaw: 0,
+      headRoll: 0,
       leftHipPitch: left.hipPitch,
       leftHipRoll: 0.02,
       leftKneePitch: left.kneePitch,
@@ -3471,6 +3504,28 @@ export class DynamicPoseController {
       rightElbowPitch: pose.elbowBaseFlexion + elbowOscRight,
       translationalSpeed: pose.translationalSpeed * legScale * this.#getPoseSpeedScale(poseName)
     };
+
+    // Running Calling (RC): sprint with upright torso, strong-foot arm raised ~45° upward with
+    // gently bent elbow, and head turned ~60° toward the weak-foot side holding a level gaze.
+    if (poseName === 'runningCall') {
+      const isLeftStrong = this.preferredFoot === 'left';
+      const strongSide = isLeftStrong ? 'left' : 'right';
+      const strongSign = isLeftStrong ? 1 : -1;
+      const weakSign = -strongSign; // +1 = left, -1 = right
+      const callBounce = 0.07 * Math.sin(phi);
+
+      state[`${strongSide}ShoulderPitch`] = (pose.callArmShoulderPitch ?? -2.55) + callBounce;
+      state[`${strongSide}ShoulderYaw`] = strongSign * 0.14;
+      state[`${strongSide}ShoulderRoll`] = strongSign * (pose.callArmShoulderRoll ?? 0.30);
+      state[`${strongSide}ElbowPitch`] = (pose.callArmElbowPitch ?? 0.44) + 0.04 * Math.sin(phi);
+
+      // Turn head ~60° toward weak-foot side with compensated pitch/roll so gaze stays level straight ahead
+      state.headYaw = weakSign * (pose.callHeadYaw ?? 1.05) + 0.03 * yawWave;
+      state.headPitch = pose.callHeadPitch ?? -0.22;
+      state.headRoll = weakSign * (pose.callHeadRoll ?? -0.34);
+    }
+
+    return state;
   }
 
   /**
@@ -3664,6 +3719,133 @@ export class DynamicPoseController {
     state[`${weakSide}ShoulderYaw`] = lerp(base[`${weakSide}ShoulderYaw`] || 0, -0.14 * weakSign, lunge);
     state[`${weakSide}ShoulderRoll`] = lerp(base[`${weakSide}ShoulderRoll`], weakSign * 0.58, lunge);
     state[`${weakSide}ElbowPitch`] = lerp(base[`${weakSide}ElbowPitch`], 0.58, lunge);
+
+    return state;
+  }
+
+  /**
+   * Dramatic 3-step semi-lateral near-fall stumble (W/J/R/Wb/Jb/Rb -> S, variant 'stumble' / ST)
+   * triggered when a moving player suffers a foul without falling:
+   *   1. Step 1 (0..28%): sudden semi-lateral forward lurch (~45° forward + sideways torso tilt),
+   *      floppy head pitching downward, loose flailing arms, first rapid deeply bent-knee catch step.
+   *   2. Step 2 (28..58%): peak theatrical off-balance slump with a second rapid bent-knee scramble
+   *      step and wide counterbalance arm fling.
+   *   3. Step 3 (58..100%): wide bracing third step arresting forward/lateral drift and recovering
+   *      cleanly upright into S.
+   */
+  #evaluateStumbleToStand(fromState, toState, t, tr) {
+    const d = this.bodyDimensions;
+    const legScale = d ? (d.hipHeight / REFERENCE_LEG_LENGTH) : 1.0;
+    const isLeftStumble = (tr.stumbleSide || this.preferredFoot) === 'left';
+    const sideSign = isLeftStumble ? 1 : -1; // +1 = lurch toward local +X (left), -1 = local -X (right)
+    const leadSide = isLeftStumble ? 'left' : 'right';   // side falling toward (Steps 1 & 3)
+    const trailSide = isLeftStumble ? 'right' : 'left';  // opposite side (Step 2)
+
+    const clamp01 = (v) => Math.max(0, Math.min(1, v));
+    const bell = (u, a, b) => {
+      if (u <= a || u >= b) return 0;
+      return Math.sin(Math.PI * ((u - a) / (b - a)));
+    };
+
+    const fromSpeed = Math.abs(fromState.translationalSpeed || 0);
+    const speedNorm = Math.min(1, fromSpeed / Math.max(1, (Config.poses.running?.translationalSpeed ?? 6.8) * legScale));
+
+    // Overall stumble envelope: ramps in sharply (0..12%), holds dramatic slump through Steps 1 & 2,
+    // then unrolls smoothly back upright into S during 64..100%.
+    const envIn = smoothstep(clamp01(t / 0.12));
+    const envOut = 1 - smoothstep(clamp01((t - 0.64) / 0.36));
+    const env = envIn * envOut;
+
+    // Peak off-balance wave peaking on Steps 1 & 2
+    const peakSlump = env * (0.78 + 0.22 * bell(t, 0.14, 0.64));
+
+    // 3-step pulses: Step 1 (lead leg 0.04..0.34), Step 2 (trail leg 0.26..0.60), Step 3 (lead brace 0.54..0.88)
+    const s1 = bell(t, 0.02, 0.34);
+    const s2 = bell(t, 0.26, 0.60);
+    const s3 = bell(t, 0.52, 0.90);
+
+    const base = lerpPoseState(fromState, toState, smoothstep(t));
+
+    // Semi-lateral ~45° forward + sideways torso bend (remember +pelvisRoll tilts top toward -X right,
+    // so -sideSign * roll tilts torso INTO the stumble direction!)
+    const pelvisPitch = lerp(base.pelvisPitch, 0.42 + 0.08 * speedNorm, peakSlump);
+    const chestPitch = lerp(base.chestPitch, 0.46 + 0.08 * speedNorm, peakSlump);
+    const pelvisRoll = lerp(base.pelvisRoll || 0, -sideSign * (0.48 + 0.10 * s2), env);
+    const pelvisYaw = lerp(base.pelvisYaw || 0, sideSign * (-0.28 + 0.36 * s2 - 0.22 * s1), env);
+    const chestYaw = lerp(base.chestYaw || 0, sideSign * (0.22 - 0.28 * s2 + 0.18 * s1), env);
+
+    // Floppy head pitching loosely forward/downward with double bob on Steps 1 & 2
+    const headBob = 0.16 * s1 + 0.20 * s2 - 0.06 * s3;
+    const headPitch = lerp(base.headPitch, 0.52 + headBob, env);
+    const headYaw = lerp(base.headYaw || 0, -sideSign * 0.20 * (s1 + s2), env);
+
+    // Deeply lowered pelvis matching the heavily bent knees on Steps 1 & 2, rising cleanly on Step 3
+    const dropPulse = 0.20 + 0.08 * s1 + 0.10 * s2 + 0.04 * s3;
+    const pelvisOffsetY = lerp(base.pelvisOffsetY, -dropPulse * legScale, env);
+
+    // Forward momentum decays across the 3 stumble steps; noticeable lateral lurch on Steps 1 & 2
+    const fwdDecay = 1 - smoothstep(clamp01((t - 0.12) / 0.72));
+    const transSpeed = Math.max(0.85 * legScale * (1 - smoothstep(clamp01((t - 0.45) / 0.40))), fromSpeed * 0.85 * fwdDecay) * (1 - smoothstep(clamp01((t - 0.72) / 0.18)));
+    const latPulse = bell(t, 0.04, 0.74);
+    const lateralSpeed = sideSign * (1.25 + 0.45 * speedNorm) * legScale * latPulse;
+
+    const state = {
+      ...base,
+      pelvisOffsetX: base.pelvisOffsetX || 0,
+      pelvisOffsetY,
+      pelvisOffsetZ: base.pelvisOffsetZ || 0,
+      pelvisPitch,
+      pelvisYaw,
+      pelvisRoll,
+      chestPitch,
+      chestYaw,
+      headPitch,
+      headYaw,
+      translationalSpeed: Math.max(0, transSpeed),
+      lateralSpeed
+    };
+
+    // Lead leg (stumble side): rapid bent-knee catch on Step 1, pushes behind on Step 2, wide recovery brace on Step 3
+    const leadHip = 1.04 * s1 - 0.36 * s2 + 0.70 * s3;
+    const leadKnee = 1.08 * s1 + 0.86 * s2 + 0.74 * s3;
+    const leadRoll = sideSign * (0.34 * s1 + 0.12 * s2 + 0.36 * s3);
+    state[`${leadSide}HipPitch`] = lerp(base[`${leadSide}HipPitch`], leadHip, env);
+    state[`${leadSide}KneePitch`] = lerp(base[`${leadSide}KneePitch`], leadKnee, env);
+    state[`${leadSide}HipRoll`] = lerp(base[`${leadSide}HipRoll`], leadRoll, env);
+    state[`${leadSide}HipYaw`] = 0;
+    state[`${leadSide}HipSwingYaw`] = 0;
+    state[`${leadSide}AnklePitch`] = lerp(base[`${leadSide}AnklePitch`], -0.24 * s1 + 0.28 * s2 - 0.12 * s3, env);
+    state[`${leadSide}AnkleYaw`] = 0;
+    state[`${leadSide}AnkleRoll`] = 0;
+    state[`${leadSide}FlatFootBlend`] = lerp(base[`${leadSide}FlatFootBlend`] ?? 0, s3 > 0.2 ? 0.85 : 0.20, env);
+
+    // Trail leg (opposite side): trails bent on Step 1, rapid high-knee scramble on Step 2, steps cleanly to S on Step 3
+    const trailHip = -0.34 * s1 + 1.12 * s2 - 0.16 * s3;
+    const trailKnee = 0.84 * s1 + 1.12 * s2 + 0.42 * s3;
+    const trailRoll = -sideSign * (0.14 * s1 + 0.24 * s2 + 0.14 * s3);
+    state[`${trailSide}HipPitch`] = lerp(base[`${trailSide}HipPitch`], trailHip, env);
+    state[`${trailSide}KneePitch`] = lerp(base[`${trailSide}KneePitch`], trailKnee, env);
+    state[`${trailSide}HipRoll`] = lerp(base[`${trailSide}HipRoll`], trailRoll, env);
+    state[`${trailSide}HipYaw`] = 0;
+    state[`${trailSide}HipSwingYaw`] = 0;
+    state[`${trailSide}AnklePitch`] = lerp(base[`${trailSide}AnklePitch`], 0.26 * s1 - 0.22 * s2 + 0.10 * s3, env);
+    state[`${trailSide}AnkleYaw`] = 0;
+    state[`${trailSide}AnkleRoll`] = 0;
+    state[`${trailSide}FlatFootBlend`] = lerp(base[`${trailSide}FlatFootBlend`] ?? 0, t > 0.72 ? 0.90 : 0.15, env);
+
+    // Floppy / flailing balance arms (generously abducted to guarantee zero arm-hip clash across all 135 physiques)
+    const armFlop = Math.sin(t * Math.PI * 5.0);
+    // Low-side arm: dangles forward-outward like catching a fall
+    state[`${leadSide}ShoulderPitch`] = lerp(base[`${leadSide}ShoulderPitch`], -0.82 + 0.26 * armFlop, env);
+    state[`${leadSide}ShoulderYaw`] = lerp(base[`${leadSide}ShoulderYaw`] || 0, sideSign * 0.18, env);
+    state[`${leadSide}ShoulderRoll`] = lerp(base[`${leadSide}ShoulderRoll`], sideSign * (0.76 + 0.18 * s2), env);
+    state[`${leadSide}ElbowPitch`] = lerp(base[`${leadSide}ElbowPitch`], 0.44 + 0.18 * s1, env);
+
+    // High-side arm: flings wide & loose for dramatic tightrope counterbalance
+    state[`${trailSide}ShoulderPitch`] = lerp(base[`${trailSide}ShoulderPitch`], -0.34 - 0.34 * armFlop, env);
+    state[`${trailSide}ShoulderYaw`] = lerp(base[`${trailSide}ShoulderYaw`] || 0, -sideSign * 0.20, env);
+    state[`${trailSide}ShoulderRoll`] = lerp(base[`${trailSide}ShoulderRoll`], -sideSign * (1.06 + 0.22 * s2), env);
+    state[`${trailSide}ElbowPitch`] = lerp(base[`${trailSide}ElbowPitch`], 0.52 - 0.14 * armFlop, env);
 
     return state;
   }

@@ -203,26 +203,29 @@ const halfW = 34.0;
   assert.equal(planI.urgent, true);
 
   // Offensive L (Passing Lane): concentric rings (9m / 14m / 20m) + exact angular bisector (Option 1)
+  // Place carrier in own half (u = -0.40) so all 3 support teammates have u < 0 (isolating L from opponent-half D)
   const pLane = new OffballAgentPlanner();
   const pLane2 = new OffballAgentPlanner();
   const pLane3 = new OffballAgentPlanner();
   const savedLaneN = Config.offballAgent.laneSupportCount;
   Config.offballAgent.laneSupportCount = 3;
+  const cLaneU = -0.40;
+  const cLaneMeters = cLaneU * halfL;
   const offTeammates = [
-    { id: 'CAR', posNorm: { u: 0.0, v: 0.0 }, isGk: false, sprintSpeed: 5.25 },
-    { id: 'TM1', posNorm: { u: 6.0 / halfL,  v: 0.0 }, isGk: false, sprintSpeed: 5.25 }, // rank 1 -> 9m ring
-    { id: 'TM2', posNorm: { u: 0.0, v: 16.0 / halfW }, isGk: false, sprintSpeed: 5.25 }, // rank 2 -> 14m ring
-    { id: 'TM3', posNorm: { u: -22.0 / halfL, v: 0.0 }, isGk: false, sprintSpeed: 5.25 } // rank 3 -> 20m ring
+    { id: 'CAR', posNorm: { u: cLaneU, v: 0.0 }, isGk: false, sprintSpeed: 5.25 },
+    { id: 'TM1', posNorm: { u: (cLaneMeters + 6.0) / halfL,  v: 0.0 }, isGk: false, sprintSpeed: 5.25 }, // rank 1 -> 9m ring
+    { id: 'TM2', posNorm: { u: cLaneU, v: 16.0 / halfW }, isGk: false, sprintSpeed: 5.25 }, // rank 2 -> 14m ring
+    { id: 'TM3', posNorm: { u: (cLaneMeters - 22.0) / halfL, v: 0.0 }, isGk: false, sprintSpeed: 5.25 } // rank 3 -> 20m ring
   ];
   // Two opponents at +30 deg and -30 deg around C -> exact bisector between them is 0 deg (halfGap = 30 deg >= 25 deg!)
   const deg30 = Math.PI / 6;
   const offOpps = [
-    { id: 'O1', posNorm: { u: (7.0 * Math.cos(deg30)) / halfL,  v: (7.0 * Math.sin(deg30)) / halfW },  speed: 0, isGk: false },
-    { id: 'O2', posNorm: { u: (7.0 * Math.cos(-deg30)) / halfL, v: (7.0 * Math.sin(-deg30)) / halfW }, speed: 0, isGk: false }
+    { id: 'O1', posNorm: { u: (cLaneMeters + 7.0 * Math.cos(deg30)) / halfL,  v: (7.0 * Math.sin(deg30)) / halfW },  speed: 0, isGk: false },
+    { id: 'O2', posNorm: { u: (cLaneMeters + 7.0 * Math.cos(-deg30)) / halfL, v: (7.0 * Math.sin(-deg30)) / halfW }, speed: 0, isGk: false }
   ];
   const obsLane = {
-    ballNorm: { u: 0, v: 0 }, ballVelNorm: { u: 0, v: 0 },
-    hasTeamPossession: true, ballCarrierNorm: { u: 0, v: 0 },
+    ballNorm: { u: cLaneU, v: 0 }, ballVelNorm: { u: 0, v: 0 },
+    hasTeamPossession: true, ballCarrierNorm: { u: cLaneU, v: 0 },
     formationId: '4-4-2', isGk: false,
     teammates: offTeammates, opponents: offOpps
   };
@@ -235,14 +238,14 @@ const halfW = 34.0;
   assert.equal(pLane2.stateCode, 'L');
   assert.equal(pLane3.stateCode, 'L');
   assert.equal(planL.urgent, false);
-  const r1 = Math.hypot(planL.targetNorm.u * halfL, planL.targetNorm.v * halfW);
-  const r2 = Math.hypot(planL2.targetNorm.u * halfL, planL2.targetNorm.v * halfW);
-  const r3 = Math.hypot(planL3.targetNorm.u * halfL, planL3.targetNorm.v * halfW);
+  const r1 = Math.hypot(planL.targetNorm.u * halfL - cLaneMeters, planL.targetNorm.v * halfW);
+  const r2 = Math.hypot(planL2.targetNorm.u * halfL - cLaneMeters, planL2.targetNorm.v * halfW);
+  const r3 = Math.hypot(planL3.targetNorm.u * halfL - cLaneMeters, planL3.targetNorm.v * halfW);
   assert.ok(Math.abs(r1 - 9.0) < 0.05, `Rank 1 must sit on 9m ring, got ${r1}`);
   assert.ok(Math.abs(r2 - 14.0) < 0.05, `Rank 2 must sit on 14m ring, got ${r2}`);
   assert.ok(Math.abs(r3 - 20.0) < 0.05, `Rank 3 must sit on 20m ring, got ${r3}`);
-  // TM1 at 0 deg between +30 deg and -30 deg must land on exact 0 deg bisector (qv ~ 0, qu ~ +9m)
-  assert.ok(Math.abs(planL.targetNorm.u * halfL - 9.0) < 0.05 && Math.abs(planL.targetNorm.v * halfW) < 0.05,
+  // TM1 at 0 deg between +30 deg and -30 deg must land on exact 0 deg bisector (qv ~ 0, qu ~ cLaneMeters + 9m)
+  assert.ok(Math.abs((planL.targetNorm.u * halfL - cLaneMeters) - 9.0) < 0.05 && Math.abs(planL.targetNorm.v * halfW) < 0.05,
     'Rank 1 must pick exact 0 deg bisector between +/-30 deg opponents');
 
   // If opponents narrow to +/-15 deg (halfGap = 15 deg < 25 deg), TM1 must swing out to the wider open bisector!
@@ -250,18 +253,18 @@ const halfW = 34.0;
   const planLNarrow = pLane.observeAndPlan({
     ...obsLane, roleCode: 'RCM', selfId: 'TM1',
     opponents: [
-      { id: 'O1', posNorm: { u: (4.0 * Math.cos(deg15)) / halfL,  v: (4.0 * Math.sin(deg15)) / halfW },  speed: 0, isGk: false },
-      { id: 'O2', posNorm: { u: (4.0 * Math.cos(-deg15)) / halfL, v: (4.0 * Math.sin(-deg15)) / halfW }, speed: 0, isGk: false }
+      { id: 'O1', posNorm: { u: (cLaneMeters + 4.0 * Math.cos(deg15)) / halfL,  v: (4.0 * Math.sin(deg15)) / halfW },  speed: 0, isGk: false },
+      { id: 'O2', posNorm: { u: (cLaneMeters + 4.0 * Math.cos(-deg15)) / halfL, v: (4.0 * Math.sin(-deg15)) / halfW }, speed: 0, isGk: false }
     ]
   }, fieldOpts);
   assert.equal(pLane.stateCode, 'L');
-  assert.ok(planLNarrow.targetNorm.u * halfL < 0,
+  assert.ok(planLNarrow.targetNorm.u * halfL - cLaneMeters < 0,
     'When forward gap is narrower than laneMinAngleDeg (15 < 25), TM1 must choose the wide open bisector');
 
   // Direct L -> R on pass release toward TM1:
   // (a) with nearby opponents (offOpps ~5m from meet), dynamic time urgency sets urgent === true!
   const planR = pLane.observeAndPlan({
-    ballNorm: { u: 0.5 / halfL, v: 0 }, ballVelNorm: { u: 12.0, v: 0 },
+    ballNorm: { u: (cLaneMeters + 0.5) / halfL, v: 0 }, ballVelNorm: { u: 12.0, v: 0 },
     hasTeamPossession: true, ballCarrierNorm: null,
     formationId: '4-4-2', roleCode: 'RCM', isGk: false, selfId: 'TM1',
     teammates: offTeammates, opponents: offOpps
@@ -271,11 +274,11 @@ const halfW = 34.0;
 
   // (b) with distant opponents (uncontested pass), state R stays urgent === false to save stamina!
   const planROpen = pLane.observeAndPlan({
-    ballNorm: { u: 0.5 / halfL, v: 0 }, ballVelNorm: { u: 12.0, v: 0 },
+    ballNorm: { u: (cLaneMeters + 0.5) / halfL, v: 0 }, ballVelNorm: { u: 12.0, v: 0 },
     hasTeamPossession: true, ballCarrierNorm: null,
     formationId: '4-4-2', roleCode: 'RCM', isGk: false, selfId: 'TM1',
     teammates: offTeammates,
-    opponents: [{ id: 'OFAR', posNorm: { u: -0.6, v: 0.6 }, speed: 0, isGk: false }]
+    opponents: [{ id: 'OFAR', posNorm: { u: 0.6, v: 0.6 }, speed: 0, isGk: false }]
   }, fieldOpts);
   assert.equal(pLane.stateCode, 'R');
   assert.equal(planROpen.urgent, false, 'Uncontested state R (Receive) must stay urgent === false');
@@ -285,18 +288,6 @@ const halfW = 34.0;
   // Carrier back in own half with 2 closer teammates taking L -> LF is rank 3 (eligible for F, not L)
   const ballBack = { u: -0.40, v: 0.0 };
   // Compute LF natural target in 4-4-2 when possessing at ballBack = (-0.40, 0)
-  pFree.observeAndPlan({
-    ballNorm: ballBack, ballVelNorm: { u: 0, v: 0 },
-    hasTeamPossession: true, ballCarrierNorm: ballBack,
-    formationId: '4-4-2', roleCode: 'LF', isGk: false, selfId: 'LF',
-    teammates: [
-      { id: 'CAR', posNorm: ballBack, isGk: false, sprintSpeed: 5.25 },
-      { id: 'CM1', posNorm: { u: -0.30, v: -0.1 }, isGk: false, sprintSpeed: 5.25 },
-      { id: 'CM2', posNorm: { u: -0.30, v:  0.1 }, isGk: false, sprintSpeed: 5.25 },
-      { id: 'LF',  posNorm: { u: 0.30, v: -0.2 }, isGk: false, sprintSpeed: 5.25 }
-    ],
-    opponents: []
-  }, fieldOpts);
   const lfTactic = pFree.observeAndPlan({
     ballNorm: ballBack, ballVelNorm: { u: 0, v: 0 },
     hasTeamPossession: true, ballCarrierNorm: ballBack,
@@ -305,7 +296,7 @@ const halfW = 34.0;
       { id: 'CAR', posNorm: ballBack, isGk: false, sprintSpeed: 5.25 },
       { id: 'CM1', posNorm: { u: -0.30, v: -0.1 }, isGk: false, sprintSpeed: 5.25 },
       { id: 'CM2', posNorm: { u: -0.30, v:  0.1 }, isGk: false, sprintSpeed: 5.25 },
-      { id: 'LF',  posNorm: { u: 0.30, v: -0.2 }, isGk: false, sprintSpeed: 5.25 }
+      { id: 'LF',  posNorm: { u: -0.05, v: -0.2 }, isGk: false, sprintSpeed: 5.25 }
     ],
     opponents: []
   }, fieldOpts).targetNorm;
@@ -314,6 +305,7 @@ const halfW = 34.0;
     { id: 'CAR', posNorm: ballBack, isGk: false, sprintSpeed: 5.25 },
     { id: 'CM1', posNorm: { u: -0.30, v: -0.1 }, isGk: false, sprintSpeed: 5.25 },
     { id: 'CM2', posNorm: { u: -0.30, v:  0.1 }, isGk: false, sprintSpeed: 5.25 },
+    { id: 'RW',  posNorm: { u: lfTactic.u, v: 0.70 }, isGk: false, sprintSpeed: 5.25 }, // wide-open teammate takes D slot so marked LF evaluates F
     { id: 'LF',  posNorm: { ...lfTactic }, isGk: false, sprintSpeed: 5.25 }
   ];
 
@@ -392,6 +384,7 @@ const halfW = 34.0;
       { id: 'CAR', posNorm: ballBack, isGk: false, sprintSpeed: 5.25 },
       { id: 'CM1', posNorm: { u: -0.30, v: -0.1 }, isGk: false, sprintSpeed: 5.25 },
       { id: 'CM2', posNorm: { u: -0.30, v:  0.1 }, isGk: false, sprintSpeed: 5.25 },
+      { id: 'LW',  posNorm: { u: edgeA1.u - 1.0 / halfL, v: -0.50 }, isGk: false, sprintSpeed: 5.25 },
       { id: 'LF',  posNorm: { u: edgeA1.u - 1.0 / halfL, v: edgeA1.v }, isGk: false, sprintSpeed: 5.25 }
     ],
     opponents: [
@@ -2270,29 +2263,38 @@ const halfW = 34.0;
   assert.equal(mrPen.phase, MATCH_PHASES.RESTART_READY);
   assert.equal(readyEv.whistle?.kind, 'ready');
 
-  // CPU taker on PENALTY must shoot (B) toward goal rather than passing!
+  // CPU taker on PENALTY enters dedicated SET_PIECE (SP) intent, locks corner ONCE (no ping-pong even if GK
+  // micro-oscillates around z=0), rotates smoothly if off-angle, and ALWAYS fires B (shoot) at goal!
   const cpuPen = new CpuGamer(3);
   cpuPen.reset(true);
   let penShotFired = false;
-  for (let i = 0; i < 6; i++) {
-    const inp = cpuPen.step(0.02, {
+  let penHeading = Math.PI * 0.5 - 0.55; // start 31 deg off-angle to verify rotation without ping-pong
+  for (let i = 0; i < 15; i++) {
+    const gkOscZ = (i % 2 === 0) ? 0.25 : -0.25; // GK oscillating side-to-side around center!
+    const inp = cpuPen.step(0.10, {
       teamSide: 1, hasTeamPossession: true, teamHasBallControl: true, activeHasBall: true,
       restartLocked: true, restartType: 'PENALTY',
       ballPos: { x: 41.5, y: 0.11, z: 0 }, ballVel: { x: 0, z: 0 },
-      activePlayer: { id: 'A_TK', x: 41.1, z: 0, heading: Math.PI * 0.5, speed: 0, preferredFoot: 'right', isGk: false },
+      activePlayer: { id: 'A_TK', x: 41.1, z: 0, heading: penHeading, speed: 0, preferredFoot: 'right', isGk: false },
       teammates: [
         { id: 'A_TK', x: 41.1, z: 0, vx: 0, vz: 0, isGk: false },
         { id: 'A_TM', x: 31.0, z: 4.0, vx: 0, vz: 0, isGk: false }
       ],
-      opponents: [{ id: 'B_GK', x: 52.0, z: 0.0, vx: 0, vz: 0, isGk: true }],
+      opponents: [{ id: 'B_GK', x: 52.0, z: gkOscZ, vx: 0, vz: 0, isGk: true }],
       fieldLength: 105, fieldWidth: 68
     });
+    assert.equal(cpuPen.intentCode, 'SP', 'Penalty taker must stay in dedicated SET_PIECE (SP) intent');
+    if (inp.hasMove) {
+      const targetH = Math.atan2(inp.moveX, inp.moveZ);
+      const diff = Math.atan2(Math.sin(targetH - penHeading), Math.cos(targetH - penHeading));
+      penHeading += Math.sign(diff) * Math.min(Math.abs(diff), 0.35);
+    }
     if (inp.shoot) {
       penShotFired = true;
       break;
     }
   }
-  assert.equal(penShotFired, true, 'CPU taker on PENALTY must fire B (shoot) at goal');
+  assert.equal(penShotFired, true, 'CPU taker on PENALTY must lock target and fire B (shoot) without oscillating');
 
   // CPU taker on close unblocked FREE_KICK (20 m from goal) must also attempt a direct shot (B)!
   const cpuFkShot = new CpuGamer(3);
@@ -2436,6 +2438,363 @@ const halfW = 34.0;
   assert.equal(computeTvAutoFov(8.5,  W, 34, 22), 28, 'Midpoint of 2nd depth quarter (d=0.375) must linearly interpolate midpoint FOV');
   assert.equal(computeTvAutoFov(0.0,  W, 34, 22), 22, 'Centerline / start of 3rd quarter (d=0.50) must reach tvNarrowFov');
   assert.equal(computeTvAutoFov(-34.0, W, 34, 22), 22, 'Far touchline (d=1.00) must hold tvNarrowFov');
+}
+
+// 22. Theatrical 3-step stumble transition (ST: S/W/J/R/RC/Sb/Wb/Jb/Rb -> S)
+{
+  for (const fromPose of ['standing', 'walking', 'jogging', 'running', 'runningCall', 'standingBall', 'walkingBall', 'joggingBall', 'runningBall']) {
+    const stCtrl = new DynamicPoseController(fromPose);
+    const ok = stCtrl.requestPose('standing', { variant: 'stumble', stumbleSide: 'right' });
+    assert.equal(ok, true, `${fromPose} -> standing (stumble) must start cleanly`);
+    assert.equal(stCtrl.transition?.customCurve, 'stumbleToStand');
+    assert.equal(stCtrl.transition?.maxTurnRate, 0.0);
+    // Mid-stumble sample (~35% progress): strong forward + sideways torso lean and floppy downward head
+    const mid = stCtrl.update(stCtrl.transition.duration * 0.35);
+    assert.ok(mid.pelvisPitch + mid.chestPitch > 0.65, `Expected strong forward torso pitch in ST from ${fromPose}`);
+    assert.ok(Math.abs(mid.pelvisRoll) > 0.35, `Expected strong lateral torso roll in ST from ${fromPose}`);
+    assert.ok(mid.headPitch > 0.35, `Expected floppy forward head pitch in ST from ${fromPose}`);
+    assert.ok(Math.abs(mid.lateralSpeed) > 0.5, `Expected semi-lateral lurch in ST from ${fromPose}`);
+    // Complete transition -> lands in standing
+    stCtrl.update(stCtrl.transition.duration);
+    assert.equal(stCtrl.currentPose, 'standing');
+    assert.equal(stCtrl.isTransitioning(), false);
+  }
+}
+
+// 23. Running Calling pose (RC: runningCall) & R <-> RC / RC -> Rb/S/W/J/GB/GF transitions
+{
+  const rcCtrl = new DynamicPoseController('runningCall');
+  rcCtrl.setPreferredFoot('right');
+  const rcPose = rcCtrl.update(0.05);
+  const rCtrl = new DynamicPoseController('running');
+  const rPose = rCtrl.update(0.05);
+
+  assert.ok(
+    (rcPose.pelvisPitch + rcPose.chestPitch) < (rPose.pelvisPitch + rPose.chestPitch) - 0.20,
+    'RC torso must be noticeably more upright than R'
+  );
+  assert.ok(rcPose.rightShoulderPitch < -2.2, `Strong-side arm must be raised upward (~45°), got ${rcPose.rightShoulderPitch}`);
+  assert.ok(rcPose.rightElbowPitch > 0.25 && rcPose.rightElbowPitch < 0.70, 'Raised arm elbow must be gently bent');
+  assert.ok(rcPose.headYaw > 0.90 && rcPose.headYaw < 1.20, `Head must turn ~60° toward weak-foot (left) side, got ${rcPose.headYaw}`);
+
+  // Left-footed mirror check
+  rcCtrl.setPreferredFoot('left');
+  const rcLeft = rcCtrl.update(0.05);
+  assert.ok(rcLeft.leftShoulderPitch < -2.2, 'Left-footed RC must raise left arm');
+  assert.ok(rcLeft.headYaw < -0.90, 'Left-footed RC must turn head ~60° toward right (weak) side');
+
+  // R <-> RC transitions + declarative onEnterSound ('voice.call') cue on entering RC (silent on reset)
+  assert.equal(rCtrl.requestPose('runningCall'), true, 'R -> RC must transition smoothly');
+  rCtrl.update(0.35);
+  assert.equal(rCtrl.currentPose, 'runningCall');
+  const rcCues = rCtrl.consumeSoundCues();
+  assert.equal(rcCues.length, 1, 'Entering RC via transition must emit one declarative onEnterSound cue');
+  assert.equal(rcCues[0].type, 'voice.call');
+  assert.equal(rCtrl.consumeSoundCues().length, 0, 'consumeSoundCues must drain the cue queue');
+  rCtrl.reset('runningCall');
+  assert.equal(rCtrl.consumeSoundCues().length, 0, 'reset() into RC must remain silent');
+  assert.equal(rCtrl.requestPose('running'), true, 'RC -> R must transition smoothly');
+}
+
+// 24. OffballAgentPlanner state D (Deep Run, D > L, max-1 consensus, target lock, 2.0 s RC poseHint -> R)
+{
+  const halfL = 52.5;
+  const halfW = 34.0;
+  const mkDeepObs = ({ selfId, teammates, opponents, carrierNorm = { u: 0.05, v: 0.0 }, hasPoss = true }) => ({
+    ballNorm: carrierNorm || { u: 0.05, v: 0.0 },
+    ballVelNorm: { u: 0, v: 0, y: 0 },
+    hasTeamPossession: hasPoss,
+    ballCarrierNorm: carrierNorm,
+    formationId: '4-4-2',
+    roleCode: 'RF',
+    isGk: false,
+    selfId,
+    selfNorm: teammates.find((t) => t.id === selfId)?.posNorm || { u: 0.2, v: 0.0 },
+    teammates,
+    opponents
+  });
+
+  // (a) No nearby opponents -> picks straight perpendicular (0 deg, same v) at +20 m, urgent=true, poseHint='call', D > L!
+  const planner1 = new OffballAgentPlanner();
+  const tmOpen = [
+    { id: 'CAR', posNorm: { u: 0.05, v: 0.0 }, isGk: false },
+    { id: 'FW1', posNorm: { u: 0.20, v: 0.10 }, isGk: false }, // closest to carrier -> would be L if not D > L!
+    { id: 'FW2', posNorm: { u: 0.10, v: -0.20 }, isGk: false }
+  ];
+  const oppDeepBack = [
+    { id: 'OGK', posNorm: { u: 0.95, v: 0.0 }, velNorm: { u: 0, v: 0 }, speed: 0, isGk: true },
+    { id: 'OD1', posNorm: { u: 0.85, v: -0.60 }, velNorm: { u: 0, v: 0 }, speed: 0, isGk: false }
+  ];
+  const p1 = planner1.observeAndPlan(mkDeepObs({ selfId: 'FW1', teammates: tmOpen, opponents: oppDeepBack }));
+  assert.equal(planner1.stateCode, 'D', 'Eligible runner in opponent half with open 15 m corridor must enter D (overriding L)');
+  assert.equal(p1.urgent, true, 'Deep Run D must set urgent = true');
+  assert.equal(p1.poseHint, 'call', 'Deep Run D must emit poseHint="call" on entry');
+  const dist20 = Math.hypot((p1.targetNorm.u - 0.20) * halfL, (p1.targetNorm.v - 0.10) * halfW);
+  assert.ok(Math.abs(dist20 - 20.0) < 0.25, `Locked D target must be ~20 m ahead, got ${dist20.toFixed(2)} m`);
+  assert.ok(Math.abs(p1.targetNorm.v - 0.10) < 0.01, 'With no nearby opponents, D must choose exact 0° perpendicular direction');
+
+  // Decentralized max-1 consensus: FW2 sees same field -> must NOT enter D (takes L instead!)
+  const planner2 = new OffballAgentPlanner();
+  const p2 = planner2.observeAndPlan(mkDeepObs({ selfId: 'FW2', teammates: tmOpen, opponents: oppDeepBack }));
+  assert.equal(planner2.stateCode, 'L', 'Second teammate must defer to max-1 consensus winner and fall back to L');
+  assert.equal(p2.poseHint, null);
+
+  // Target lock + 2.0 s RC poseHint window -> drops to null after 2.0 s while staying in D
+  const lockedU = p1.targetNorm.u;
+  const lockedV = p1.targetNorm.v;
+  planner1.tickTimers(1.2);
+  const tmMoved = [
+    { id: 'CAR', posNorm: { u: 0.05, v: 0.0 }, isGk: false },
+    { id: 'FW1', posNorm: { u: 0.34, v: 0.10 }, isGk: false }, // moved ~7.3 m forward
+    { id: 'FW2', posNorm: { u: 0.10, v: -0.20 }, isGk: false }
+  ];
+  const p1Mid = planner1.observeAndPlan(mkDeepObs({ selfId: 'FW1', teammates: tmMoved, opponents: oppDeepBack }));
+  assert.equal(planner1.stateCode, 'D');
+  assert.equal(p1Mid.poseHint, 'call', 'poseHint must stay "call" at t = 1.2 s (< 2.0 s)');
+  assert.ok(Math.abs(p1Mid.targetNorm.u - lockedU) < 1e-6 && Math.abs(p1Mid.targetNorm.v - lockedV) < 1e-6,
+    'D target must remain locked rather than sliding forward');
+
+  planner1.tickTimers(0.9); // t = 2.1 s >= 2.0 s
+  const p1Late = planner1.observeAndPlan(mkDeepObs({ selfId: 'FW1', teammates: tmMoved, opponents: oppDeepBack }));
+  assert.equal(planner1.stateCode, 'D', 'Runner must stay in D after 2.0 s until reaching target');
+  assert.equal(p1Late.poseHint, null, 'poseHint must clear to null after 2.0 s (RC -> R)');
+
+  // Arrival exit (< 1.5 m from locked target) + cooldown prevents immediate re-entry
+  const tmArrived = [
+    { id: 'CAR', posNorm: { u: 0.05, v: 0.0 }, isGk: false },
+    { id: 'FW1', posNorm: { u: lockedU - 0.01, v: lockedV }, isGk: false },
+    { id: 'FW2', posNorm: { u: 0.10, v: -0.20 }, isGk: false }
+  ];
+  const p1Done = planner1.observeAndPlan(mkDeepObs({ selfId: 'FW1', teammates: tmArrived, opponents: oppDeepBack }));
+  assert.notEqual(planner1.stateCode, 'D', 'D must exit upon arriving within 1.5 m of locked target');
+  assert.equal(p1Done.poseHint, null);
+
+  // (b) Opponent directly ahead at 10 m -> avoids blocked 0° cone and picks clearer angled corridor
+  const plannerAng = new OffballAgentPlanner();
+  const oppCenterBlock = [
+    { id: 'OGK', posNorm: { u: 0.95, v: 0.0 }, velNorm: { u: 0, v: 0 }, speed: 0, isGk: true },
+    { id: 'OD_BLK', posNorm: { u: 0.20 + 10 / halfL, v: 0.10 }, velNorm: { u: 0, v: 0 }, speed: 0, isGk: false },
+    { id: 'OD_R',   posNorm: { u: 0.20 + 12 / halfL, v: 0.10 + 7 / halfW }, velNorm: { u: 0, v: 0 }, speed: 0, isGk: false }
+  ];
+  const pAng = plannerAng.observeAndPlan(mkDeepObs({
+    selfId: 'FW1',
+    teammates: tmOpen.slice(0, 2),
+    opponents: oppCenterBlock
+  }));
+  assert.equal(plannerAng.stateCode, 'D');
+  assert.ok(pAng.targetNorm.v < 0.0, 'When opponents block straight and +v side, D must angle cleanly into open -v corridor');
+
+  // (c) PlayerController poseHint='call' -> J->RC, fallback S->R->RC, and RC->R when hint clears
+  const makeMockMannequin = (startPose) => {
+    const pc = new DynamicPoseController(startPose);
+    return {
+      heading: 0,
+      rootPosition: { x: 0, y: 0, z: 0 },
+      poseController: pc,
+      stamina: 3,
+      agility: 3,
+      strength: 3,
+      technique: 3,
+      preferredFoot: 'right',
+      spawnConfig: { id: 'M_CALL' }
+    };
+  };
+
+  // J -> RC directly
+  const mJog = makeMockMannequin('jogging');
+  const pCtrlJog = new PlayerController(mJog);
+  pCtrlJog.update(0.016, { moveX: 0, moveZ: 1, moveMag: 1, hasMove: true, sprint: true, pass: false, shoot: false, poseHint: 'call' }, false, null);
+  assert.equal(mJog.poseController.transition?.toPose, 'runningCall', 'J + sprint + poseHint="call" must transition directly J -> RC');
+  mJog.poseController.update(0.40);
+  assert.equal(mJog.poseController.currentPose, 'runningCall');
+
+  // Clearing poseHint -> RC -> R smoothly
+  pCtrlJog.update(0.016, { moveX: 0, moveZ: 1, moveMag: 1, hasMove: true, sprint: true, pass: false, shoot: false, poseHint: null }, false, null);
+  assert.equal(mJog.poseController.transition?.toPose, 'running', 'Clearing poseHint must transition RC -> R');
+
+  // S -> R fallback -> RC (since S->RC does not exist directly)
+  const mStand = makeMockMannequin('standing');
+  const pCtrlStand = new PlayerController(mStand);
+  pCtrlStand.update(0.016, { moveX: 0, moveZ: 1, moveMag: 1, hasMove: true, sprint: true, pass: false, shoot: false, poseHint: 'call' }, false, null);
+  assert.equal(mStand.poseController.transition?.toPose, 'running', 'From S without direct S->RC, PlayerController must fall back to base R first');
+  mStand.poseController.update(0.55);
+  assert.equal(mStand.poseController.currentPose, 'running');
+  pCtrlStand.update(0.016, { moveX: 0, moveZ: 1, moveMag: 1, hasMove: true, sprint: true, pass: false, shoot: false, poseHint: 'call' }, false, null);
+  assert.equal(mStand.poseController.transition?.toPose, 'runningCall', 'Once in R, poseHint="call" must promote R -> RC');
+
+  // (d) Match-restart disabledStates gating in OffballAgentPlanner:
+  //     - Post-goal KICKOFF (only T enabled) suppresses D/L/B/I/M/R/F -> stays T
+  //     - Opponent restart (B, I, D disabled) suppresses B & I while allowing M/T
+  const pGate = new OffballAgentPlanner();
+  pGate.observeAndPlan(mkDeepObs({ selfId: 'FW1', teammates: tmOpen, opponents: oppDeepBack }), {
+    disabledStates: new Set(['B', 'C', 'I', 'M', 'R', 'D', 'L', 'F'])
+  });
+  assert.equal(pGate.stateCode, 'T', 'Post-goal KICKOFF (all non-T disabled) must stay strictly in T');
+
+  const pDefGate = new OffballAgentPlanner();
+  const defRestartObs = {
+    ballNorm: { u: -0.5, v: 0.0 },
+    ballVelNorm: { u: 0, v: 0, y: 0 },
+    hasTeamPossession: false,
+    ballCarrierNorm: { u: -0.5, v: 0.0 },
+    formationId: '4-4-2',
+    roleCode: 'LCB',
+    isGk: false,
+    selfId: 'D1',
+    selfNorm: { u: -0.55, v: 0.05 },
+    teammates: [{ id: 'D1', posNorm: { u: -0.55, v: 0.05 }, isGk: false }],
+    opponents: [
+      { id: 'O_TAKER', posNorm: { u: -0.5, v: 0.0 }, velNorm: { u: 0, v: 0 }, speed: 0, isGk: false },
+      { id: 'O_ATT',   posNorm: { u: -0.60, v: 0.10 }, velNorm: { u: 0, v: 0 }, speed: 0, isGk: false }
+    ]
+  };
+  pDefGate.observeAndPlan(defRestartObs, { disabledStates: new Set(['B', 'I', 'D']) });
+  assert.equal(pDefGate.stateCode, 'M', 'On opponent restart with B/I/D disabled, defender must skip B and mark attacker in M');
+  pDefGate.observeAndPlan({
+    ...defRestartObs,
+    ballNorm: { u: -0.1, v: 0.0 },
+    ballCarrierNorm: null,
+    opponents: [{ id: 'O_TAKER', posNorm: { u: -0.1, v: 0.0 }, velNorm: { u: 0, v: 0 }, speed: 0, isGk: false }]
+  }, {
+    disabledStates: new Set(['B', 'I', 'D'])
+  });
+  assert.equal(pDefGate.stateCode, 'T', 'On opponent restart with B/I/D disabled and free ball, defender must skip I and fall back to T');
+}
+
+// 25. Dual feet/lead pass assist (PlayerController) & running-line through-balls (low-lead & high-lead in CpuGamer Pa)
+{
+  const kickerPos = { x: 0, z: 0 };
+  const runner = { id: 'RW1', x: 10.0, z: 6.0, vx: 6.8, vz: 0.0, heading: Math.PI * 0.5, isBraking: false, isGk: false, height: 1.80 };
+
+  // (a) computeAssistedKickHeading: aiming at feet with short speed locks onto 'feet'
+  const angFeet = Math.atan2(runner.x - kickerPos.x, runner.z - kickerPos.z);
+  const assistFeet = computeAssistedKickHeading({
+    action: 'pass',
+    rawHeading: angFeet + 0.04,
+    lockedHeading: angFeet,
+    kickerPos,
+    totalSpeed: 13.8,
+    elevRad: 0.02,
+    loftFactor: 0.0,
+    technique: 5,
+    teammates: [runner]
+  });
+  assert.equal(assistFeet.isLead, false, 'Short pass aimed at teammate must lock onto feet');
+  assert.ok(Math.abs(assistFeet.targetDist - Math.hypot(10, 6)) < 1.8, `Feet pass targetDist must stay near runner (~11.7m), got ${assistFeet.targetDist}`);
+
+  // (b) computeAssistedKickHeading: aiming ahead on running line (x~17, z=6) with firm ground speed locks onto 'lead'
+  //     instead of pulling aim & power back toward runner's current heels!
+  const angLead = Math.atan2(17.0 - kickerPos.x, 6.0 - kickerPos.z);
+  const assistLead = computeAssistedKickHeading({
+    action: 'pass',
+    rawHeading: angLead,
+    lockedHeading: angLead,
+    kickerPos,
+    totalSpeed: 20.5,
+    elevRad: 0.0,
+    loftFactor: 0.0,
+    technique: 5,
+    teammates: [runner]
+  });
+  assert.equal(assistLead.isLead, true, 'Firm pass aimed ahead along running line must lock onto running-line lead candidate');
+  assert.ok(assistLead.targetDist > 15.0, `Lead pass must target well ahead of runner (>15m vs 11.7m feet), got ${assistLead.targetDist.toFixed(2)}m`);
+  assert.ok(
+    Math.abs(assistLead.heading - angLead) < Math.abs(assistLead.heading - angFeet),
+    'Lead pass assist must NOT yank heading back toward runner heels'
+  );
+
+  // (c) High lofted pass aimed ahead of a sprinting winger 24 m away -> locks onto aerial 'lead'
+  const farRunner = { id: 'LW1', x: 24.0, z: 14.0, vx: 6.8, vz: 0.0, heading: Math.PI * 0.5, isBraking: false, isGk: false, height: 1.80 };
+  const angHighLead = Math.atan2(39.0 - kickerPos.x, 14.0 - kickerPos.z);
+  const assistHighLead = computeAssistedKickHeading({
+    action: 'pass',
+    rawHeading: angHighLead,
+    lockedHeading: angHighLead,
+    kickerPos,
+    totalSpeed: 30.0,
+    elevRad: (24 * Math.PI) / 180,
+    loftFactor: 1.0,
+    maxSpeed: 44.0,
+    technique: 5,
+    teammates: [farRunner]
+  });
+  assert.equal(assistHighLead.isLead, true, 'High lofted pass aimed ahead of sprinting winger must select aerial lead candidate');
+  assert.ok(assistHighLead.targetDist > 34.0, `Aerial lead targetDist must be > 34m, got ${assistHighLead.targetDist.toFixed(2)}m`);
+
+  // (d) CpuGamer Pa selects running-line low through-ball ahead of sprinting teammate when heels are marked
+  //     and rejects it when a defender already covers the meeting point Q!
+  const rwFeetAng = Math.atan2(7.0, 7.0);
+  const mkThroughObs = (opponents) => ({
+    teamSide: 1,
+    hasTeamPossession: true,
+    teamHasBallControl: true,
+    activeHasBall: true,
+    ballPos: { x: 0, y: 0.11, z: 0 },
+    ballVel: { x: 0, z: 0 },
+    activePlayer: { id: 'CM1', x: 0, z: 0, heading: Math.atan2(16.0, 7.0), speed: 1.0, preferredFoot: 'right', technique: 4, isGk: false },
+    teammates: [
+      { id: 'CM1', x: 0, z: 0, vx: 1.0, vz: 0, heading: Math.atan2(16.0, 7.0), isGk: false, isBraking: false },
+      { id: 'RW1', x: 7.0, z: 7.0, vx: 6.8, vz: 0, heading: Math.PI * 0.5, isGk: false, isBraking: false, height: 1.80 }
+    ],
+    opponents,
+    fieldLength: 105,
+    fieldWidth: 68
+  });
+
+  // Marker right on RW1's touchline flank blocks feet-pass (s_open ~ 0) while leaving inside through-ball corridor open.
+  // O_PRESS at 1.9 m behind passer (< holdLoftMinOppDist 2.2 m) forces a LOW ground through-ball!
+  const cpuThrough = new CpuGamer(4);
+  cpuThrough.reset(true);
+  const obsOpenThrough = mkThroughObs([
+    { id: 'O_PRESS', x: -1.8, z: -0.6, vx: 0, vz: 0, isGk: false },
+    { id: 'O_MARK',  x:  6.2, z:  8.2, vx: 0, vz: 0, heading: Math.PI * 0.5, isGk: false }
+  ]);
+  cpuThrough.step(0.02, obsOpenThrough);
+  const outOpen = cpuThrough.step(0.45, obsOpenThrough);
+  assert.equal(cpuThrough.actuatorCode, 'Pa', 'CPU must choose Pa into open running corridor when runner heels are marked');
+  // Low through-ball stick aims forward along corridor, well ahead of RW1's current (7, 7) angle (0.79 -> ~1.16 rad)
+  const chosenAng = Math.atan2(outOpen.moveX, outOpen.moveZ);
+  assert.ok(chosenAng > rwFeetAng + 0.18, `Low through-ball aim angle (${chosenAng.toFixed(2)}) must lead well ahead of feet (${rwFeetAng.toFixed(2)})`);
+
+  // (e) With space to loft (O_PRESS >= 2.2 m away) and a midfielder blocking low passes, CPU selects HIGH-LEAD over the top!
+  const cpuHighThrough = new CpuGamer(4);
+  cpuHighThrough.reset(true);
+  const obsHighThrough = {
+    ...mkThroughObs([
+      { id: 'O_PRESS', x: -3.0, z: -1.0, vx: 0, vz: 0, isGk: false },
+      { id: 'O_MID',   x:  7.0, z:  2.0, vx: 0, vz: 0, isGk: false },
+      { id: 'O_MARK',  x:  6.2, z:  8.2, vx: 0, vz: 0, heading: Math.PI * 0.5, isGk: false }
+    ]),
+    activePlayer: { id: 'CM1', x: 0, z: 0, heading: Math.atan2(25.0, 7.0), speed: 1.0, preferredFoot: 'right', technique: 4, isGk: false }
+  };
+  let highLeadFired = false;
+  let highLeadPulledBack = false;
+  for (let i = 0; i < 14; i++) {
+    const outH = cpuHighThrough.step(0.05, obsHighThrough);
+    if (outH.pass) {
+      highLeadFired = true;
+      const h = obsHighThrough.activePlayer.heading;
+      if (outH.moveX * Math.sin(h) + outH.moveZ * Math.cos(h) < -0.2) {
+        highLeadPulledBack = true;
+      }
+      break;
+    }
+  }
+  assert.equal(highLeadFired, true, 'CPU must fire high-lead Pa over the top when low lane is blocked and loft space is open');
+  assert.equal(highLeadPulledBack, true, 'High-lead Pa must pull stick opposite to heading for aerial loft');
+
+  // (f) Put opponent defenders covering the future meeting corridor (16..24, 7) -> arrival race rejects through-ball!
+  const cpuBlockedThrough = new CpuGamer(4);
+  cpuBlockedThrough.reset(true);
+  const obsBlockedThrough = mkThroughObs([
+    { id: 'O_PRESS',  x: -1.8, z: -0.6, vx: 0, vz: 0, isGk: false },
+    { id: 'O_MARK',   x:  6.2, z:  8.2, vx: 0, vz: 0, heading: Math.PI * 0.5, isGk: false },
+    { id: 'O_COVER',  x: 16.0, z:  7.0, vx: 0, vz: 0, isGk: false },
+    { id: 'O_COVER2', x: 22.0, z:  7.0, vx: 0, vz: 0, isGk: false }
+  ]);
+  cpuBlockedThrough.step(0.02, obsBlockedThrough);
+  cpuBlockedThrough.step(0.45, obsBlockedThrough);
+  assert.notEqual(cpuBlockedThrough.actuatorCode, 'Pa', 'CPU must reject running-line through-ball when defenders cover Q');
 }
 
 console.log('[PASS] Gameplay, ParamRegistry, goal physics & OffballAgent/CpuGamer/MatchRules/Tackle/Formations unit tests OK');

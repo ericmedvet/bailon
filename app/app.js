@@ -38,12 +38,14 @@ export class SimulationApp {
     this.activeTab = null;
 
     this.mannequins = Config.mannequins.map((spawnCfg) => {
-      return new Mannequin(
+      const m = new Mannequin(
         this.sceneRenderer.scene,
         this.physicsWorld,
         spawnCfg,
         (stateSummary) => this.#notifyPoseStateChange(stateSummary)
       );
+      m.onSoundEvent = (evt) => this.soundEngine.emit(evt);
+      return m;
     });
 
     this.ball = new Ball(this.sceneRenderer.scene, this.physicsWorld);

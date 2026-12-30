@@ -1,6 +1,16 @@
 import { TWO_PI, lerp } from './math.js';
 import { Config } from './config.js';
 
+/**
+ * Declarative mapping from base locomotion pose + optional semantic `poseHint`
+ * to a compatible specialized pose variant (e.g., running + 'call' -> runningCall).
+ */
+export const POSE_HINT_OVERRIDES = {
+  running: {
+    call: 'runningCall'
+  }
+};
+
 function wrapPlayerAngle(angle) {
   let a = angle;
   while (a > Math.PI) a -= TWO_PI;
@@ -187,7 +197,8 @@ export function solveIdealPassSpeed(
   loftFactor = 0,
   minSpeed = 6.5,
   maxSpeed = 22.0,
-  targetHeight = 1.80
+  targetHeight = 1.80,
+  groundDistMult = 1.12
 ) {
   const d = Math.max(0.5, Number(targetDist) || 0.5);
   const loBound = Math.max(1.0, Number(minSpeed) || 6.5);
@@ -205,9 +216,10 @@ export function solveIdealPassSpeed(
     return lerp(est.totalDist, est.descendCatchDist, aerialWeight);
   };
 
+  const gMult = Math.max(0.95, Math.min(1.25, Number(groundDistMult) || 1.12));
   const desiredDist = isAerial
-    ? lerp(d * 1.12, d * 1.00, aerialWeight)
-    : d * 1.12;
+    ? lerp(d * gMult, d * 1.00, aerialWeight)
+    : d * gMult;
 
   if (evalEffectiveDist(loBound) >= desiredDist) return loBound;
   if (evalEffectiveDist(hiBound) <= desiredDist) return hiBound;
@@ -322,7 +334,9 @@ export function computeAssistedKickHeading({
   maxSpeed = Config.player?.passMaxSpeed ?? 22.0,
   technique = Config.sport?.defaultTechnique ?? 3,
   teammates = [],
-  targetGoal = null
+  targetGoal = null,
+  fieldLength = Config.fullField?.length ?? 105,
+  fieldWidth = Config.fullField?.width ?? 68
 }) {
   const pCfg = Config.player || {};
   const fix = computeAimAssistFixFactor(technique);
@@ -336,8 +350,9 @@ export function computeAssistedKickHeading({
   if (action === 'pass') {
     const coneDeg = Math.max(0, pCfg.passAssistConeDeg ?? 40);
     const coneRad = (coneDeg * Math.PI) / 180;
-    const est = estimatePassDistance(totalSpeed, elevRad);
-    const estDist = est.totalDist;
+    const isAerial = elevRad > 0.06 && loftFactor > 0.12;
+    const est = estimatePassDistance(totalSpeed, elevRad, Config.ball?.freePhysics || {}, isAerial ? 0.86 : null);
+    const estDist = (isAerial && est.descendCatchDist > 0.5) ? est.descendCatchDist : est.totalDist;
 
     if (coneRad <= 1e-4 || (fix <= 1e-4 && powerFix <= 1e-4) || !teammates || teammates.length === 0) {
       return {
@@ -346,6 +361,7 @@ export function computeAssistedKickHeading({
         assisted: false,
         powerAssisted: false,
         elevAssisted: false,
+        isLead: false,
         elevRad,
         speed: totalSpeed,
         targetId: null,
@@ -355,21 +371,45 @@ export function computeAssistedKickHeading({
     }
 
     const dScale = Math.max(8.0, estDist);
+    const halfL = Math.max(10.0, (Number(fieldLength) || 105) * 0.5);
+    const halfW = Math.max(8.0, (Number(fieldWidth) || 68) * 0.5);
+
     let best = null;
+    const evalCandidate = (tm, cx, cz, isLead) => {
+      const dx = cx - kickerPos.x;
+      const dz = cz - kickerPos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= 0.5) return;
+      const ang = Math.atan2(dx, dz);
+      const errAng = Math.abs(wrapPlayerAngle(ang - rawHeading));
+      if (errAng > coneRad) return;
+
+      const normAng = errAng / coneRad;
+      const normDist = Math.abs(dist - estDist) / dScale;
+      const cost = 0.65 * normAng + 0.35 * normDist;
+      if (!best || cost < best.cost - 1e-6) {
+        best = {
+          id: tm.id ?? null,
+          ang,
+          dist,
+          cost,
+          isLead,
+          height: Number.isFinite(tm.height) ? tm.height : (Number.isFinite(tm.totalHeight) ? tm.totalHeight : 1.80)
+        };
+      }
+    };
+
     for (const tm of teammates) {
       const baseX = tm.x ?? tm.pos?.x ?? 0;
       const baseZ = tm.z ?? tm.pos?.z ?? 0;
       const rawDist = Math.hypot(baseX - kickerPos.x, baseZ - kickerPos.z);
       if (rawDist <= 0.5) continue;
 
-      // Conservative velocity-lead from observable velocity (vx, vz):
-      // - Skips lead if teammate is braking to stop (isBraking).
-      // - Strongly damps lead when teammate is retreating away from the kicker (prevents kicking
-      //   behind a back-turned player who stops/pivots to receive!).
-      // - Caps lead horizon <= 0.24 s and displacement <= 1.10 m so passes land on stride, not 2-3 m past.
       const tvx = tm.vx ?? 0;
       const tvz = tm.vz ?? 0;
       const tSpeed = Math.hypot(tvx, tvz);
+
+      // Candidate 1 ("feet"): conservative braking-safe stride lead around current position
       let tx = baseX;
       let tz = baseZ;
       if (!tm.isBraking && tSpeed > 0.25) {
@@ -381,26 +421,18 @@ export function computeAssistedKickHeading({
         tx = baseX + (tvx / tSpeed) * leadDist;
         tz = baseZ + (tvz / tSpeed) * leadDist;
       }
+      evalCandidate(tm, tx, tz, false);
 
-      const dx = tx - kickerPos.x;
-      const dz = tz - kickerPos.z;
-      const dist = Math.hypot(dx, dz);
-      if (dist <= 0.5) continue;
-      const ang = Math.atan2(dx, dz);
-      const errAng = Math.abs(wrapPlayerAngle(ang - rawHeading));
-      if (errAng > coneRad) continue;
-
-      const normAng = errAng / coneRad;
-      const normDist = Math.abs(dist - estDist) / dScale;
-      const cost = 0.65 * normAng + 0.35 * normDist;
-      if (!best || cost < best.cost - 1e-6) {
-        best = {
-          id: tm.id ?? null,
-          ang,
-          dist,
-          cost,
-          height: Number.isFinite(tm.height) ? tm.height : (Number.isFinite(tm.totalHeight) ? tm.totalHeight : 1.80)
-        };
+      // Candidate 2 ("lead" / running-line through-ball): active for non-GK runners (J/R/RC) across
+      // forward running horizons [0.85..2.65 s] so aiming ahead into their corridor locks cleanly onto
+      // the through-ball intercept point instead of pulling angle & power back onto their heels!
+      if (!tm.isGk && !tm.isBraking && tSpeed >= 2.8) {
+        for (const tCand of [0.85, 1.30, 1.75, 2.20, 2.65]) {
+          const qx = Math.max(-halfL + 1.5, Math.min(halfL - 1.5, baseX + tvx * tCand));
+          const qz = Math.max(-halfW + 1.5, Math.min(halfW - 1.5, baseZ + tvz * tCand));
+          if (Math.hypot(qx - baseX, qz - baseZ) < 2.5) continue;
+          evalCandidate(tm, qx, qz, true);
+        }
       }
     }
 
@@ -411,6 +443,7 @@ export function computeAssistedKickHeading({
         assisted: false,
         powerAssisted: false,
         elevAssisted: false,
+        isLead: false,
         elevRad,
         speed: totalSpeed,
         targetId: null,
@@ -426,7 +459,8 @@ export function computeAssistedKickHeading({
     let powerAssisted = false;
     if (powerFix > 1e-4) {
       const hiSpeed = Math.max(maxSpeed, totalSpeed);
-      const idealSpeed = solveIdealPassSpeed(best.dist, elevRad, loftFactor, minSpeed, hiSpeed, best.height);
+      const groundDistMult = best.isLead ? 1.03 : 1.12;
+      const idealSpeed = solveIdealPassSpeed(best.dist, elevRad, loftFactor, minSpeed, hiSpeed, best.height, groundDistMult);
       finalSpeed = Math.max(minSpeed, Math.min(hiSpeed, totalSpeed + powerFix * (idealSpeed - totalSpeed)));
       powerAssisted = true;
     }
@@ -437,6 +471,7 @@ export function computeAssistedKickHeading({
       assisted: fix > 1e-4,
       powerAssisted,
       elevAssisted: false,
+      isLead: Boolean(best.isLead),
       elevRad,
       speed: finalSpeed,
       targetId: best.id,
@@ -1040,7 +1075,10 @@ export class PlayerController {
       currentPose === 'groundFront' ||
       activePoseName === 'groundBack' ||
       activePoseName === 'groundFront';
-    const isRunning = activePoseName === 'running' || activePoseName === 'runningBall';
+    const isRunning =
+      activePoseName === 'running' ||
+      activePoseName === 'runningCall' ||
+      activePoseName === 'runningBall';
     const isJogging = activePoseName === 'jogging' || activePoseName === 'joggingBall';
     const isWalking = activePoseName === 'walking' || activePoseName === 'walkingBall';
     const isReleasing = ctrl.transition && (
@@ -1208,19 +1246,28 @@ export class PlayerController {
       currentPose === 'standing' ||
       currentPose === 'walking' ||
       currentPose === 'jogging' ||
-      currentPose === 'running';
+      currentPose === 'running' ||
+      currentPose === 'runningCall';
 
     // Helper: resolve an upright no-ball pose ready to strike a first-touch kick immediately,
     // cleanly completing any in-progress locomotion transition (S<->W<->J<->R) so an armed receiver
     // NEVER lets a close pass sail through while mid-transition!
     const resolveFirstTouchStrikePose = () => {
       if (!ctrl.isTransitioning()) {
-        return canFirstTouchNow ? currentPose : null;
+        if (!canFirstTouchNow) return null;
+        if (currentPose === 'runningCall') {
+          const savedPhase = ctrl.phase;
+          ctrl.reset('running');
+          ctrl.phase = savedPhase;
+          return 'running';
+        }
+        return currentPose;
       }
       if (typeof ctrl.canPromoteLocomotionTransitionToBall === 'function' && ctrl.canPromoteLocomotionTransitionToBall()) {
         const tr = ctrl.transition;
         const prog = tr.duration > 0 ? (tr.elapsed / tr.duration) : 1;
-        const snapPose = prog >= 0.5 ? tr.toPose : tr.fromPose;
+        let snapPose = prog >= 0.5 ? tr.toPose : tr.fromPose;
+        if (snapPose === 'runningCall') snapPose = 'running';
         const savedPhase = tr.livePhase ?? ctrl.phase;
         ctrl.reset(snapPose);
         ctrl.phase = savedPhase;
@@ -1341,7 +1388,8 @@ export class PlayerController {
         activePoseName === 'standing' ||
         activePoseName === 'walking' ||
         activePoseName === 'jogging' ||
-        activePoseName === 'running';
+        activePoseName === 'running' ||
+        activePoseName === 'runningCall';
       const autoFireRange = Math.max(1.15, pCfg.firstTouchAutoFireRange ?? 1.15);
       const inFirstTouchWindow = Boolean(
         canArmFirstTouchPose &&
@@ -1583,7 +1631,10 @@ export class PlayerController {
       const diff = wrapPlayerAngle(targetHeading - m.heading);
       // During transitions, angular turn rate is governed by the ORIGIN pose (currentPose):
       // e.g. S->J/R keeps standing pivot agility while R->J/W/S retains sprint turning inertia.
-      const originRunning = currentPose === 'running' || currentPose === 'runningBall';
+      const originRunning =
+        currentPose === 'running' ||
+        currentPose === 'runningCall' ||
+        currentPose === 'runningBall';
       const originJogging = currentPose === 'jogging' || currentPose === 'joggingBall';
       const originWalking = currentPose === 'walking' || currentPose === 'walkingBall';
 
@@ -1595,19 +1646,24 @@ export class PlayerController {
       }
 
       // Universal stop-and-pivot on sharp direction reversals (> reverseStopAngleDeg) while jogging or
-      // sprinting (J/Jb/R/Rb): automatically brakes cleanly to S/Sb, then immediately relaunches using
+      // sprinting (J/Jb/R/RC/Rb): automatically brakes cleanly to S/Sb, then immediately relaunches using
       // S/Sb's fast standing pivot turn rate (identical for human-gamer, cpu-gamer, and offball-agent).
       const reverseStopRad = ((pCfg.reverseStopAngleDeg ?? 120) * Math.PI) / 180;
       const shouldBrakeToPivot = (originJogging || originRunning) && Math.abs(diff) > reverseStopRad;
 
       const canSprint = input.sprint && !this.isExhausted;
-      const desiredPose = shouldBrakeToPivot
+      const poseHint = input.poseHint || options?.poseHint || null;
+      const baseDesiredPose = shouldBrakeToPivot
         ? (hasBall ? 'standingBall' : 'standing')
         : (canSprint
           ? (hasBall ? 'runningBall' : 'running')
           : (moveMag > jogThreshold
             ? (hasBall ? 'joggingBall' : 'jogging')
             : (hasBall ? 'walkingBall' : 'walking')));
+      const variantPose = (poseHint && POSE_HINT_OVERRIDES[baseDesiredPose]?.[poseHint]) || null;
+      const desiredPose = (variantPose && (currentPose === variantPose || ctrl.canTransitionTo(variantPose)))
+        ? variantPose
+        : baseDesiredPose;
 
       if (!ctrl.isTransitioning() && currentPose !== desiredPose && ctrl.canTransitionTo(desiredPose)) {
         ctrl.requestPose(desiredPose);
@@ -1699,7 +1755,9 @@ export class PlayerController {
         maxSpeed: maxPassSpeed,
         technique: m.technique,
         teammates: kickContext.teammates || [],
-        targetGoal: kickContext.targetGoal || null
+        targetGoal: kickContext.targetGoal || null,
+        fieldLength: kickContext.fieldLength,
+        fieldWidth: kickContext.fieldWidth
       });
       launchHeading = assist.heading;
       launchSpeed = assist.speed ?? totalSpeed;

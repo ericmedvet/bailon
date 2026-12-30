@@ -68,6 +68,9 @@ for (const { hKey, prop } of [
     if (trCfg.tackleVariant) {
       optionSets.push({ variant: 'tackle' });
     }
+    if (trCfg.stumbleVariant) {
+      optionSets.push({ variant: 'stumble' });
+    }
 
     for (const opts of optionSets) {
       const ctrl = new DynamicPoseController(fromPose);

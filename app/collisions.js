@@ -17,7 +17,7 @@ function classifyMannequinGait(mannequin) {
   const ctrl = mannequin.poseController;
   const poseName = ctrl.transition ? ctrl.transition.toPose : ctrl.currentPose;
   if (poseName === 'groundBack' || poseName === 'groundFront') return 'G';
-  if (poseName === 'running' || poseName === 'runningBall') return 'R';
+  if (poseName === 'running' || poseName === 'runningCall' || poseName === 'runningBall') return 'R';
   if (poseName === 'jogging' || poseName === 'joggingBall') return 'J';
   if (poseName === 'walking' || poseName === 'walkingBall') return 'W';
   return 'S';
@@ -682,7 +682,8 @@ export class CollisionEngine {
       standing: 'standingBall',
       walking: 'walkingBall',
       jogging: 'joggingBall',
-      running: 'runningBall'
+      running: 'runningBall',
+      runningCall: 'runningBall'
     };
     const isPromotingLocomotion =
       ctrl.isTransitioning() &&

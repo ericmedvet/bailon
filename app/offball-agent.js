@@ -18,6 +18,7 @@ export const OFFBALL_PLANNER_STATES = {
   CLOSE:     { id: 'CLOSE',     code: 'C', label: 'Close Carrier' },
   MARK:      { id: 'MARK',      code: 'M', label: 'Mark Opponent' },
   RECEIVE:   { id: 'RECEIVE',   code: 'R', label: 'Receive Ball' },
+  DEEP_RUN:  { id: 'DEEP_RUN',  code: 'D', label: 'Deep Run' },
   LANE:      { id: 'LANE',      code: 'L', label: 'Passing Lane' },
   FREE:      { id: 'FREE',      code: 'F', label: 'Get Free' }
 };
@@ -31,6 +32,15 @@ function wrapOffballAngle(angle) {
 
 function clampNormCoord(v) {
   return Math.max(-1, Math.min(1, v));
+}
+
+function distPointToSegment2D(px, pz, ax, az, bx, bz) {
+  const abx = bx - ax;
+  const abz = bz - az;
+  const lenSq = abx * abx + abz * abz;
+  if (lenSq <= 1e-8) return Math.hypot(px - ax, pz - az);
+  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / lenSq));
+  return Math.hypot(px - (ax + t * abx), pz - (az + t * abz));
 }
 
 function computeRayPitchExit(u0, v0, dirU, dirV, halfL, halfW) {
@@ -104,13 +114,14 @@ export function computeOffballPlannerFreqHz(intelligenceRating = Config.sport?.d
  *       teammates: [{ id, posNorm, isGk, sprintSpeed }],
  *       opponents: [{ id, posNorm, velNorm, speed, isGk }]
  *     }
- *   - Action A_plan = { targetNorm: { u, v }, urgent: boolean }
- *     (normalized target position p* in [-1, 1]^2 + binary urgency flag: false in T/C/M/L/F, true in B/I/R)
+ *   - Action A_plan = { targetNorm: { u, v }, urgent: boolean, poseHint: string | null }
+ *     (normalized target position p* in [-1, 1]^2, binary urgency flag: false in T/C/M/L/F, true in B/I/R/D,
+ *      and optional semantic posture hint: 'call' during the opening 2.0 s of D -> RC, else null)
  *
  * Finite-state machine with deterministic total transition priority order:
  *   - Goalkeepers (isGk): T
  *   - Out of possession (!hasTeamPossession): B ~ I  >  C  >  M  >  T (direct defensive transitions)
- *   - In possession (hasTeamPossession):      R ~ L  >  F  >  T (direct offensive transitions)
+ *   - In possession (hasTeamPossession):      R  >  D  >  L  >  F  >  T (direct offensive transitions)
  * States:
  *   - T (Target, urgent=false): tactical formation law
  *   - B (Block, urgent=true): closest n non-GK teammates to opponent ball carrier (exit n+1)
@@ -122,8 +133,12 @@ export function computeOffballPlannerFreqHz(intelligenceRating = Config.sport?.d
  *   - R (Receive, urgent=true): first non-GK teammate along an incoming free ball's forward ray
  *     within receiveCorridorRadius (or closest teammate to a stopped free ball), targeting the
  *     estimated meeting point along the decelerating trajectory
+ *   - D (Deep Run, urgent=true, poseHint='call' for first 2.0 s): single decentralized consensus winner
+ *     in the opponent half (onside, within deepRunMaxCarrierDist) with >= 15 m of in-bounds pitch and
+ *     an opponent-free 20° cone ahead; locks a 20 m target along the direction maximizing clearance
+ *     (breaking ties perpendicular to the opponent goal line) until arrival, timeout, block, or loss
  *   - L (Passing Lane, urgent=false): closest n non-GK teammates (excluding carrier, exit n+1)
- *     positioned on rank-tiered concentric circles around the ball carrier (5 m, 9 m, 12 m, +3 m)
+ *     positioned on rank-tiered concentric circles around the ball carrier (9 m, 14 m, 20 m, +6 m)
  *     at the closest in-bounds angular bisector whose half-gap to nearest players P', P'' is >= laneMinAngleDeg
  *     (or the widest in-bounds bisector when crowded)
  *   - F (Free, urgent=false): active when marked by a settled nearest opponent A1 (< freeMarkedDistance,
@@ -136,6 +151,9 @@ export class OffballAgentPlanner {
     this.state = OFFBALL_PLANNER_STATES.TARGET.id;
     this.markedOpponentId = null;
     this.lastLaneAngle = null;
+    this.deepRunTargetNorm = null;
+    this.deepRunElapsed = 0;
+    this.deepRunCooldown = 0;
   }
 
   get stateCode() {
@@ -146,6 +164,197 @@ export class OffballAgentPlanner {
     this.state = OFFBALL_PLANNER_STATES.TARGET.id;
     this.markedOpponentId = null;
     this.lastLaneAngle = null;
+    this.deepRunTargetNorm = null;
+    this.deepRunElapsed = 0;
+    this.deepRunCooldown = 0;
+  }
+
+  tickTimers(dt) {
+    if (!(dt > 0)) return;
+    if (this.state === OFFBALL_PLANNER_STATES.DEEP_RUN.id && this.deepRunTargetNorm) {
+      this.deepRunElapsed += dt;
+    }
+    if (this.deepRunCooldown > 0) {
+      this.deepRunCooldown = Math.max(0, this.deepRunCooldown - dt);
+    }
+  }
+
+  #clearDeepRun(applyCooldown = false, oCfg = Config.offballAgent || {}) {
+    if (applyCooldown && this.deepRunTargetNorm) {
+      this.deepRunCooldown = Math.max(this.deepRunCooldown, oCfg.deepRunCooldownSec ?? 2.0);
+    }
+    this.deepRunTargetNorm = null;
+    this.deepRunElapsed = 0;
+  }
+
+  #findBestOpenCorridorForPlayer(pu, pv, opponents, halfL, halfW, oCfg) {
+    const checkDist = Math.max(4.0, oCfg.deepRunCheckDist ?? 15.0);
+    const targetDist = Math.max(checkDist, oCfg.deepRunTargetDist ?? 20.0);
+    const coneHalfRad = (((oCfg.deepRunConeDeg ?? 20) * 0.5) * Math.PI) / 180;
+    const cosHalfCone = Math.cos(coneHalfRad);
+    const fanMaxDeg = Math.max(0, Math.min(75, oCfg.deepRunFanMaxDeg ?? 45));
+    const clearanceCap = Math.max(3.0, oCfg.deepRunClearanceCap ?? 15.0);
+    const margin = 1.5;
+    const maxU = Math.max(1.0, halfL - margin);
+    const maxV = Math.max(1.0, halfW - margin);
+
+    const oppMetrics = (opponents || []).map((o) => ({
+      u: o.posNorm.u * halfL,
+      v: o.posNorm.v * halfW
+    }));
+
+    let best = null;
+    for (let deg = -fanMaxDeg; deg <= fanMaxDeg + 1e-6; deg += 5) {
+      const rad = (deg * Math.PI) / 180;
+      const dirU = Math.cos(rad);
+      const dirV = Math.sin(rad);
+
+      const sPitch = computeRayPitchExit(pu, pv, dirU, dirV, maxU, maxV);
+      if (sPitch < checkDist - 1e-4) continue;
+
+      let coneBlocked = false;
+      for (const om of oppMetrics) {
+        const ox = om.u - pu;
+        const oz = om.v - pv;
+        const d = Math.hypot(ox, oz);
+        if (d > 1e-4 && d <= checkDist) {
+          if ((ox * dirU + oz * dirV) / d >= cosHalfCone) {
+            coneBlocked = true;
+            break;
+          }
+        }
+      }
+      if (coneBlocked) continue;
+
+      const segLen = Math.min(targetDist, sPitch);
+      const eu = pu + dirU * segLen;
+      const ev = pv + dirV * segLen;
+
+      let clearance = clearanceCap;
+      for (const om of oppMetrics) {
+        const dSeg = distPointToSegment2D(om.u, om.v, pu, pv, eu, ev);
+        if (dSeg < clearance) clearance = dSeg;
+      }
+
+      const absDeg = Math.abs(deg);
+      if (
+        !best ||
+        clearance > best.clearance + 1e-4 ||
+        (Math.abs(clearance - best.clearance) <= 1e-4 && absDeg < best.absDeg - 1e-4)
+      ) {
+        best = {
+          deg,
+          absDeg,
+          dirU,
+          dirV,
+          clearance,
+          targetNorm: {
+            u: clampNormCoord(eu / halfL),
+            v: clampNormCoord(ev / halfW)
+          }
+        };
+      }
+    }
+    return best;
+  }
+
+  #evaluateDeepRun(selfId, selfNorm, outfieldTeammates, opponents, ballNorm, ballCarrierNorm, halfL, halfW, oCfg, inSetPiece = false) {
+    if (inSetPiece) {
+      this.#clearDeepRun(false, oCfg);
+      return null;
+    }
+
+    const callDur = Math.max(0.2, oCfg.deepRunCallDurationSec ?? 2.0);
+    const maxDur = Math.max(callDur, oCfg.deepRunMaxDurationSec ?? 3.8);
+    const arriveDist = Math.max(0.5, oCfg.deepRunArriveDist ?? 1.5);
+    const blockDist = Math.max(1.5, oCfg.deepRunBlockDist ?? 4.0);
+    const maxCarrierDist = Math.max(15.0, oCfg.deepRunMaxCarrierDist ?? 55.0);
+
+    // 1. Continuation of an already-locked Deep Run (D) until arrival, timeout, or frontal block
+    if (this.state === OFFBALL_PLANNER_STATES.DEEP_RUN.id && this.deepRunTargetNorm) {
+      const pu = (selfNorm?.u ?? 0) * halfL;
+      const pv = (selfNorm?.v ?? 0) * halfW;
+      const tu = this.deepRunTargetNorm.u * halfL;
+      const tv = this.deepRunTargetNorm.v * halfW;
+      const remU = tu - pu;
+      const remV = tv - pv;
+      const distToTarget = Math.hypot(remU, remV);
+
+      let blockedAhead = false;
+      if (distToTarget > 0.25) {
+        const dirU = remU / distToTarget;
+        const dirV = remV / distToTarget;
+        const blockCos = Math.cos((35 * Math.PI) / 180);
+        for (const opp of (opponents || [])) {
+          const ox = opp.posNorm.u * halfL - pu;
+          const oz = opp.posNorm.v * halfW - pv;
+          const d = Math.hypot(ox, oz);
+          if (d > 1e-4 && d < blockDist && (ox * dirU + oz * dirV) / d >= blockCos) {
+            blockedAhead = true;
+            break;
+          }
+        }
+      }
+
+      if (distToTarget <= arriveDist || this.deepRunElapsed >= maxDur || blockedAhead) {
+        this.#clearDeepRun(true, oCfg);
+        return null;
+      }
+
+      return {
+        targetNorm: { u: this.deepRunTargetNorm.u, v: this.deepRunTargetNorm.v },
+        poseHint: this.deepRunElapsed < callDur ? 'call' : null
+      };
+    }
+
+    // 2. Fresh entry into D: only when a teammate controls the ball and local cooldown expired
+    if (!ballCarrierNorm || this.deepRunCooldown > 0) return null;
+
+    const cu = ballCarrierNorm.u * halfL;
+    const cv = ballCarrierNorm.v * halfW;
+
+    // Single-coordinate offside line (same convention as Free F)
+    const oppUs = (opponents || []).map((o) => o.posNorm.u).sort((x, y) => y - x);
+    const secondLastOppU = oppUs.length >= 2 ? oppUs[1] : (oppUs[0] ?? 1.0);
+    const offsideU = Math.max(0, ballNorm.u, secondLastOppU);
+
+    // Decentralized deterministic consensus over all eligible non-GK, non-carrier teammates
+    let winner = null;
+    for (const tm of outfieldTeammates) {
+      if (tm.isGk) continue;
+      if (tm.posNorm.u < 0.0 || tm.posNorm.u > offsideU + 1e-4) continue;
+
+      const pu = tm.posNorm.u * halfL;
+      const pv = tm.posNorm.v * halfW;
+      const distCarrier = Math.hypot(pu - cu, pv - cv);
+      if (distCarrier <= 0.35 || distCarrier > maxCarrierDist) continue;
+
+      const corridor = this.#findBestOpenCorridorForPlayer(pu, pv, opponents, halfL, halfW, oCfg);
+      if (!corridor) continue;
+
+      // Primary: corridor clearance; mild attacking-depth bias breaks clear-space ties toward more advanced runners
+      const score = corridor.clearance + 1.5 * tm.posNorm.u;
+      if (
+        !winner ||
+        score > winner.score + 1e-4 ||
+        (Math.abs(score - winner.score) <= 1e-4 && tm.id < winner.id)
+      ) {
+        winner = { id: tm.id, score, corridor };
+      }
+    }
+
+    if (!winner || winner.id !== selfId) return null;
+
+    // Commit and lock the 20 m corridor target upon entering D
+    this.deepRunTargetNorm = {
+      u: winner.corridor.targetNorm.u,
+      v: winner.corridor.targetNorm.v
+    };
+    this.deepRunElapsed = 0;
+    return {
+      targetNorm: { u: this.deepRunTargetNorm.u, v: this.deepRunTargetNorm.v },
+      poseHint: 'call'
+    };
   }
 
   #evaluateLane(selfId, outfieldTeammates, opponents, ballCarrierNorm, halfL, halfW, oCfg) {
@@ -651,33 +860,43 @@ export class OffballAgentPlanner {
       teammates = [],
       opponents = []
     },
-    { fieldLength = Config.fullField.length, fieldWidth = Config.fullField.width } = {}
+    { fieldLength = Config.fullField.length, fieldWidth = Config.fullField.width, inSetPiece = false, disabledStates = null } = {}
   ) {
     const formation = getFormation(formationId);
     const role = formation.roles.find((r) => r.code === roleCode) || formation.roles[0];
     const halfL = fieldLength * 0.5;
     const halfW = fieldWidth * 0.5;
     const oCfg = Config.offballAgent || {};
+    const isDisabled = (code) => {
+      if (disabledStates && typeof disabledStates.has === 'function' && disabledStates.has(code)) return true;
+      if (inSetPiece && code === 'D') return true;
+      return false;
+    };
 
     // Priority 0: Goalkeepers always stay in base state T (urgent = false)
     if (isGk) {
       this.state = OFFBALL_PLANNER_STATES.TARGET.id;
       this.markedOpponentId = null;
       this.lastLaneAngle = null;
+      this.#clearDeepRun(false, oCfg);
       return {
         targetNorm: evaluateRoleNormalizedTarget(role, Boolean(hasTeamPossession), ballNorm),
-        urgent: false
+        urgent: false,
+        poseHint: null
       };
     }
 
     const outfieldTeammates = teammates.filter((tm) => !tm.isGk);
 
     // =========================================================================
-    // IN POSSESSION (hasTeamPossession === true): R ~ L > F > T
+    // IN POSSESSION (hasTeamPossession === true): R > D > L > F > T
     // =========================================================================
     if (hasTeamPossession) {
       this.markedOpponentId = null;
-      if (ballCarrierNorm === null) {
+      const resolvedSelfNorm = selfNorm || outfieldTeammates.find((tm) => tm.id === selfId)?.posNorm || null;
+
+      // Priority 1: R (Receive free ball)
+      if (ballCarrierNorm === null && !isDisabled('R')) {
         this.lastLaneAngle = null;
         const recPlan = this.#evaluateReceive(
           selfId,
@@ -691,13 +910,45 @@ export class OffballAgentPlanner {
           { ballPosY, selfHeight }
         );
         if (recPlan) {
+          this.#clearDeepRun(false, oCfg);
           this.state = OFFBALL_PLANNER_STATES.RECEIVE.id;
           return {
             targetNorm: recPlan.targetNorm,
-            urgent: Boolean(recPlan.urgent)
+            urgent: Boolean(recPlan.urgent),
+            poseHint: null
           };
         }
+      }
+
+      // Priority 2: D (Deep Run into open opponent-half corridor; D > L)
+      if (isDisabled('D')) {
+        this.#clearDeepRun(false, oCfg);
       } else {
+        const deepRunPlan = this.#evaluateDeepRun(
+          selfId,
+          resolvedSelfNorm,
+          outfieldTeammates,
+          opponents,
+          ballNorm,
+          ballCarrierNorm,
+          halfL,
+          halfW,
+          oCfg,
+          false
+        );
+        if (deepRunPlan) {
+          this.lastLaneAngle = null;
+          this.state = OFFBALL_PLANNER_STATES.DEEP_RUN.id;
+          return {
+            targetNorm: deepRunPlan.targetNorm,
+            urgent: true,
+            poseHint: deepRunPlan.poseHint
+          };
+        }
+      }
+
+      // Priority 3: L (Passing Lane support rings around ball carrier)
+      if (ballCarrierNorm !== null && !isDisabled('L')) {
         const lanePlan = this.#evaluateLane(
           selfId,
           outfieldTeammates,
@@ -712,98 +963,109 @@ export class OffballAgentPlanner {
           this.lastLaneAngle = lanePlan.angle;
           return {
             targetNorm: lanePlan.targetNorm,
-            urgent: false
+            urgent: false,
+            poseHint: null
           };
         }
       }
 
       this.lastLaneAngle = null;
       const tacticTargetNorm = evaluateRoleNormalizedTarget(role, true, ballNorm);
-      const resolvedSelfNorm = selfNorm || outfieldTeammates.find((tm) => tm.id === selfId)?.posNorm || null;
-      const freePlan = this.#evaluateFree(
-        resolvedSelfNorm,
-        ballNorm,
-        tacticTargetNorm,
-        opponents,
-        halfL,
-        halfW,
-        oCfg
-      );
-      if (freePlan) {
-        this.state = OFFBALL_PLANNER_STATES.FREE.id;
-        return {
-          targetNorm: freePlan.targetNorm,
-          urgent: false
-        };
+      if (!isDisabled('F')) {
+        const freePlan = this.#evaluateFree(
+          resolvedSelfNorm,
+          ballNorm,
+          tacticTargetNorm,
+          opponents,
+          halfL,
+          halfW,
+          oCfg
+        );
+        if (freePlan) {
+          this.state = OFFBALL_PLANNER_STATES.FREE.id;
+          return {
+            targetNorm: freePlan.targetNorm,
+            urgent: false,
+            poseHint: null
+          };
+        }
       }
 
       this.state = OFFBALL_PLANNER_STATES.TARGET.id;
       return {
         targetNorm: tacticTargetNorm,
-        urgent: false
+        urgent: false,
+        poseHint: null
       };
     }
 
     this.lastLaneAngle = null;
+    this.#clearDeepRun(false, oCfg);
 
     // -------------------------------------------------------------------------
     // Priority 1a: State B (Block opponent ball carrier, urgent = true) when ballCarrierNorm != null
     // -------------------------------------------------------------------------
     let blockExcludedIds = null;
     if (ballCarrierNorm !== null) {
-      const cu = ballCarrierNorm.u * halfL;
-      const cv = ballCarrierNorm.v * halfW;
-      const ranked = outfieldTeammates
-        .map((tm) => ({
-          id: tm.id,
-          dist: Math.hypot(tm.posNorm.u * halfL - cu, tm.posNorm.v * halfW - cv)
-        }))
-        .sort((a, b) => (a.dist - b.dist) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      if (!isDisabled('B')) {
+        const cu = ballCarrierNorm.u * halfL;
+        const cv = ballCarrierNorm.v * halfW;
+        const ranked = outfieldTeammates
+          .map((tm) => ({
+            id: tm.id,
+            dist: Math.hypot(tm.posNorm.u * halfL - cu, tm.posNorm.v * halfW - cv)
+          }))
+          .sort((a, b) => (a.dist - b.dist) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
-      const myRank = ranked.findIndex((entry) => entry.id === selfId) + 1; // 1-indexed (0 if not found)
-      const pressCount = Math.max(1, Math.round(oCfg.blockPressCount ?? 1));
-      const exitRank = pressCount + 1;
-      const wasBlocking = this.state === OFFBALL_PLANNER_STATES.BLOCK.id;
-      const blockActive = wasBlocking
-        ? (myRank > 0 && myRank <= exitRank)
-        : (myRank > 0 && myRank <= pressCount);
+        const myRank = ranked.findIndex((entry) => entry.id === selfId) + 1; // 1-indexed (0 if not found)
+        const pressCount = Math.max(1, Math.round(oCfg.blockPressCount ?? 1));
+        const exitRank = pressCount + 1;
+        const wasBlocking = this.state === OFFBALL_PLANNER_STATES.BLOCK.id;
+        const blockActive = wasBlocking
+          ? (myRank > 0 && myRank <= exitRank)
+          : (myRank > 0 && myRank <= pressCount);
 
-      blockExcludedIds = new Set(ranked.slice(0, pressCount).map((e) => e.id));
+        blockExcludedIds = new Set(ranked.slice(0, pressCount).map((e) => e.id));
 
-      if (blockActive) {
-        this.state = OFFBALL_PLANNER_STATES.BLOCK.id;
-        this.markedOpponentId = null;
-        return {
-          targetNorm: {
-            u: clampNormCoord(ballCarrierNorm.u),
-            v: clampNormCoord(ballCarrierNorm.v)
-          },
-          urgent: true
-        };
+        if (blockActive) {
+          this.state = OFFBALL_PLANNER_STATES.BLOCK.id;
+          this.markedOpponentId = null;
+          return {
+            targetNorm: {
+              u: clampNormCoord(ballCarrierNorm.u),
+              v: clampNormCoord(ballCarrierNorm.v)
+            },
+            urgent: true,
+            poseHint: null
+          };
+        }
       }
 
       // -----------------------------------------------------------------------
       // Priority 1c: State C (Close / Step-Up on own-half advancing carrier, urgent = false)
       // -----------------------------------------------------------------------
-      const closePlan = this.#evaluateClose(
-        selfId,
-        outfieldTeammates,
-        opponents,
-        ballCarrierNorm,
-        blockExcludedIds,
-        halfL,
-        halfW,
-        oCfg
-      );
-      if (closePlan) {
-        this.state = OFFBALL_PLANNER_STATES.CLOSE.id;
-        this.markedOpponentId = null;
-        return {
-          targetNorm: closePlan.targetNorm,
-          urgent: false
-        };
+      if (!isDisabled('C')) {
+        const closePlan = this.#evaluateClose(
+          selfId,
+          outfieldTeammates,
+          opponents,
+          ballCarrierNorm,
+          blockExcludedIds,
+          halfL,
+          halfW,
+          oCfg
+        );
+        if (closePlan) {
+          this.state = OFFBALL_PLANNER_STATES.CLOSE.id;
+          this.markedOpponentId = null;
+          return {
+            targetNorm: closePlan.targetNorm,
+            urgent: false,
+            poseHint: null
+          };
+        }
       }
-    } else {
+    } else if (!isDisabled('I')) {
       // -----------------------------------------------------------------------
       // Priority 1b: State I (Intercept free ball, urgent = true) when ballCarrierNorm == null
       // -----------------------------------------------------------------------
@@ -861,7 +1123,8 @@ export class OffballAgentPlanner {
             u: clampNormCoord(bestReachable.qu / halfL),
             v: clampNormCoord(bestReachable.qv / halfW)
           },
-          urgent: true
+          urgent: true,
+          poseHint: null
         };
       }
     }
@@ -869,22 +1132,25 @@ export class OffballAgentPlanner {
     // -------------------------------------------------------------------------
     // Priority 2: State M (Mark unmarked opponent in defensive zone, urgent = false)
     // -------------------------------------------------------------------------
-    const markPlan = this.#evaluateMark(
-      selfId,
-      outfieldTeammates,
-      opponents,
-      ballCarrierNorm,
-      halfL,
-      halfW,
-      oCfg
-    );
-    if (markPlan) {
-      this.state = OFFBALL_PLANNER_STATES.MARK.id;
-      this.markedOpponentId = markPlan.opponentId;
-      return {
-        targetNorm: markPlan.targetNorm,
-        urgent: false
-      };
+    if (!isDisabled('M')) {
+      const markPlan = this.#evaluateMark(
+        selfId,
+        outfieldTeammates,
+        opponents,
+        ballCarrierNorm,
+        halfL,
+        halfW,
+        oCfg
+      );
+      if (markPlan) {
+        this.state = OFFBALL_PLANNER_STATES.MARK.id;
+        this.markedOpponentId = markPlan.opponentId;
+        return {
+          targetNorm: markPlan.targetNorm,
+          urgent: false,
+          poseHint: null
+        };
+      }
     }
 
     // -------------------------------------------------------------------------
@@ -894,7 +1160,8 @@ export class OffballAgentPlanner {
     this.markedOpponentId = null;
     return {
       targetNorm: evaluateRoleNormalizedTarget(role, false, ballNorm),
-      urgent: false
+      urgent: false,
+      poseHint: null
     };
   }
 
@@ -1339,6 +1606,7 @@ export class OffballAgent {
 
     this.targetNorm = { u: 0, v: 0 };
     this.targetUrgent = false;
+    this.targetPoseHint = null;
     this.targetWorld = { x: 0, z: 0 };
     this.heldAction = { dirNorm: null, sprint: false };
 
@@ -1363,6 +1631,7 @@ export class OffballAgent {
     this.planner.reset();
     this.mover.reset();
     this.targetUrgent = false;
+    this.targetPoseHint = null;
     this.heldAction = { dirNorm: null, sprint: false };
 
     // Lightly stagger initial phase so all 22 agents do not tick planner/mover on the exact same frame
@@ -1399,6 +1668,7 @@ export class OffballAgent {
     fixedTargetUrgent = false,
     ignoreObstacles = false,
     targetPostProcess = null,
+    disabledStates = null,
     teamSide = 1,
     hasTeamPossession = false,
     formationId,
@@ -1420,6 +1690,7 @@ export class OffballAgent {
     const moverPeriod = 1 / moverFreq;
 
     const safeDt = Math.max(0, dt || 0);
+    this.planner.tickTimers(safeDt);
     this._plannerAccum += safeDt;
     this._moverAccum += safeDt;
 
@@ -1427,6 +1698,7 @@ export class OffballAgent {
     if (fixedTargetWorld) {
       this.planner.state = OFFBALL_PLANNER_STATES.TARGET.id;
       this.targetUrgent = Boolean(fixedTargetUrgent);
+      this.targetPoseHint = null;
       this.targetWorld.x = fixedTargetWorld.x;
       this.targetWorld.z = fixedTargetWorld.z;
       this.targetNorm = worldToTeamNormalized(fixedTargetWorld, teamSide, fieldLength, fieldWidth, false);
@@ -1477,10 +1749,11 @@ export class OffballAgent {
           teammates,
           opponents
         },
-        { fieldLength, fieldWidth }
+        { fieldLength, fieldWidth, inSetPiece: typeof targetPostProcess === 'function', disabledStates }
       );
       this.targetNorm = plan.targetNorm;
       this.targetUrgent = Boolean(plan.urgent);
+      this.targetPoseHint = plan.poseHint || null;
       const tw = teamNormalizedToWorld(this.targetNorm, teamSide, fieldLength, fieldWidth);
       this.targetWorld.x = tw.x;
       this.targetWorld.z = tw.z;
@@ -1555,7 +1828,8 @@ export class OffballAgent {
         hasMove: false,
         pass: false,
         shoot: false,
-        sprint: false
+        sprint: false,
+        poseHint: null
       };
     }
 
@@ -1566,7 +1840,8 @@ export class OffballAgent {
       hasMove: true,
       pass: false,
       shoot: false,
-      sprint: Boolean(this.heldAction.sprint)
+      sprint: Boolean(this.heldAction.sprint),
+      poseHint: this.targetPoseHint
     };
   }
 }

@@ -1075,6 +1075,7 @@ export class TacticsTab {
     let interceptCount = 0;
     let markCount = 0;
     let receiveCount = 0;
+    let deepRunCount = 0;
     let laneCount = 0;
     let freeCount = 0;
 
@@ -1096,7 +1097,9 @@ export class TacticsTab {
           targetGoal: {
             x: actor.teamSide * this.fieldLength * 0.5,
             innerWidth: Config.goals?.innerWidth ?? 7.32
-          }
+          },
+          fieldLength: this.fieldLength,
+          fieldWidth: this.fieldWidth
         };
         if (gamerInput.hasMove) movingCount++;
         if (gamerInput.sprint) sprintingCount++;
@@ -1138,8 +1141,25 @@ export class TacticsTab {
         let fixedTargetUrgent = false;
         let ignoreObstacles = false;
         let targetPostProcess = null;
+        let disabledStates = null;
         let effectiveBallPos = this.ballWorldPos;
         let effectiveCarrierPos = ballCarrierWorldPos;
+
+        // Match-restart planner state restrictions (across STOPPAGE_DRIFT, RESTART_SETUP, RESTART_READY):
+        // - After a GOAL (KICKOFF): ONLY base state T is enabled for both teams.
+        // - On any restart against this team (opponent restarts): disable B (Block), I (Intercept) & D (Deep Run).
+        // - On own non-kickoff restarts: disable D (Deep Run) until play resumes LIVE.
+        if (this.matchRulesEnabled && matchPhase !== MATCH_PHASES.LIVE) {
+          const mrType = this.matchRules.restartType;
+          const mrTeam = this.matchRules.restartTeam;
+          if (mrType === RESTART_TYPES.KICKOFF) {
+            disabledStates = new Set(['B', 'C', 'I', 'M', 'R', 'D', 'L', 'F']);
+          } else if (mrTeam && mrTeam !== actor.teamId) {
+            disabledStates = new Set(['B', 'I', 'D']);
+          } else {
+            disabledStates = new Set(['D']);
+          }
+        }
 
         if (restartCtx) {
           effectiveBallPos = restartCtx.restartPos;
@@ -1192,6 +1212,7 @@ export class TacticsTab {
           fixedTargetUrgent,
           ignoreObstacles,
           targetPostProcess,
+          disabledStates,
           teamSide: actor.teamSide,
           hasTeamPossession,
           formationId: this.teamFormations[actor.teamId],
@@ -1212,6 +1233,7 @@ export class TacticsTab {
         if (actor.agent.stateCode === 'I') interceptCount++;
         if (actor.agent.stateCode === 'M') markCount++;
         if (actor.agent.stateCode === 'R') receiveCount++;
+        if (actor.agent.stateCode === 'D') deepRunCount++;
         if (actor.agent.stateCode === 'L') laneCount++;
         if (actor.agent.stateCode === 'F') freeCount++;
 
@@ -1328,7 +1350,7 @@ export class TacticsTab {
       this.statusReadoutEl.textContent =
         `${matchLine}` +
         `Ball: ${carrierLabel} (${this.ballWorldPos.x.toFixed(1)}m, ${this.ballWorldPos.z.toFixed(1)}m)\n` +
-        `States: B=${blockCount} C=${closeCount} I=${interceptCount} M=${markCount} R=${receiveCount} L=${laneCount} F=${freeCount}\n` +
+        `States: B=${blockCount} C=${closeCount} I=${interceptCount} M=${markCount} R=${receiveCount} D=${deepRunCount} L=${laneCount} F=${freeCount}\n` +
         `Moving: ${movingCount}/22  |  Collisions: ${this.collisionCount}${gamerSuffix}${tackleSuffix}`;
     }
   }
@@ -1399,6 +1421,7 @@ export class TacticsTab {
         // 1. Apply physical impulse & independent fall (Axis 2)
         const oCtrl = om.poseController;
         const targetPrevPose = oCtrl.transition ? oCtrl.transition.toPose : oCtrl.currentPose;
+        const targetFromPose = oCtrl.transition ? oCtrl.transition.fromPose : oCtrl.currentPose;
         const targetPrevPhase = oCtrl.transition ? (oCtrl.transition.livePhase ?? oCtrl.phase) : oCtrl.phase;
 
         om.applyCollisionImpulse(
@@ -1406,9 +1429,24 @@ export class TacticsTab {
           res.knockbackDir.z * res.knockbackSpeed,
           0
         );
+        let didFall = false;
         if (res.fallPose) {
-          if (!oCtrl.isTransitioning() && oCtrl.canTransitionTo(res.fallPose)) {
-            oCtrl.requestPose(res.fallPose);
+          const alreadyGrounded =
+            targetPrevPose === 'groundBack' || targetPrevPose === 'groundFront' ||
+            oCtrl.currentPose === 'groundBack' || oCtrl.currentPose === 'groundFront';
+          if (!alreadyGrounded) {
+            if (!oCtrl.isTransitioning() && oCtrl.canTransitionTo(res.fallPose)) {
+              didFall = oCtrl.requestPose(res.fallPose);
+            } else {
+              // Force fall cleanly even mid-transition (e.g. gait shift Wb->Jb or trap) so transitions never grant fall immunity
+              const fallStartPose = Config.transitions[`${targetPrevPose}->${res.fallPose}`]
+                ? targetPrevPose
+                : (targetHasBall ? 'standingBall' : 'standing');
+              oCtrl.reset(fallStartPose);
+              oCtrl.phase = targetPrevPhase;
+              didFall = oCtrl.requestPose(res.fallPose);
+              om.update(0);
+            }
           }
         }
         if (this.soundEngine) {
@@ -1425,7 +1463,7 @@ export class TacticsTab {
         // Helper: when dispossessed (steal/dislodge) without falling, smoothly decelerate Jb/Rb -> W
         // (preserving gait phase through J->W / R->W so PlayerController completes the slowdown)
         const applyDispossessedSlowdown = () => {
-          if (res.fallPose) return;
+          if (didFall) return;
           if (targetPrevPose === 'joggingBall' || targetPrevPose === 'runningBall') {
             const noBallPose = targetPrevPose === 'runningBall' ? 'running' : 'jogging';
             oCtrl.reset(noBallPose);
@@ -1498,7 +1536,7 @@ export class TacticsTab {
           }
         }
 
-        // 3. Apply independent Foul -> MatchRules FREE_KICK
+        // 3. Apply independent Foul -> MatchRules FREE_KICK / PENALTY
         const tag = res.isFoul ? 'FOUL' : res.outcome.toUpperCase();
         const fallTag = res.fallPose ? ` + ${res.fallPose === 'groundFront' ? 'GF' : 'GB'}` : '';
         this.lastTackleSummary = `${tackler.teamId} ${tackler.role.code} (${res.tackleSide[0].toUpperCase()}) -> ${tag}${fallTag} (Q=${res.score.toFixed(2)}, adv=${res.sAdv.toFixed(2)}m)`;
@@ -1514,6 +1552,56 @@ export class TacticsTab {
               kind: ev.whistle.kind,
               reason: ev.whistle.reason
             });
+          }
+
+          // Theatrical 3-step stumble (ST) whenever play stops for a foul and the fouled player stays upright
+          if (!didFall) {
+            const STUMBLE_MOVING_POSES = new Set([
+              'walking', 'jogging', 'running', 'runningCall',
+              'walkingBall', 'joggingBall', 'runningBall'
+            ]);
+            const isVictimGrounded =
+              oCtrl.currentPose === 'groundBack' || oCtrl.currentPose === 'groundFront' ||
+              targetPrevPose === 'groundBack' || targetPrevPose === 'groundFront';
+            if (!isVictimGrounded) {
+              // Use targetPrevPose if moving; if braking toward S/Sb while still moving, use targetFromPose;
+              // otherwise stumble from standing (S->S ST).
+              let stumbleFrom;
+              if (STUMBLE_MOVING_POSES.has(targetPrevPose)) {
+                stumbleFrom = targetPrevPose;
+              } else if (STUMBLE_MOVING_POSES.has(targetFromPose) && oSpd > 0.6) {
+                stumbleFrom = targetFromPose;
+              } else {
+                stumbleFrom = 'standing';
+              }
+
+              // Choose stumble side along the lateral direction of the foul knock
+              const leftX = Math.cos(om.heading);
+              const leftZ = -Math.sin(om.heading);
+              const latKnock = res.knockbackDir.x * leftX + res.knockbackDir.z * leftZ;
+              const stumbleSide = latKnock >= 0 ? 'left' : 'right';
+
+              if (target === this.ballCarrierActor) {
+                const bx = this.tacticsBall?.mesh?.position?.x ?? om.rootPosition.x;
+                const bz = this.tacticsBall?.mesh?.position?.z ?? om.rootPosition.z;
+                const driftSpd = Math.max(1.8, oSpd * 0.85);
+                this.#releaseCurrentCarrierToFree({ preservePose: true });
+                if (this.tacticsBall) {
+                  this.tacticsBall.launchFree(
+                    { x: bx, y: this.tacticsBall.radius, z: bz },
+                    { x: Math.sin(om.heading) * driftSpd, y: 0, z: Math.cos(om.heading) * driftSpd },
+                    { bounceAtBounds: false, hasGoals: true, fieldLength: this.fieldLength, fieldWidth: this.fieldWidth }
+                  );
+                }
+              }
+              const noBallStumbleFrom = stumbleFrom.endsWith('Ball')
+                ? stumbleFrom.slice(0, -4)
+                : stumbleFrom;
+              oCtrl.reset(noBallStumbleFrom);
+              oCtrl.phase = targetPrevPhase;
+              oCtrl.requestPose('standing', { variant: 'stumble', stumbleSide });
+              om.update(0);
+            }
           }
         }
 
@@ -1681,6 +1769,7 @@ export class TacticsTab {
           apronMargin: 2.0
         });
         this.#applyTeamKit(mannequin, team.teamId, role.line === 'gk');
+        mannequin.onSoundEvent = (evt) => this.soundEngine?.emit(evt);
         mannequin.setVisible(false);
 
         const controller = new PlayerController(mannequin);

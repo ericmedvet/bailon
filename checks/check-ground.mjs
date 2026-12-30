@@ -217,6 +217,12 @@ for (const { name: physName, p: phys } of physiques) {
         { opts: { variant: 'tackle' }, ph: 0.5 }
       );
     }
+    if (trCfg.stumbleVariant) {
+      cases.push(
+        { opts: { variant: 'stumble' }, ph: 0 },
+        { opts: { variant: 'stumble' }, ph: 0.25 }
+      );
+    }
 
     for (const tc of cases) {
       const ctrl = new DynamicPoseController(fromPose);

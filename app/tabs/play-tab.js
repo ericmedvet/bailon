@@ -686,6 +686,7 @@ export class PlayTab {
         fieldLength: this.fieldLength,
         fieldWidth: this.fieldWidth
       });
+      mannequin.onSoundEvent = (evt) => this.soundEngine?.emit(evt);
       mannequin.setVisible(false);
       return {
         id: sp.id,
