@@ -32,6 +32,9 @@ import {
   computeShotElevAssistFixFactor,
   estimateBallHeightAtDistance,
   solveMaxGoalShotElevation,
+  computePassCurve,
+  estimateCurvedPassChordDir,
+  estimateAirborneFirstBounce,
   computeBallReceiveTarget,
   selectProbableReceiver,
   selectManualSwitchPlayer
@@ -2582,16 +2585,12 @@ const halfW = 34.0;
   assert.ok(rcLeft.leftShoulderPitch < -2.2, 'Left-footed RC must raise left arm');
   assert.ok(rcLeft.headYaw < -0.90, 'Left-footed RC must turn head ~60° toward right (weak) side');
 
-  // R <-> RC transitions + declarative onEnterSound ('voice.call') cue on entering RC (silent on reset)
+  // R <-> RC transitions (RC vocalization intentionally disabled so deep runs remain quiet)
   assert.equal(rCtrl.requestPose('runningCall'), true, 'R -> RC must transition smoothly');
   rCtrl.update(0.35);
   assert.equal(rCtrl.currentPose, 'runningCall');
   const rcCues = rCtrl.consumeSoundCues();
-  assert.equal(rcCues.length, 1, 'Entering RC via transition must emit one declarative onEnterSound cue');
-  assert.equal(rcCues[0].type, 'voice.call');
-  assert.equal(rCtrl.consumeSoundCues().length, 0, 'consumeSoundCues must drain the cue queue');
-  rCtrl.reset('runningCall');
-  assert.equal(rCtrl.consumeSoundCues().length, 0, 'reset() into RC must remain silent');
+  assert.equal(rcCues.length, 0, 'Entering RC must remain silent (no repetitive call vocalization)');
   assert.equal(rCtrl.requestPose('running'), true, 'RC -> R must transition smoothly');
 }
 
@@ -4328,6 +4327,325 @@ const halfW = 34.0;
   const outAbort = cpuEdge.step(0.016, { ...edgeObsBase, carrierGkInHands: true });
   assert.equal(cpuEdge.actuatorCode, 'Wt', 'CpuGamer must immediately abort Ch -> Wt on the exact frame GK secures ball in hands');
   assert.equal(outAbort.sprint, false);
+
+  // (d) Regression: OffballAgent._plannerAccum must NEVER become NaN after carrierGkInHands toggles (Infinity % period bug!)
+  const offAgent = new OffballAgent();
+  offAgent.reset({ x: 25, z: 0 }, { teamSide: 1, intelligence: 4, fieldLength: 105, fieldWidth: 68 });
+  const stepBase = {
+    worldPos: { x: 40, y: 0, z: 0 },
+    worldHeading: Math.PI * 0.5,
+    worldFacing: Math.PI * 0.5,
+    selfSpeed: 2.0,
+    ballWorldPos: { x: 47, y: 0.5, z: 0 },
+    ballVelWorld: { x: 0, y: 0, z: 0 },
+    ballCarrierWorldPos: { x: 47, z: 0 },
+    teamSide: 1,
+    hasTeamPossession: false,
+    formationId: '4-4-2',
+    roleCode: 'ST_L',
+    isGk: false,
+    selfId: 'A_ST',
+    teammatesWorld: [{ id: 'A_ST', worldPos: { x: 40, z: 0 }, isGk: false }],
+    opponentsWorld: [{ id: 'B_GK', worldPos: { x: 47, z: 0 }, vx: 0, vz: 0, speed: 0, isGk: true }],
+    fieldLength: 105,
+    fieldWidth: 68
+  };
+  offAgent.stepWorld(0.05, { ...stepBase, carrierGkInHands: false });
+  offAgent.stepWorld(0.05, { ...stepBase, carrierGkInHands: true });
+  assert.ok(Number.isFinite(offAgent._plannerAccum), 'OffballAgent._plannerAccum must remain finite after carrierGkInHands flips to true');
+  assert.equal(offAgent.stateCode, 'T', 'OffballAgent must immediately switch to T when opposing GK catches ball in hands');
+  // Now GK releases ball and opponent outfielder controls at midfield -> planner must resume ticking cleanly (never frozen!)
+  for (let i = 0; i < 10; i++) {
+    offAgent.stepWorld(0.05, {
+      ...stepBase,
+      carrierGkInHands: false,
+      ballWorldPos: { x: 35, y: 0.11, z: 0 },
+      ballCarrierWorldPos: { x: 35, z: 0 },
+      opponentsWorld: [{ id: 'B_CB', worldPos: { x: 35, z: 0 }, vx: 0, vz: 0, speed: 0, isGk: false }]
+    });
+  }
+  assert.ok(Number.isFinite(offAgent._plannerAccum), 'OffballAgent._plannerAccum must stay finite on subsequent ticks');
+  assert.equal(offAgent.stateCode, 'B', 'OffballAgent must resume normal B pressing after GK releases ball');
+
+  // (e) Regression: GK in upright Rc receiving a ground back-pass (0.40 m away) must trap cleanly into Sb
+  //     (instead of being stuck in Rc forever due to missing foot-reach pickup in #resolveBallWithGoalkeeper)
+  const ceBackPass = new CollisionEngine();
+  const dM = computeBodyDimensions({ totalHeight: 'M', hipRatio: 'M', shoulderWidth: 'M', pelvisWidth: 'M' });
+  const gkRecvCtrl = new DynamicPoseController('standing');
+  gkRecvCtrl.setBodyDimensions(dM);
+  let gkTrapped = false;
+  const gkRecvMock = {
+    visible: true,
+    isGk: true,
+    spawnConfig: { id: 'GK_RECV' },
+    dimensions: dM,
+    technique: 3,
+    agility: 3,
+    strength: 3,
+    facing: Math.PI * 0.5,
+    heading: Math.PI * 0.5,
+    rootPosition: { x: -48.0, y: 0, z: 0 },
+    poseController: gkRecvCtrl,
+    getHorizontalVelocity: () => ({ x: 0, z: 0 }),
+    getCollisionProxy: () => ({ x: -48.0, z: 0, radius: 0.25, yMax: dM.totalHeight })
+  };
+  const backPassBall = {
+    enabled: true,
+    mode: 'free',
+    radius: 0.11,
+    hasPrevFreePos: true,
+    prevFreePosition: { x: -47.55, y: 0.11, z: 0 },
+    freePosition: { x: -47.60, y: 0.11, z: 0 }, // 0.40 m in front of GK feet (inside arriveStopRadius = 0.45 m!)
+    freeVelocity: { x: -0.5, y: 0, z: 0 },
+    kickIgnoreTimer: 0,
+    lastKickerId: 'A_CB',
+    captureByMannequin() { gkTrapped = true; this.mode = 'in-control'; }
+  };
+  const evBp = ceBackPass.resolveBallMannequinCollisions(backPassBall, [gkRecvMock], 0.016);
+  assert.equal(evBp.length, 1, 'GK in upright standing (Rc) must collect slow ground ball 0.40 m in front of feet');
+  assert.equal(evBp[0].controlled, true, 'GK in upright Rc must cleanly trap back-pass with feet');
+  assert.equal(gkTrapped, true);
+  assert.equal(gkRecvCtrl.transition?.toPose, 'standingBall', 'Upright GK back-pass trap must transition S->Sb');
+
+  // Once GK has possession (after the brief 0.42 s settle cooldown), CpuGamer must immediately distribute (Pa) rather than stalling
+  const cpuGkDist = new CpuGamer(3);
+  cpuGkDist.reset(true);
+  const gkDistObs = {
+    teamSide: 1,
+    hasTeamPossession: true,
+    teamHasBallControl: true,
+    activeHasBall: true,
+    restartLocked: false,
+    ballPos: { x: -48.0, y: 0.11, z: 0 },
+    ballVel: { x: 0, y: 0, z: 0 },
+    ballCarrierId: 'A_GK',
+    ballCarrierPos: { x: -48.0, z: 0 },
+    activePlayer: {
+      id: 'A_GK', x: -48.0, z: 0, heading: Math.PI * 0.5, facing: Math.PI * 0.5,
+      speed: 0, height: 1.85, preferredFoot: 'right', technique: 3, agility: 3, isGk: true, sprintSpeed: 5.5
+    },
+    teammates: [
+      { id: 'A_GK', x: -48.0, z: 0, vx: 0, vz: 0, isGk: true },
+      { id: 'A_CB', x: -32.0, z: 6.0, vx: 0, vz: 0, heading: -Math.PI * 0.5, facing: -Math.PI * 0.5, isGk: false }
+    ],
+    opponents: [
+      { id: 'B_ST', x: -24.0, z: -8.0, vx: 0, vz: 0, isGk: false }
+    ],
+    fieldLength: 105,
+    fieldWidth: 68
+  };
+  for (let i = 0; i < 6; i++) cpuGkDist.step(0.12, gkDistObs);
+  assert.equal(cpuGkDist.actuatorCode, 'Pa', 'CpuGamer controlling GK with ball must immediately initiate Pa distribution');
+
+  // (f) Penalty dive preemption & no premature pre-reaction shuffle:
+  //     1) requestGkDive must cleanly preempt an in-progress upright locomotion transition (e.g. GKS->GKR)
+  const preCtrl = new DynamicPoseController('gkStanding');
+  preCtrl.setBodyDimensions(dM);
+  preCtrl.setSportRatings(3, 3);
+  assert.equal(preCtrl.requestPose('gkRight'), true);
+  preCtrl.update(0.05);
+  assert.equal(preCtrl.isTransitioning(), true);
+  assert.equal(preCtrl.requestGkDive('RML', 'parry'), true, 'requestGkDive must preempt in-progress GKS->GKR shuffle immediately');
+  assert.equal(preCtrl.transition?.customCurve, 'gkDive');
+  for (let i = 0; i < 120 && preCtrl.isTransitioning(); i++) {
+    const st = preCtrl.update(0.02);
+    assert.ok(Number.isFinite(st.pelvisOffsetY) && Number.isFinite(st.rightShoulderPitch), 'Preempted GK dive must remain finite');
+  }
+  assert.equal(preCtrl.currentPose, 'gkStanding');
+
+  //     2) On a penalty kick (11 m, 38 m/s), GK OffballAgent must NOT emit a premature slide movement before reactionDelay
+  //        and must trigger a corner dive immediately once reacted
+  const penAgent = new OffballAgent();
+  penAgent.reset({ x: -51.95, z: 0 }, { teamSide: 1, intelligence: 3, fieldLength: 105, fieldWidth: 68 });
+  let penBx = -41.5, penBy = 0.11, penBz = 0;
+  const pDx = -52.5 - penBx, pDz = 3.01 - penBz, pLen = Math.hypot(pDx, pDz);
+  const pVx = (pDx / pLen) * 38, pVz = (pDz / pLen) * 38;
+  let pVy = 5.0;
+  let firstDiveFrame = -1;
+  for (let f = 0; f < 12; f++) {
+    const out = penAgent.stepWorld(1 / 60, {
+      worldPos: { x: -51.95, y: 0, z: 0 }, worldHeading: Math.PI * 0.5, worldFacing: Math.PI * 0.5,
+      selfSpeed: 0, ballWorldPos: { x: penBx, y: penBy, z: penBz }, ballVelWorld: { x: pVx, y: pVy, z: pVz },
+      ballCarrierWorldPos: null, teamSide: 1, hasTeamPossession: false,
+      formationId: '4-4-2', roleCode: 'GK', isGk: true, selfId: 'A_GK',
+      bodyDimensions: dM, intelligence: 3, strength: 3, agility: 3,
+      fieldLength: 105, fieldWidth: 68
+    });
+    if (out.diveCode && firstDiveFrame === -1) firstDiveFrame = f;
+    if (firstDiveFrame === -1) {
+      assert.equal(out.hasMove, false, 'GK must not start a premature shuffle before reactionDelay on a penalty kick');
+    }
+    penBx += pVx / 60; penBy = Math.max(0.11, penBy + pVy / 60); penBz += pVz / 60; pVy -= 9.81 / 60;
+  }
+  assert.ok(firstDiveFrame >= 0 && firstDiveFrame <= 6, `GK must launch penalty dive within ~0.10 s, got frame ${firstDiveFrame}`);
+
+  // (g) Airborne first-bounce landing reticle estimator & visual.ballLandingMarker param
+  const groundBounce = estimateAirborneFirstBounce({ x: 0, y: 0.11, z: 0 }, { x: 10, y: 0, z: 0 });
+  assert.equal(groundBounce, null, 'Grounded rolling ball must return null for first-bounce reticle');
+  const loftBounce = estimateAirborneFirstBounce({ x: 0, y: 0.11, z: 0 }, { x: 24, y: 12, z: 6 });
+  assert.ok(loftBounce && loftBounce.flightTime > 1.5 && loftBounce.flightTime < 3.0, `Expected >1.5s loft flight, got ${loftBounce?.flightTime}`);
+  assert.ok(loftBounce.x > 25 && loftBounce.z > 6, 'Predicted first-bounce point must lie forward along launch trajectory');
+  const expectedHeading = Math.atan2(24, 6);
+  assert.ok(Math.abs(loftBounce.arrivalHeading - expectedHeading) < 0.05, 'Arrival heading must match launch horizontal direction');
+  const landingParam = CONFIGURABLE_PARAMS.find((p) => p.id === 'visual.ballLandingMarker');
+  assert.ok(landingParam && landingParam.default === 'on', 'visual.ballLandingMarker must be registered with default on');
+
+  // (h) Lofted-pass receive target (R/Rc): stationary receiver at bounce holds spot (never lunges forward
+  //     to skull-top height), long pass steps back to comfortable chest height, short pass steps forward!
+  const loftStart = { x: -20, y: 0.11, z: 0 };
+  const loftVel = { x: 24, y: 12, z: 0 };
+  const exactLand = estimateAirborneFirstBounce(loftStart, loftVel);
+  assert.ok(exactLand && exactLand.x > 10);
+
+  // 1) Stationary receiver already right at exact first-bounce point -> stays put (<= 0.45 m shift, zero forward lunge!)
+  const meetOnSpot = computeBallReceiveTarget({
+    playerPos: { x: exactLand.x, z: 0 },
+    playerHeight: 1.80,
+    ballPos: loftStart,
+    ballVel: loftVel
+  });
+  assert.ok(
+    Math.abs(meetOnSpot.x - exactLand.x) <= 0.45,
+    `Stationary receiver at landing spot (${exactLand.x.toFixed(2)}) must hold spot instead of lunging forward, got ${meetOnSpot.x.toFixed(2)}`
+  );
+
+  // 2) Long pass landing 3.5 m behind receiver -> steps backward toward landing window instead of getting lobbed!
+  const recvAheadX = exactLand.x - 3.5;
+  const meetLong = computeBallReceiveTarget({
+    playerPos: { x: recvAheadX, z: 0 },
+    playerHeight: 1.80,
+    ballPos: loftStart,
+    ballVel: loftVel
+  });
+  assert.ok(
+    meetLong.x >= recvAheadX + 1.5 && meetLong.x <= exactLand.x + 0.2,
+    `Long lofted pass behind receiver (${recvAheadX.toFixed(2)} -> land ${exactLand.x.toFixed(2)}) must step back to chest/bounce window, got ${meetLong.x.toFixed(2)}`
+  );
+
+  // 3) Short pass landing 3.5 m in front of receiver -> steps forward onto bounce point!
+  const recvBehindX = exactLand.x + 3.5;
+  const meetShort = computeBallReceiveTarget({
+    playerPos: { x: recvBehindX, z: 0 },
+    playerHeight: 1.80,
+    ballPos: loftStart,
+    ballVel: loftVel
+  });
+  assert.ok(
+    Math.abs(meetShort.x - exactLand.x) <= 0.6,
+    `Short lofted pass in front of receiver must step forward onto bounce spot (${exactLand.x.toFixed(2)}), got ${meetShort.x.toFixed(2)}`
+  );
+}
+
+// 40. Curved Pass Trajectories (Magnus spin, inside/outside foot, Technique & speed scaling, exact target preservation)
+{
+  const deg = Math.PI / 180;
+
+  // (a) Below passCurveMinSpeed (14 m/s) -> strictly zero curve & spin
+  const slow = computePassCurve({
+    preferredFoot: 'right', technique: 5, lockedHeading: 0, targetHeading: 15 * deg,
+    totalSpeed: 13.5, elevRad: 0, maxPassSpeed: 25.0
+  });
+  assert.equal(slow.curveAngleRad, 0, 'Pass below 14 m/s must have zero curve');
+  assert.equal(slow.freeLaunchSpin, 0, 'Pass below 14 m/s must have zero spin');
+
+  // (b) Right-footer at 5★ Technique, full speed low pass (25 m/s):
+  //     - Aiming left (+20°) -> inside-foot full +30° curve (exits right at targetHeading - 30°, spin > 0 curves left)
+  const rInside = computePassCurve({
+    preferredFoot: 'right', technique: 5, lockedHeading: 0, targetHeading: 20 * deg,
+    totalSpeed: 25.0, elevRad: 0, maxPassSpeed: 25.0
+  });
+  assert.ok(Math.abs(rInside.curveAngleRad / deg - 30) < 0.2, `Expected +30° inside curl, got ${(rInside.curveAngleRad / deg).toFixed(2)}°`);
+  assert.ok(rInside.freeLaunchSpin > 0.3, `Right-footer inside curl must have positive CCW spin, got ${rInside.freeLaunchSpin}`);
+  assert.ok(rInside.launchSpeed > 25.0, 'Curved pass must slightly boost speed to compensate arc length');
+
+  //     - Aiming straight ahead (0°) -> Option B: still natural inside-foot curl (+30°)!
+  const rStraight = computePassCurve({
+    preferredFoot: 'right', technique: 5, lockedHeading: 0, targetHeading: 0,
+    totalSpeed: 25.0, elevRad: 0, maxPassSpeed: 25.0
+  });
+  assert.ok(Math.abs(rStraight.curveAngleRad / deg - 30) < 0.2, `Straight pass (0°) must use natural inside curl (+30°), got ${(rStraight.curveAngleRad / deg).toFixed(2)}°`);
+
+  //     - Aiming clearly right (-15°, beyond -5° soft threshold) -> outside-foot half max (-15°, exits left, spin < 0 curves right)
+  const rOutside = computePassCurve({
+    preferredFoot: 'right', technique: 5, lockedHeading: 0, targetHeading: -15 * deg,
+    totalSpeed: 25.0, elevRad: 0, maxPassSpeed: 25.0
+  });
+  assert.ok(Math.abs(rOutside.curveAngleRad / deg - (-15)) < 0.2, `Expected -15° outside curl, got ${(rOutside.curveAngleRad / deg).toFixed(2)}°`);
+  assert.ok(rOutside.freeLaunchSpin < -0.2, `Right-footer outside curl must have negative CW spin, got ${rOutside.freeLaunchSpin}`);
+
+  // (c) Left-footer exact mirror symmetry
+  const lInside = computePassCurve({
+    preferredFoot: 'left', technique: 5, lockedHeading: 0, targetHeading: -20 * deg,
+    totalSpeed: 25.0, elevRad: 0, maxPassSpeed: 25.0
+  });
+  assert.ok(Math.abs(lInside.curveAngleRad + rInside.curveAngleRad) < 1e-4, 'Left-footer inside must mirror right-footer inside');
+  assert.ok(Math.abs(lInside.freeLaunchSpin + rInside.freeLaunchSpin) < 1e-3, 'Left-footer spin must mirror right-footer spin');
+
+  // (d) 1★ Technique scales down to passCurveMinTechFactor (0.30 -> 9° inside)
+  const rTech1 = computePassCurve({
+    preferredFoot: 'right', technique: 1, lockedHeading: 0, targetHeading: 10 * deg,
+    totalSpeed: 25.0, elevRad: 0, maxPassSpeed: 25.0
+  });
+  assert.ok(Math.abs(rTech1.curveAngleRad / deg - 9.0) < 0.2, `1★ Technique inside curl must be 9°, got ${(rTech1.curveAngleRad / deg).toFixed(2)}°`);
+
+  // (e) End-to-end exact landing preservation for BOTH high lofted 30° banana pass AND low ground pass!
+  //     1) High lofted pass (targetHeading = 0 -> straight along +Z): compare uncurved vs 30° curved first bounce!
+  const loftSpeed = 40.0;
+  const loftElev = 28 * deg;
+  const straightLoftVel = { x: 0, y: loftSpeed * Math.sin(loftElev), z: loftSpeed * Math.cos(loftElev) };
+  const straightBounce = estimateAirborneFirstBounce({ x: 0, y: 0.11, z: 0 }, straightLoftVel);
+  const curvedLoft = computePassCurve({
+    preferredFoot: 'right', technique: 5, lockedHeading: 0, targetHeading: 0,
+    totalSpeed: loftSpeed, elevRad: loftElev, maxPassSpeed: 44.0
+  });
+  const curvedBounce = estimateAirborneFirstBounce(
+    { x: 0, y: 0.11, z: 0 },
+    curvedLoft.freeLaunchVelocity,
+    { ballSpin: curvedLoft.freeLaunchSpin }
+  );
+  const loftLandErr = Math.hypot(curvedBounce.x - straightBounce.x, curvedBounce.z - straightBounce.z);
+  assert.ok(
+    loftLandErr < 0.45,
+    `Curved high lofted pass must land within 0.45 m of uncurved target (${straightBounce.x.toFixed(2)}, ${straightBounce.z.toFixed(2)}), got (${curvedBounce.x.toFixed(2)}, ${curvedBounce.z.toFixed(2)}), err=${loftLandErr.toFixed(2)} m`
+  );
+  assert.ok(Math.abs(curvedLoft.freeLaunchVelocity.x) > 5.0, 'Curved lofted pass must actually launch laterally off the chord');
+
+  //     2) Low ground pass (24 m/s, 0° elev, targetHeading = 0): curved chord endpoint matches uncurved stop distance!
+  const straightGroundDist = (24 * 24) / (2 * (Config.ball?.freePhysics?.rollingFriction ?? 8.0));
+  const curvedGround = computePassCurve({
+    preferredFoot: 'right', technique: 5, lockedHeading: 0, targetHeading: 10 * deg,
+    totalSpeed: 24.0, elevRad: 0, maxPassSpeed: 25.0
+  });
+  const chordGround = estimateCurvedPassChordDir({ x: 0, y: 0.11, z: 0 }, curvedGround.freeLaunchVelocity, curvedGround.freeLaunchSpin);
+  const expectedGx = Math.sin(10 * deg) * straightGroundDist;
+  const expectedGz = Math.cos(10 * deg) * straightGroundDist;
+  const groundErr = Math.hypot(chordGround.endX - expectedGx, chordGround.endZ - expectedGz);
+  assert.ok(
+    groundErr < 0.55,
+    `Curved ground pass must stop within 0.55 m of uncurved target (${expectedGx.toFixed(2)}, ${expectedGz.toFixed(2)}), got (${chordGround.endX.toFixed(2)}, ${chordGround.endZ.toFixed(2)}), err=${groundErr.toFixed(2)} m`
+  );
+
+  //     3) Regression: full-power low-lifted pass (25 m/s, 10° elev) must NEVER produce boomerang spin (> 2.2 rad/s)!
+  const fullLowElev = computePassElevationRad(1.0, 0.0);
+  const fullLowCurved = computePassCurve({
+    preferredFoot: 'right', technique: 5, lockedHeading: 0, targetHeading: 0,
+    totalSpeed: 25.0, elevRad: fullLowElev, maxPassSpeed: 25.0
+  });
+  assert.ok(
+    fullLowCurved.freeLaunchSpin > 0.2 && fullLowCurved.freeLaunchSpin <= 1.8,
+    `Full-power 10° low pass spin must stay physically bounded (0.2..1.8 rad/s, no boomerang!), got ${fullLowCurved.freeLaunchSpin.toFixed(2)}`
+  );
+  assert.ok(
+    fullLowCurved.launchSpeed <= 27.5,
+    `Full-power 10° low pass speed boost must be modest (<= 27.5 m/s), got ${fullLowCurved.launchSpeed.toFixed(2)}`
+  );
+  const chordFullLow = estimateCurvedPassChordDir({ x: 0, y: 0.11, z: 0 }, fullLowCurved.freeLaunchVelocity, fullLowCurved.freeLaunchSpin);
+  assert.ok(Math.abs(chordFullLow.endX) < 0.65 && chordFullLow.endZ > 25.0, `Full-power 10° curved pass must arrive straight ahead at target, got (${chordFullLow.endX.toFixed(2)}, ${chordFullLow.endZ.toFixed(2)})`);
+
+  // (f) All 3 pass-curve parameters registered in ParamRegistry
+  for (const pid of ['player.passCurveMaxAngleDeg', 'player.passCurveMinTechFactor', 'player.passCurveMinSpeed']) {
+    assert.ok(CONFIGURABLE_PARAMS.some((p) => p.id === pid), `Missing registered param ${pid}`);
+  }
 }
 
 console.log('[PASS] Gameplay, ParamRegistry, goal physics & OffballAgent/CpuGamer/MatchRules/Tackle/Formations unit tests OK');

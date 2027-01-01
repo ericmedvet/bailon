@@ -286,7 +286,7 @@ function createRedGoalNetTexture(repeatU, repeatV) {
 export function createActivePlayerRing({
   radius = 1.0,
   thickness = 0.20,
-  color = 0x2563eb,
+  color = 0x38bdf8,
   opacity = 0.85,
   segments = 64
 } = {}) {
@@ -414,6 +414,71 @@ export function createHeightScaledBallRing({
       mesh.position.set(x, 0.038, z);
     },
     setVisible(v) { mesh.visible = Boolean(v); }
+  };
+}
+
+/**
+ * Creates a reusable 8-triangle ground landing reticle (no ring — 8 inward-pointing triangles
+ * spaced 45° apart around the same 2.0 m virtual diameter as the active player ring), oriented
+ * so one axis aligns with the incoming ball's horizontal arrival direction.
+ */
+export function createBallLandingMarker({
+  radius = 1.0,
+  thickness = 0.22,
+  triangleCount = 8,
+  color = 0xffffff,
+  opacity = 0.92
+} = {}) {
+  const mat = new THREE.MeshBasicMaterial({
+    color,
+    transparent: true,
+    opacity,
+    side: THREE.DoubleSide,
+    depthWrite: false
+  });
+
+  const group = new THREE.Group();
+  group.position.set(0, 0.036, 0);
+  group.visible = false;
+
+  const rBase = radius + thickness * 0.15;
+  const rTip = Math.max(0.10, rBase - thickness * 1.15);
+  const halfBase = thickness * 0.78;
+
+  const verts = [];
+  const count = Math.max(4, Math.round(triangleCount));
+  const stepAngle = (Math.PI * 2) / count;
+  for (let i = 0; i < count; i++) {
+    const a = i * stepAngle;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    // Local triangle in (+Z radial, +X tangent) rotated by angle `a` around Y:
+    // base at rBase, tip pointing inward at rTip
+    const pts = [
+      [-halfBase, rBase],
+      [ halfBase, rBase],
+      [ 0,        rTip]
+    ];
+    for (const [lx, lz] of pts) {
+      const rx = lx * ca + lz * sa;
+      const rz = -lx * sa + lz * ca;
+      verts.push(rx, 0, rz);
+    }
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  const mesh = new THREE.Mesh(geom, mat);
+  group.add(mesh);
+
+  return {
+    mesh: group,
+    setColor(hex) { mat.color.setHex(hex); },
+    setPosition(x, z, arrivalHeading = 0, y = 0.036) {
+      group.position.set(x, y, z);
+      group.rotation.y = arrivalHeading || 0;
+    },
+    setVisible(v) { group.visible = Boolean(v); }
   };
 }
 

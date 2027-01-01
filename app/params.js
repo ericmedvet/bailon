@@ -696,6 +696,48 @@ export const CONFIGURABLE_PARAMS = [
     unit: '×',
     apply(v) { Config.player.shotElevAssistMinFactor1s = v; }
   },
+  // Maximum launch angle bend (deg) for inside-foot passes at 5★ Technique (outside-foot is 0.5x).
+  {
+    id: 'player.passCurveMaxAngleDeg',
+    category: 'kicks',
+    label: 'Pass Curve Max Angle (5★)',
+    description: 'Maximum launch angle offset (deg) for automatic inside-foot pass curl at 5★ Technique (outside-foot is half).',
+    type: 'number',
+    default: 30,
+    min: 0,
+    max: 45,
+    step: 1,
+    unit: '°',
+    apply(v) { Config.player.passCurveMaxAngleDeg = v; }
+  },
+  // 1★ Technique multiplier for automatic pass curl relative to 5★ (linear scaling 1★..5★ -> min..1.0x).
+  {
+    id: 'player.passCurveMinTechFactor',
+    category: 'kicks',
+    label: 'Pass Curve Min Factor (1★)',
+    description: 'Pass curve multiplier at 1★ Technique relative to 5★ (scales linearly up to 1.0× at 5★).',
+    type: 'number',
+    default: 0.30,
+    min: 0.00,
+    max: 1.00,
+    step: 0.05,
+    unit: '×',
+    apply(v) { Config.player.passCurveMinTechFactor = v; }
+  },
+  // Natural pass exit speed (m/s) below which automatic pass curl is zero.
+  {
+    id: 'player.passCurveMinSpeed',
+    category: 'kicks',
+    label: 'Pass Curve Min Speed',
+    description: 'Natural pass exit speed below which automatic curve is 0; ramps linearly to max speed.',
+    type: 'number',
+    default: 14.0,
+    min: 8.0,
+    max: 30.0,
+    step: 0.5,
+    unit: 'm/s',
+    apply(v) { Config.player.passCurveMinSpeed = v; }
+  },
   // Distance from the goal line beyond which shots always enforce a minimum elevation floor.
   {
     id: 'player.shotLongRangeDist',
@@ -2001,6 +2043,19 @@ export const CONFIGURABLE_PARAMS = [
     apply(v, rt) {
       Config.visual.measurementGrid = v;
       rt?.sceneRenderer?.setMeasurementGridVisible(v === 'on');
+    }
+  },
+  // Toggles the 8-triangle landing reticle at the estimated first bounce of long airborne ball flights (> 1 s).
+  {
+    id: 'visual.ballLandingMarker',
+    category: 'visual',
+    label: 'Ball Landing Marker',
+    description: 'Show or hide the 8-triangle ground reticle at the estimated first-bounce spot on long airborne flights (> 1 s), aligned with arrival direction.',
+    type: 'categorical',
+    default: 'on',
+    options: ON_OFF_OPTIONS,
+    apply(v) {
+      Config.visual.ballLandingMarker = v;
     }
   },
   // Enables or disables dynamic directional shadow casting in the 3D scene.

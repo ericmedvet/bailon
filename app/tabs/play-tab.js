@@ -1,10 +1,10 @@
 import { Config } from '../config.js';
 import { Mannequin } from '../mannequin.js';
 import { Ball } from '../ball.js';
-import { createActivePlayerRing, createHeightScaledBallRing } from '../renderer.js';
+import { createActivePlayerRing, createHeightScaledBallRing, createBallLandingMarker } from '../renderer.js';
 import { CollisionEngine, resolveMannequinGoalCollisions } from '../collisions.js';
 import { KeyboardInputProvider, GamepadInputProvider } from '../input.js';
-import { PlayerController, selectProbableReceiver, selectManualSwitchPlayer } from '../player.js';
+import { PlayerController, selectProbableReceiver, selectManualSwitchPlayer, estimateAirborneFirstBounce } from '../player.js';
 import { OffballAgent } from '../offball-agent.js';
 import { SOUND_EVENTS } from '../sound.js';
 import {
@@ -208,6 +208,8 @@ export class PlayTab {
     this.playBall?.setEnabled(false);
     this.playerRing?.setVisible(false);
     this.ballMarkerRing?.setVisible(false);
+    this.ballLandingMarker?.setVisible(false);
+    this._landingMarkerArcActive = false;
     if (this.overlayRoot) {
       this.overlayRoot.classList.add('hidden');
     }
@@ -596,7 +598,7 @@ export class PlayTab {
           this.playBall.freePosition,
           this.playBall.freeVelocity,
           allSnaps,
-          { kickerId: this._autoSwitchKickerId }
+          { kickerId: this._autoSwitchKickerId, ballSpin: this.playBall.freeSpin || 0 }
         );
         if (receiver && receiver.idx !== this.activePlayerIndex) {
           this.#setActivePlayer(receiver.idx);
@@ -687,6 +689,29 @@ export class PlayTab {
         this.ballMarkerRing.update(bp.x, bp.y, bp.z, this.playBall.radius);
       }
     }
+    if (this.ballLandingMarker && this.playBall) {
+      const enabled = Config.visual?.ballLandingMarker !== 'off';
+      const r = this.playBall.radius;
+      const isFree = this.isActive && enabled && this.playBall.mode === 'free';
+      const fp = isFree ? this.playBall.freePosition : null;
+      const fv = isFree ? this.playBall.freeVelocity : null;
+      const isAirborneArc = Boolean(isFree && fp && fv && (fp.y > r + 0.05 || fv.y > 0.2));
+      if (!isAirborneArc) {
+        this._landingMarkerArcActive = false;
+        this.ballLandingMarker.setVisible(false);
+      } else {
+        const bounce = estimateAirborneFirstBounce(fp, fv, { ballRadius: r, ballSpin: this.playBall.freeSpin || 0 });
+        if (bounce && bounce.flightTime > 1.0) {
+          this._landingMarkerArcActive = true;
+        }
+        if (this._landingMarkerArcActive && bounce) {
+          this.ballLandingMarker.setPosition(bounce.x, bounce.z, bounce.arrivalHeading);
+          this.ballLandingMarker.setVisible(true);
+        } else {
+          this.ballLandingMarker.setVisible(false);
+        }
+      }
+    }
   }
 
   #createEntities() {
@@ -733,7 +758,7 @@ export class PlayTab {
     this.playerRing = createActivePlayerRing({
       radius: 1.0,
       thickness: 0.20,
-      color: 0x2563eb
+      color: 0x38bdf8
     });
     this.sceneRenderer.scene.add(this.playerRing.mesh);
 
@@ -746,6 +771,15 @@ export class PlayTab {
       dashCount: 12
     });
     this.sceneRenderer.scene.add(this.ballMarkerRing.mesh);
+
+    this.ballLandingMarker = createBallLandingMarker({
+      radius: 1.0,
+      thickness: 0.22,
+      color: 0xffffff,
+      opacity: 0.92
+    });
+    this.sceneRenderer.scene.add(this.ballLandingMarker.mesh);
+    this._landingMarkerArcActive = false;
   }
 
   #dropFreeBallInFront() {

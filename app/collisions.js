@@ -602,11 +602,15 @@ export class CollisionEngine {
     if (this.ballCooldowns.has(id)) return null;
 
     const ctrl = m.poseController;
-    const isGkActive =
-      Boolean(m.isGk) ||
+    // Use the 9-capsule FK goalkeeper save engine when the GK is actively diving or in/entering a GK
+    // ready/save stance (GKS..GKB/GCLb/GCRb/GSb/GWb). When the GK is playing with their feet in
+    // standard upright locomotion (S/W/J/R/WL..JB — or stepping out of GKS into S/W/J/R to receive
+    // a back-pass in Rc or sweep in GKW), fall through to standard foot/chest trapping with 0.80 m reach!
+    const activeGkPose = ctrl?.transition ? ctrl.transition.toPose : ctrl?.currentPose;
+    const isGkSaveMode =
       ctrl?.transition?.customCurve === 'gkDive' ||
-      Config.poses[ctrl?.currentPose]?.group === 'goalkeeper';
-    if (isGkActive) {
+      Config.poses[activeGkPose]?.group === 'goalkeeper';
+    if (isGkSaveMode) {
       return this.#resolveBallWithGoalkeeper(ball, m);
     }
 

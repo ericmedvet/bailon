@@ -630,6 +630,7 @@ export function selectProbableReceiver(
   teammates,
   {
     kickerId = null,
+    ballSpin = 0,
     corridorRadius = Config.offballAgent?.receiveCorridorRadius ?? 5.0,
     keepKickerFraction = 1 / 3
   } = {}
@@ -650,14 +651,25 @@ export function selectProbableReceiver(
   let chosen = null;
 
   if (vHoriz >= 0.5) {
-    const dirX = vx / vHoriz;
-    const dirZ = vz / vHoriz;
+    let dirX = vx / vHoriz;
+    let dirZ = vz / vHoriz;
     const vy = ballVel?.y || 0;
-    const totalSpeed = Math.hypot(vHoriz, vy);
-    const elevRad = Math.atan2(Math.max(0, vy), vHoriz);
-    const stopDist = estimatePassDistance(totalSpeed, elevRad).totalDist;
-    endX = bx + dirX * stopDist;
-    endZ = bz + dirZ * stopDist;
+    const spin = Number.isFinite(ballSpin) ? ballSpin : 0;
+    if (Math.abs(spin) > 0.05) {
+      const chord = estimateCurvedPassChordDir(ballPos, ballVel, spin);
+      if (chord && chord.dist > 0.5) {
+        dirX = chord.dirX;
+        dirZ = chord.dirZ;
+        endX = chord.endX;
+        endZ = chord.endZ;
+      }
+    } else {
+      const totalSpeed = Math.hypot(vHoriz, vy);
+      const elevRad = Math.atan2(Math.max(0, vy), vHoriz);
+      const stopDist = estimatePassDistance(totalSpeed, elevRad).totalDist;
+      endX = bx + dirX * stopDist;
+      endZ = bz + dirZ * stopDist;
+    }
 
     let bestRay = null;
     for (const tm of eligible) {
@@ -800,6 +812,374 @@ export function selectManualSwitchPlayer(
 }
 
 /**
+ * Simulates a free pass in local launch coordinates (+Z = launch direction, +X = left) under exact
+ * `Ball.#stepFreePhysics` drag, gravity, bounce, rolling friction, and horizontal Magnus spin.
+ * Returns `{ x, z, dist, chordAngle, flightTime }` at first turf bounce (if `stopAtFirstBounce`)
+ * or at full rolling stop (for low ground/skimming passes).
+ */
+function simulateLocalPassEndpoint(vH, vY, spin, stopAtFirstBounce, fp = Config.ball?.freePhysics || {}) {
+  const r = Config.ball?.radius ?? 0.11;
+  const g = Math.abs(Config.physics?.gravity ?? 9.81);
+  const airDrag = Math.max(0, fp.airDrag ?? 0.40);
+  const restitution = Math.max(0, Math.min(0.95, fp.groundRestitution ?? 0.62));
+  const bounceFriction = Math.max(0.2, Math.min(1.0, fp.groundBounceFriction ?? 0.84));
+  const bounceSpinDamping = Math.max(0, Math.min(1.0, fp.bounceSpinDamping ?? 0.65));
+  const rollingFriction = Math.max(0.2, fp.rollingFriction ?? 8.0);
+  const stopSpeed = fp.stopSpeed ?? 0.08;
+  const bounceStopVy = fp.bounceStopVy ?? 0.38;
+
+  const dt = 1 / 60;
+  const drag = Math.exp(-airDrag * dt);
+  let x = 0;
+  let y = r;
+  let z = 0;
+  let vx = 0;
+  let vy = vY;
+  let vz = vH;
+  let w = spin;
+  let totalTurn = 0;
+
+  for (let i = 1; i <= 360; i++) {
+    const px = x;
+    const py = y;
+    const pz = z;
+    const groundedRolling = y <= r + 0.002 && Math.abs(vy) <= 0.001;
+    if (!groundedRolling) {
+      vy -= g * dt;
+      vx *= drag;
+      vy *= drag;
+      vz *= drag;
+    } else {
+      y = r;
+      vy = 0;
+    }
+
+    if (Math.abs(w) > 1e-4) {
+      const dTheta = w * dt;
+      totalTurn += Math.abs(dTheta);
+      const c = Math.cos(dTheta);
+      const sn = Math.sin(dTheta);
+      const nvx = vx * c + vz * sn;
+      const nvz = -vx * sn + vz * c;
+      vx = nvx;
+      vz = nvz;
+    }
+
+    x += vx * dt;
+    y += vy * dt;
+    z += vz * dt;
+
+    if (y <= r) {
+      if (stopAtFirstBounce && vy < 0 && i > 1) {
+        const span = py - y;
+        const frac = span > 1e-6 ? Math.max(0, Math.min(1, (py - r) / span)) : 1;
+        const lx = px + (x - px) * frac;
+        const lz = pz + (z - pz) * frac;
+        return {
+          x: lx,
+          z: lz,
+          dist: Math.hypot(lx, lz),
+          chordAngle: Math.atan2(lx, lz),
+          totalTurn,
+          flightTime: (i - 1 + frac) * dt
+        };
+      }
+      y = r;
+      if (vy < -bounceStopVy) {
+        vy = -vy * restitution;
+        vx *= bounceFriction;
+        vz *= bounceFriction;
+        w *= bounceSpinDamping;
+      } else {
+        vy = 0;
+        const hSpeed = Math.hypot(vx, vz);
+        if (hSpeed <= stopSpeed) {
+          vx = 0;
+          vz = 0;
+          w = 0;
+          return {
+            x,
+            z,
+            dist: Math.hypot(x, z),
+            chordAngle: Math.atan2(x, z),
+            totalTurn,
+            flightTime: i * dt
+          };
+        }
+        const nextSpeed = Math.max(0, hSpeed - rollingFriction * dt);
+        const sc = nextSpeed / hSpeed;
+        vx *= sc;
+        vz *= sc;
+      }
+    }
+  }
+
+  return {
+    x,
+    z,
+    dist: Math.hypot(x, z),
+    chordAngle: Math.atan2(x, z),
+    totalTurn,
+    flightTime: 6.0
+  };
+}
+
+/**
+ * Computes automatic Magnus pass curvature (`launchHeading`, boosted `launchSpeed`, `freeLaunchSpin`)
+ * while preserving the exact intended landing/stopping point of the natural (assisted or manual) pass:
+ *   - Right-footed player (`footSign = +1`) always curls with inside of foot (curving LEFT) down to
+ *     a smooth `-5°` outside-foot threshold (`-2°` -> `-10°`), transitioning to outside-foot curl
+ *     (curving RIGHT at `0.5x` max); left-footed player is the exact mirror (`footSign = -1`).
+ *   - Zero curve below `passCurveMinSpeed` (14 m/s); linear ramp up to `maxPassSpeed`.
+ *   - Scaled linearly by `Technique` (`passCurveMinTechFactor` at 1★ -> `1.0` at 5★).
+ */
+export function computePassCurve({
+  preferredFoot = 'right',
+  technique = 3,
+  lockedHeading = 0,
+  targetHeading = 0,
+  totalSpeed = 12,
+  elevRad = 0,
+  maxPassSpeed = Config.player?.passMaxSpeed ?? 25.0
+}) {
+  const pCfg = Config.player || {};
+  const maxAngleDeg = Math.max(0, Number(pCfg.passCurveMaxAngleDeg ?? 30));
+  const minTechFactor = Math.max(0, Math.min(1, Number(pCfg.passCurveMinTechFactor ?? 0.30)));
+  const minSpeed = Math.max(0, Number(pCfg.passCurveMinSpeed ?? 14.0));
+
+  const vH0 = totalSpeed * Math.cos(elevRad);
+  const vY0 = totalSpeed * Math.sin(elevRad);
+  const straightResult = {
+    curveAngleRad: 0,
+    launchHeading: targetHeading,
+    launchSpeed: totalSpeed,
+    launchElevRad: elevRad,
+    freeLaunchVelocity: {
+      x: Math.sin(targetHeading) * vH0,
+      y: vY0,
+      z: Math.cos(targetHeading) * vH0
+    },
+    freeLaunchSpin: 0
+  };
+
+  if (maxAngleDeg <= 0.05 || totalSpeed <= minSpeed + 1e-4 || vH0 < 1.0) {
+    return straightResult;
+  }
+
+  const speedSpan = Math.max(2.0, maxPassSpeed - minSpeed);
+  const speedFactor = Math.max(0, Math.min(1, (totalSpeed - minSpeed) / speedSpan));
+  if (speedFactor <= 1e-4) return straightResult;
+
+  const techU = (Math.max(1, Math.min(5, Number(technique) || 3)) - 1) / 4;
+  const techFactor = lerp(minTechFactor, 1.0, techU);
+
+  // Inside-foot vs outside-foot smooth transition centered around -5° (-2° -> -10°)
+  const footSign = preferredFoot === 'left' ? -1 : 1;
+  const relAngle = wrapPlayerAngle(targetHeading - lockedHeading);
+  const insideAngle = relAngle * footSign;
+  const deg = Math.PI / 180;
+  let sideFactor;
+  if (insideAngle >= -2 * deg) {
+    sideFactor = 1.0;
+  } else if (insideAngle <= -10 * deg) {
+    sideFactor = -0.5;
+  } else {
+    const u = (-2 * deg - insideAngle) / (8 * deg);
+    const s = u * u * (3 - 2 * u);
+    sideFactor = lerp(1.0, -0.5, s);
+  }
+
+  const maxAngleRad = maxAngleDeg * deg;
+  // Sign of signedCurveAngleRad = direction of bend (+ = curves LEFT / CCW, - = curves RIGHT / CW)
+  const signedCurveAngleRad = sideFactor * footSign * maxAngleRad * techFactor * speedFactor;
+  const absDelta = Math.abs(signedCurveAngleRad);
+  if (absDelta < 0.004) return straightResult;
+
+  const curlSign = Math.sign(signedCurveAngleRad);
+  const stopAtFirstBounce = elevRad >= 12 * deg;
+  const fp = Config.ball?.freePhysics || {};
+
+  const refSim = simulateLocalPassEndpoint(vH0, vY0, 0, stopAtFirstBounce, fp);
+  const targetDist = refSim.dist;
+  if (targetDist < 1.0) return straightResult;
+
+  let vH = vH0;
+  let solvedSpin = 0;
+
+  // Keep bisection strictly inside the monotone, non-wrapping spin range (totalTurn < 150°):
+  // prevents atan2(x, z) from wrapping past ±pi and producing boomerang loops!
+  const refTime = Math.max(0.35, refSim.flightTime);
+  const maxSafeSpin = Math.min(2.2, (Math.PI * 0.85) / refTime);
+  const safeChordAngle = (sim) => (sim.totalTurn > Math.PI * 0.92 ? Math.PI : sim.chordAngle);
+
+  // 2 outer refinements: solve spin for exact chordAngle === absDelta, then scale vH to preserve exact targetDist
+  for (let outer = 0; outer < 2; outer++) {
+    let lo = 0.0;
+    let hi = Math.min(maxSafeSpin, Math.max(0.4, (3.2 * absDelta) / refTime));
+    while (safeChordAngle(simulateLocalPassEndpoint(vH, vY0, hi, stopAtFirstBounce, fp)) < absDelta && hi < maxSafeSpin) {
+      hi = Math.min(maxSafeSpin, hi * 1.4);
+    }
+    for (let it = 0; it < 12; it++) {
+      const mid = 0.5 * (lo + hi);
+      const sim = simulateLocalPassEndpoint(vH, vY0, mid, stopAtFirstBounce, fp);
+      if (safeChordAngle(sim) < absDelta) lo = mid;
+      else hi = mid;
+    }
+    solvedSpin = 0.5 * (lo + hi);
+    const simCurved = simulateLocalPassEndpoint(vH, vY0, solvedSpin, stopAtFirstBounce, fp);
+    if (simCurved.dist > 0.25) {
+      const ratio = targetDist / simCurved.dist;
+      const exp = stopAtFirstBounce ? 1.0 : 0.52;
+      vH = Math.max(vH0, Math.min(vH0 * 1.15, vH * Math.pow(ratio, exp)));
+    }
+  }
+
+  // Final quick spin polish at the converged vH
+  {
+    let lo = solvedSpin * 0.7;
+    let hi = Math.min(maxSafeSpin, Math.max(solvedSpin * 1.35, 0.2));
+    for (let it = 0; it < 8; it++) {
+      const mid = 0.5 * (lo + hi);
+      const sim = simulateLocalPassEndpoint(vH, vY0, mid, stopAtFirstBounce, fp);
+      if (safeChordAngle(sim) < absDelta) lo = mid;
+      else hi = mid;
+    }
+    solvedSpin = 0.5 * (lo + hi);
+  }
+
+  // Guarantee launchHeading matches the exact chordAngle actually achieved by solvedSpin
+  const finalSim = simulateLocalPassEndpoint(vH, vY0, solvedSpin, stopAtFirstBounce, fp);
+  const achievedDelta = Math.max(0, Math.min(absDelta, finalSim.chordAngle));
+  const achievedSignedDelta = curlSign * achievedDelta;
+
+  const launchHeading = targetHeading - achievedSignedDelta;
+  const launchSpeed = Math.hypot(vH, vY0);
+  const launchElevRad = Math.atan2(vY0, vH);
+
+  return {
+    curveAngleRad: achievedSignedDelta,
+    launchHeading,
+    launchSpeed,
+    launchElevRad,
+    freeLaunchVelocity: {
+      x: Math.sin(launchHeading) * vH,
+      y: vY0,
+      z: Math.cos(launchHeading) * vH
+    },
+    freeLaunchSpin: curlSign * solvedSpin
+  };
+}
+
+/**
+ * Computes the true world chord direction & landing/stopping endpoint `{ endX, endZ, dirX, dirZ, dist }`
+ * of a spinning free pass so receiver selection (`selectProbableReceiver` & `OffballAgentPlanner` `R`)
+ * identifies the real target teammate at the end of a curved arc rather than along the initial tangent.
+ */
+export function estimateCurvedPassChordDir(ballPos, ballVel, ballSpin = 0) {
+  const bx = Number(ballPos?.x) || 0;
+  const bz = Number(ballPos?.z) || 0;
+  const vx = Number(ballVel?.x) || 0;
+  const vy = Number(ballVel?.y) || 0;
+  const vz = Number(ballVel?.z) || 0;
+  const vH = Math.hypot(vx, vz);
+  if (vH < 0.5) return null;
+  const elevRad = Math.atan2(Math.max(0, vy), vH);
+  const stopAtFirstBounce = elevRad >= (12 * Math.PI) / 180;
+  const sim = simulateLocalPassEndpoint(vH, vy, Number(ballSpin) || 0, stopAtFirstBounce);
+  const launchH = Math.atan2(vx, vz);
+  const cosH = Math.cos(launchH);
+  const sinH = Math.sin(launchH);
+  // Rotate local (+X left, +Z forward) back to world: worldX = x*cosH + z*sinH, worldZ = -x*sinH + z*cosH
+  const dx = sim.x * cosH + sim.z * sinH;
+  const dz = -sim.x * sinH + sim.z * cosH;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 1e-4) return null;
+  return {
+    endX: bx + dx,
+    endZ: bz + dz,
+    dirX: dx / dist,
+    dirZ: dz / dist,
+    dist
+  };
+}
+
+/**
+ * Predicts the exact first-bounce turf landing point `{ x, z, flightTime, arrivalHeading }`
+ * of a currently airborne free ball under linear air drag + gravity + Magnus spin (matching `Ball.#stepFreePhysics`).
+ * Returns `null` if the ball is already rolling/resting on turf.
+ */
+export function estimateAirborneFirstBounce(ballPos, ballVel, {
+  ballRadius = Config.ball?.radius ?? 0.11,
+  ballSpin = 0,
+  maxTime = 6.0
+} = {}) {
+  const r = ballRadius;
+  const x0 = Number(ballPos?.x) || 0;
+  const y0 = Number.isFinite(ballPos?.y) ? ballPos.y : r;
+  const z0 = Number(ballPos?.z) || 0;
+  const vx0 = Number(ballVel?.x) || 0;
+  const vy0 = Number(ballVel?.y) || 0;
+  const vz0 = Number(ballVel?.z) || 0;
+
+  if (y0 <= r + 0.03 && vy0 <= 0.15) {
+    return null;
+  }
+
+  const fp = Config.ball?.freePhysics || {};
+  const g = Math.abs(Config.physics?.gravity ?? 9.81);
+  const airDrag = Math.max(0, fp.airDrag ?? 0.40);
+  const dt = 1 / 60;
+  const dragStep = Math.exp(-airDrag * dt);
+  const maxSteps = Math.ceil(maxTime / dt);
+  const w = Number.isFinite(ballSpin) ? ballSpin : 0;
+
+  let x = x0;
+  let y = Math.max(r, y0);
+  let z = z0;
+  let vx = vx0;
+  let vy = vy0;
+  let vz = vz0;
+
+  for (let i = 1; i <= maxSteps; i++) {
+    const px = x;
+    const py = y;
+    const pz = z;
+
+    vx *= dragStep;
+    vy *= dragStep;
+    vz *= dragStep;
+    vy -= g * dt;
+
+    if (Math.abs(w) > 1e-4) {
+      const dTheta = w * dt;
+      const c = Math.cos(dTheta);
+      const sn = Math.sin(dTheta);
+      const nvx = vx * c + vz * sn;
+      const nvz = -vx * sn + vz * c;
+      vx = nvx;
+      vz = nvz;
+    }
+
+    x += vx * dt;
+    y += vy * dt;
+    z += vz * dt;
+
+    if (y <= r && vy < 0) {
+      const span = py - y;
+      const frac = span > 1e-6 ? Math.max(0, Math.min(1, (py - r) / span)) : 1;
+      const landX = px + (x - px) * frac;
+      const landZ = pz + (z - pz) * frac;
+      const flightTime = (i - 1 + frac) * dt;
+      const horizSpeed = Math.hypot(vx, vz);
+      const arrivalHeading = horizSpeed > 0.05 ? Math.atan2(vx, vz) : 0;
+      return { x: landX, z: landZ, flightTime, arrivalHeading };
+    }
+  }
+
+  return null;
+}
+
+/**
  * Computes the optimal meeting point { x, z } to receive a free ball along its trajectory
  * (shared by both offball-agent state R and cpu-gamer state Rc):
  *   - For airborne balls (ballPos.y > r + 0.22 or ballVel.y > 0.6), simulates the exact 3D
@@ -815,6 +1195,7 @@ export function computeBallReceiveTarget({
   runnerSpeed = Config.poses?.jogging?.translationalSpeed ?? 4.0,
   ballPos,
   ballVel,
+  ballSpin = 0,
   halfL = (Config.fullField?.length ?? 105) * 0.5,
   halfW = (Config.fullField?.width ?? 68) * 0.5
 }) {
@@ -825,6 +1206,7 @@ export function computeBallReceiveTarget({
   const vx = ballVel?.x || 0;
   const vy = Number.isFinite(ballVel?.y) ? ballVel.y : 0;
   const vz = ballVel?.z || 0;
+  const spin0 = Number.isFinite(ballSpin) ? ballSpin : 0;
   const speed = Math.hypot(vx, vz);
   const margin = 0.8;
   const clampX = (x) => Math.max(-halfL + margin, Math.min(halfL - margin, x));
@@ -839,51 +1221,79 @@ export function computeBallReceiveTarget({
   const runV = Math.max(2.0, runnerSpeed || 4.0);
   const turnRateEst = 5.0;
 
-  // 3D airborne trajectory branch: strictly enforce receiver height reach ceiling (y <= playerHeight - 0.08)
-  if (by > r + 0.22 || vy > 0.6) {
-    const dirX = speed > 1e-4 ? (vx / speed) : 0;
-    const dirZ = speed > 1e-4 ? (vz / speed) : 0;
+  // 3D airborne OR spinning-curve trajectory branch: integrates exact drag, gravity, bounce, rolling & Magnus spin!
+  if (by > r + 0.22 || vy > 0.6 || Math.abs(spin0) > 0.05) {
     const fp = Config.ball?.freePhysics || {};
     const g = Math.abs(Config.physics?.gravity ?? 9.81);
     const airDrag = Math.max(0, fp.airDrag ?? 0.40);
     const rollFric = Math.max(0.2, fp.rollingFriction ?? 8.0);
     const rest = Math.max(0, Math.min(0.95, fp.groundRestitution ?? 0.62));
     const bounceFric = Math.max(0.2, Math.min(1.0, fp.groundBounceFriction ?? 0.84));
+    const bounceSpinDamp = Math.max(0, Math.min(1.0, fp.bounceSpinDamping ?? 0.65));
     const stopVy = fp.bounceStopVy ?? 0.38;
     const stopSpeed = fp.stopSpeed ?? 0.08;
-    const maxCatchY = Math.max(0.85, (Number(playerHeight) || 1.80) - 0.08);
+    const isAirborneStart = by > r + 0.22 || vy > 0.6;
+    // Target comfortable chest/waist/foot control height (~65% of player height, leaving >= ~60 cm vertical
+    // margin below head crown) instead of skull-top height so receivers never lunge under steep arcs.
+    const comfortableCatchY = Math.max(0.75, (Number(playerHeight) || 1.80) * 0.65);
 
     const dt = 1 / 30;
     const dragStep = Math.exp(-airDrag * dt);
     let sx = bx;
     let sy = Math.max(r, by);
     let sz = bz;
-    let svh = speed;
+    let svx = vx;
     let svy = vy;
+    let svz = vz;
+    let sw = spin0;
 
+    let bouncedOnce = !isAirborneStart;
+    let bestPreBounce = null; // closest reachable catchable point before/at first turf bounce
     let bestCatchable = null; // minimum arrival deficit fallback
     for (let i = 1; i <= 135; i++) {
       const t = i * dt;
       const groundedRolling = sy <= r + 0.002 && Math.abs(svy) <= 0.001;
       if (!groundedRolling) {
-        svh *= dragStep;
+        svx *= dragStep;
         svy *= dragStep;
+        svz *= dragStep;
         svy -= g * dt;
       }
-      sx += dirX * svh * dt;
-      sz += dirZ * svh * dt;
+      if (Math.abs(sw) > 1e-4) {
+        const dTheta = sw * dt;
+        const c = Math.cos(dTheta);
+        const sn = Math.sin(dTheta);
+        const nvx = svx * c + svz * sn;
+        const nvz = -svx * sn + svz * c;
+        svx = nvx;
+        svz = nvz;
+      }
+      sx += svx * dt;
+      sz += svz * dt;
       sy += svy * dt;
 
+      let hitGroundThisStep = false;
       if (sy <= r) {
         sy = r;
+        hitGroundThisStep = true;
         if (svy < -stopVy) {
           svy = -svy * rest;
-          svh *= bounceFric;
+          svx *= bounceFric;
+          svz *= bounceFric;
+          sw *= bounceSpinDamp;
         } else {
           svy = 0;
+          const svh = Math.hypot(svx, svz);
           const dv = rollFric * dt;
-          if (svh <= dv + stopSpeed) svh = 0;
-          else svh -= dv;
+          if (svh <= dv + stopSpeed) {
+            svx = 0;
+            svz = 0;
+            sw = 0;
+          } else {
+            const sc = (svh - dv) / svh;
+            svx *= sc;
+            svz *= sc;
+          }
         }
       }
 
@@ -891,7 +1301,7 @@ export function computeBallReceiveTarget({
       const cx = clampX(sx);
       const cz = clampZ(sz);
 
-      if (sy <= maxCatchY) {
+      if (sy <= comfortableCatchY) {
         const d = Math.hypot(cx - px, cz - pz);
         let turnT = 0;
         if (typeof playerHeading === 'number' && d > 0.25) {
@@ -899,20 +1309,38 @@ export function computeBallReceiveTarget({
           turnT = Math.abs(wrapPlayerAngle(ang - playerHeading)) / turnRateEst;
         }
         const arrivalDeficit = (d / runV) + turnT - t;
-        // First catchable point in time the player can reach cleanly!
         if (arrivalDeficit <= 0.08) {
-          return { x: cx, z: cz };
+          if (!bouncedOnce) {
+            // Within the pre-bounce descending window [comfortableCatchY .. turf], choose the point
+            // closest to the receiver so stationary targets hold position instead of lunging forward
+            // prematurely, while long/short passes step cleanly backward/forward to meet it.
+            if (!bestPreBounce || d < bestPreBounce.d) {
+              bestPreBounce = { x: cx, z: cz, d };
+            }
+          } else {
+            return { x: cx, z: cz };
+          }
         }
         if (!bestCatchable || arrivalDeficit < bestCatchable.deficit) {
           bestCatchable = { x: cx, z: cz, deficit: arrivalDeficit };
         }
       }
 
-      if (outOfPitch || (sy <= r + 0.002 && svh <= stopSpeed && Math.abs(svy) <= 0.001)) {
+      if (hitGroundThisStep && isAirborneStart) {
+        if (bestPreBounce) {
+          return { x: bestPreBounce.x, z: bestPreBounce.z };
+        }
+        bouncedOnce = true;
+      }
+
+      if (outOfPitch || (sy <= r + 0.002 && Math.hypot(svx, svz) <= stopSpeed && Math.abs(svy) <= 0.001)) {
         break;
       }
     }
 
+    if (bestPreBounce) {
+      return { x: bestPreBounce.x, z: bestPreBounce.z };
+    }
     if (bestCatchable) {
       return { x: bestCatchable.x, z: bestCatchable.z };
     }
@@ -2099,10 +2527,33 @@ export class PlayerController {
       estDist = assist.estDist;
     }
 
-    const horizSpeed = launchSpeed * Math.cos(launchElevRad);
-    const vy = launchSpeed * Math.sin(launchElevRad);
-    const vx = Math.sin(launchHeading) * horizSpeed;
-    const vz = Math.cos(launchHeading) * horizSpeed;
+    let freeLaunchVelocity;
+    let freeLaunchSpin = 0;
+    if (!isShoot) {
+      const curve = computePassCurve({
+        preferredFoot: m.preferredFoot,
+        technique: m.technique,
+        lockedHeading,
+        targetHeading: launchHeading,
+        totalSpeed: launchSpeed,
+        elevRad: launchElevRad,
+        maxPassSpeed
+      });
+      launchHeading = curve.launchHeading;
+      launchSpeed = curve.launchSpeed;
+      launchElevRad = curve.launchElevRad;
+      finalAimAngleRad = wrapPlayerAngle(launchHeading - lockedHeading);
+      freeLaunchVelocity = curve.freeLaunchVelocity;
+      freeLaunchSpin = curve.freeLaunchSpin;
+    } else {
+      const horizSpeed = launchSpeed * Math.cos(launchElevRad);
+      const vy = launchSpeed * Math.sin(launchElevRad);
+      freeLaunchVelocity = {
+        x: Math.sin(launchHeading) * horizSpeed,
+        y: vy,
+        z: Math.cos(launchHeading) * horizSpeed
+      };
+    }
 
     return {
       isShoot,
@@ -2112,7 +2563,8 @@ export class PlayerController {
       finalAimAngleRad,
       assisted,
       estDist,
-      freeLaunchVelocity: { x: vx, y: vy, z: vz },
+      freeLaunchVelocity,
+      freeLaunchSpin,
       variant: kickSpeedKey === 'H' ? 'KPo' : kickSpeedKey === 'M' ? 'KS' : 'KPa',
       powerPct: Math.round(charge * 100),
       angleDeg: Math.round((finalAimAngleRad * 180) / Math.PI),
@@ -2156,7 +2608,8 @@ export class PlayerController {
       kickAction: params.isShoot ? 'shoot' : 'pass',
       isMaxPowerShot: params.isShoot && params.powerPct >= 100,
       angleRad: params.finalAimAngleRad,
-      freeLaunchVelocity: params.freeLaunchVelocity
+      freeLaunchVelocity: params.freeLaunchVelocity,
+      freeLaunchSpin: params.freeLaunchSpin
     });
 
     this.lastKickSummary = {
@@ -2193,7 +2646,8 @@ export class PlayerController {
       angleRad: params.finalAimAngleRad,
       liveFirstTouch: true,
       arrivalWorldPos: ballWorldPos,
-      freeLaunchVelocity: params.freeLaunchVelocity
+      freeLaunchVelocity: params.freeLaunchVelocity,
+      freeLaunchSpin: params.freeLaunchSpin
     });
     if (!started) return false;
 

@@ -533,8 +533,9 @@ export const Config = {
     powerBarPosition: 'above'     // 'bottom' | 'above' | 'below'
   },
   visual: {
-    measurementGrid: 'on',  // 'on' | 'off'
-    shadowQuality: 'soft',  // 'off' | 'soft'
+    measurementGrid: 'on',    // 'on' | 'off'
+    ballLandingMarker: 'on',  // 'on' | 'off' (4-triangle reticle at estimated first bounce of long airborne flights > 1s)
+    shadowQuality: 'soft',    // 'off' | 'soft'
     cameraFov: 42,          // Vertical perspective camera FOV (deg) for Free / Stadium / Follow
     tvWideFov: 34,          // Vertical perspective FOV (deg) for TV-Wide broadcast dolly camera
     tvNarrowFov: 22,        // Vertical perspective FOV (deg) for TV-Narrow telephoto dolly camera
@@ -605,6 +606,9 @@ export const Config = {
     shotElevAssistMinFactor1s: 0.40, // 1★ Technique multiplier relative to 5★ shot-elevation fix (linear 1★..5★ -> min..1.0)
     shotLongRangeDist: 16.0,         // Goal-line distance (m) beyond which shots enforce shotLongRangeMinElevDeg
     shotLongRangeMinElevDeg: 10,     // Minimum launch elevation (deg) for long-range shots (never flat grounders)
+    passCurveMaxAngleDeg: 30,        // Max launch angle bend (deg) at 5★ Technique for inside-foot passes (outside-foot = 0.5x)
+    passCurveMinTechFactor: 0.30,    // 1★ Technique multiplier for pass curve max angle (linear 1★..5★ -> min..1.0)
+    passCurveMinSpeed: 14.0,         // Natural pass exit speed (m/s) below which curve angle is 0 (linearly ramps above)
     kickIgnoreSeconds: 0.28,         // Post-kick self-collision immunity (s)
     firstTouchChargeRange: 6.0,      // Max horizontal distance (m) to start charging a first-touch kick
     firstTouchCancelRange: 7.5,      // Cancel out-of-possession charge if ball moves farther than this (m)
@@ -812,6 +816,7 @@ export const Config = {
       airDrag: 0.40,              // Aerodynamic drag slowing airborne free balls (1/s)
       groundRestitution: 0.62,    // Vertical bounce restitution on turf
       groundBounceFriction: 0.84, // Horizontal speed retained on each turf bounce
+      bounceSpinDamping: 0.65,    // Lateral Magnus spin retained on each turf bounce
       rollingFriction: 8.0,       // Grass rolling deceleration (m/s^2)
       stopSpeed: 0.08,            // Snap to rest below this horizontal speed (m/s)
       bounceStopVy: 0.38,         // Transition from micro-bounce to rolling below this vy (m/s)
@@ -1215,7 +1220,6 @@ export const Config = {
       type: 'periodic',
       label: 'RC',
       title: 'Running Calling for Ball',
-      onEnterSound: { type: 'voice.call' },
       translationalSpeed: 6.8,
       stepFrequency: 1.85,
       thighSwingAmplitude: 1.20,

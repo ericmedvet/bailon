@@ -2,6 +2,7 @@ import { TWO_PI, lerp, smoothstep, lerpPoseState } from './math.js';
 import {
   Config,
   REFERENCE_LEG_LENGTH,
+  GK_DIVE_SOURCES,
   GK_DIVE_SPECS,
   getGkDiveTargetPose,
   computeBodyDimensions,
@@ -51,15 +52,49 @@ export class DynamicPoseController {
   /**
    * Convenience trigger for any of the 27 parametric GK dives (`L/C/R` x `H/M/L` x `S/M/L`),
    * automatically routing `catch` -> GSb / GCLb / GCRb and `parry` -> GKS.
+   * Cleanly preempts any in-progress upright locomotion transition (e.g. GKS->GKR shuffle or W->GKS)
+   * by capturing the live interpolated pose as `overrideFromState` for zero-pop immediate launch.
    */
   requestGkDive(diveCode, outcome = 'catch', options = {}) {
     if (!GK_DIVE_SPECS[diveCode]) return false;
     const targetPose = getGkDiveTargetPose(diveCode, outcome, this.preferredFoot);
+
+    const isGroundedOrCurled = (p) =>
+      p === 'groundBack' || p === 'groundFront' ||
+      p === 'gkCurledLeftBall' || p === 'gkCurledRightBall';
+
+    let overrideFromState = null;
+    if (this.transition !== null) {
+      const tr = this.transition;
+      const blockedCurves = new Set([
+        'gkDive', 'gkRiseFromCurled', 'fallToGroundBack', 'fallToGroundFront',
+        'stumbleToStand', 'standingTackle', 'releaseBall', 'firstTouchKick', 'firstTouchRunKick'
+      ]);
+      if (blockedCurves.has(tr.customCurve) || isGroundedOrCurled(tr.fromPose) || isGroundedOrCurled(tr.toPose)) {
+        return false;
+      }
+      overrideFromState = this.update(0);
+      const validSource = GK_DIVE_SOURCES.includes(tr.toPose)
+        ? tr.toPose
+        : (GK_DIVE_SOURCES.includes(tr.fromPose) ? tr.fromPose : 'gkStanding');
+      this.currentPose = validSource;
+      this.phase = tr.livePhase ?? tr.fromPhase ?? 0;
+      this.transition = null;
+    } else if (!GK_DIVE_SOURCES.includes(this.currentPose)) {
+      if (isGroundedOrCurled(this.currentPose) || Config.poses[this.currentPose]?.hasBall) {
+        return false;
+      }
+      overrideFromState = this.update(0);
+      this.currentPose = 'gkStanding';
+      this.phase = 0;
+    }
+
     return this.requestPose(targetPose, {
       ...options,
       variant: 'gkDive',
       diveCode,
-      diveOutcome: outcome
+      diveOutcome: outcome,
+      overrideFromState
     });
   }
 
@@ -435,13 +470,15 @@ export class DynamicPoseController {
       arrivalLocalPos: options.arrivalLocalPos ? { ...options.arrivalLocalPos } : null,
       arrivalWorldPos: options.arrivalWorldPos ? { ...options.arrivalWorldPos } : null,
       freeLaunchVelocity: options.freeLaunchVelocity ? { ...options.freeLaunchVelocity } : null,
+      freeLaunchSpin: Number(options.freeLaunchSpin) || 0,
       kickAction: options.kickAction || null,
       isMaxPowerShot: Boolean(options.isMaxPowerShot),
       diveProfile,
       diveOutcome,
       isRushClaim: Boolean(options.isRushClaim),
       smotherResolved: false,
-      diveTurfCueEmitted: false
+      diveTurfCueEmitted: false,
+      overrideFromState: options.overrideFromState ? { ...options.overrideFromState } : null
     };
 
     this.#notifyStateChange();
@@ -602,7 +639,7 @@ export class DynamicPoseController {
       const tr = this.transition;
       tr.elapsed += dt;
 
-      const fromState = this.#evaluatePose(tr.fromPose, tr.fromPhase);
+      const fromState = tr.overrideFromState || this.#evaluatePose(tr.fromPose, tr.fromPhase);
       const toState = this.#evaluatePose(tr.toPose, tr.toPhase);
 
       const rawT = tr.duration > 0 ? Math.min(1, tr.elapsed / tr.duration) : 1;

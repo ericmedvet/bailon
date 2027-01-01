@@ -96,6 +96,7 @@ export class Ball {
     this.prevFreePosition = new THREE.Vector3(0, this.radius, 0);
     this.hasPrevFreePos = false;
     this.freeVelocity = new THREE.Vector3(0, 0, 0);
+    this.freeSpin = 0; // Horizontal Magnus/side-spin angular turn rate (rad/s; + = CCW/left, - = CW/right)
     this.bounceAtFieldBounds = false;
     this.hasGoals = false;
     this.goalSides = [-1, 1];
@@ -136,6 +137,7 @@ export class Ball {
   setOwner(mannequin) {
     this.owner = mannequin;
     this.mode = 'in-control';
+    this.freeSpin = 0;
     this.liveCatch = null;
     this.hasPrevPos = false;
   }
@@ -147,6 +149,7 @@ export class Ball {
     position,
     velocity,
     {
+      spin = 0,
       bounceAtBounds = true,
       hasGoals = this.hasGoals,
       goalSides = this.goalSides,
@@ -176,6 +179,7 @@ export class Ball {
     this.prevFreePosition.copy(this.freePosition);
     this.hasPrevFreePos = false;
     this.freeVelocity.set(velocity.x, velocity.y, velocity.z);
+    this.freeSpin = Number.isFinite(spin) ? spin : 0;
     this.hasPrevPos = false;
     this.#applyWorldTransform(this.freePosition, 0);
   }
@@ -206,6 +210,7 @@ export class Ball {
       duration: Math.max(0.16, duration)
     };
     this.freeVelocity.set(0, 0, 0);
+    this.freeSpin = 0;
   }
 
   /**
@@ -220,6 +225,7 @@ export class Ball {
     this.releasedFlight = null;
     this.lastLaunchedTransition = null;
     this.freeVelocity.set(0, 0, 0);
+    this.freeSpin = 0;
   }
 
   setEnabled(enabled) {
@@ -535,6 +541,7 @@ export class Ball {
 
       this.lastLaunchedTransition = tr;
       this.launchFree(startWorldPos, vel, {
+        spin: Number(tr.freeLaunchSpin) || 0,
         bounceAtBounds: this.bounceAtFieldBounds,
         fieldLength: this.fieldLength,
         fieldWidth: this.fieldWidth
@@ -1092,6 +1099,7 @@ export class Ball {
     const airDrag = fp.airDrag ?? 0.60;
     const restitution = fp.groundRestitution ?? 0.62;
     const bounceFriction = fp.groundBounceFriction ?? 0.84;
+    const bounceSpinDamping = fp.bounceSpinDamping ?? 0.65;
     const rollingFriction = fp.rollingFriction ?? 8.0;
     const stopSpeed = fp.stopSpeed ?? 0.08;
     const bounceStopVy = fp.bounceStopVy ?? 0.38;
@@ -1121,6 +1129,17 @@ export class Ball {
         this.freeVelocity.y = 0;
       }
 
+      // Lateral Magnus / turf side-spin curvature (pure horizontal heading turn; preserves speed)
+      if (Math.abs(this.freeSpin) > 1e-4) {
+        const dTheta = this.freeSpin * subDt;
+        const c = Math.cos(dTheta);
+        const sn = Math.sin(dTheta);
+        const vx0 = this.freeVelocity.x;
+        const vz0 = this.freeVelocity.z;
+        this.freeVelocity.x = vx0 * c + vz0 * sn;
+        this.freeVelocity.z = -vx0 * sn + vz0 * c;
+      }
+
       this.freePosition.x += this.freeVelocity.x * subDt;
       this.freePosition.y += this.freeVelocity.y * subDt;
       this.freePosition.z += this.freeVelocity.z * subDt;
@@ -1141,12 +1160,14 @@ export class Ball {
           this.freeVelocity.y = -this.freeVelocity.y * restitution;
           this.freeVelocity.x *= bounceFriction;
           this.freeVelocity.z *= bounceFriction;
+          this.freeSpin *= bounceSpinDamping;
         } else {
           this.freeVelocity.y = 0;
           const hSpeed = Math.hypot(this.freeVelocity.x, this.freeVelocity.z);
           if (hSpeed <= stopSpeed) {
             this.freeVelocity.x = 0;
             this.freeVelocity.z = 0;
+            this.freeSpin = 0;
           } else {
             const nextSpeed = Math.max(0, hSpeed - rollingFriction * subDt);
             const scale = nextSpeed / hSpeed;
@@ -1166,6 +1187,9 @@ export class Ball {
           goalCfg,
           this.goalSides
         );
+        if (goalHit) {
+          this.freeSpin *= 0.25;
+        }
         if (goalHit && this.onSoundEvent && !postSoundEmitted && goalHit.impactSpeed > 0.5) {
           postSoundEmitted = true;
           const isPost = goalHit.hit === 'post';
@@ -1256,6 +1280,13 @@ export class Ball {
           const rollAngle = dist / this.radius;
           const deltaRot = new THREE.Quaternion().setFromAxisAngle(rollAxis, rollAngle);
           this.mesh.quaternion.premultiply(deltaRot);
+        }
+        if (this.mode === 'free' && Math.abs(this.freeSpin) > 0.05) {
+          const spinRot = new THREE.Quaternion().setFromAxisAngle(
+            new THREE.Vector3(0, 1, 0),
+            this.freeSpin * 3.5 * dt
+          );
+          this.mesh.quaternion.premultiply(spinRot);
         }
       }
 

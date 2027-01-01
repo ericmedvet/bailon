@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Config } from '../config.js';
 import { Mannequin } from '../mannequin.js';
 import { Ball } from '../ball.js';
-import { createActivePlayerRing, createHeightScaledBallRing } from '../renderer.js';
+import { createActivePlayerRing, createHeightScaledBallRing, createBallLandingMarker } from '../renderer.js';
 import {
   CollisionEngine,
   resolveStandingTackleContact,
@@ -12,7 +12,7 @@ import {
   resolveMannequinGoalCollisions
 } from '../collisions.js';
 import { KeyboardInputProvider, GamepadInputProvider } from '../input.js';
-import { PlayerController, selectProbableReceiver, selectManualSwitchPlayer } from '../player.js';
+import { PlayerController, selectProbableReceiver, selectManualSwitchPlayer, estimateAirborneFirstBounce } from '../player.js';
 import { SOUND_EVENTS } from '../sound.js';
 import {
   DEFAULT_FORMATION_ID,
@@ -197,6 +197,8 @@ export class TacticsTab {
     this.tacticsBall = null;
     this.teamActiveRings = { A: null, B: null };
     this.ballMarkerRing = null;
+    this.ballLandingMarker = null;
+    this._landingMarkerArcActive = false;
     this.passLineMesh = null;
     this.passLinePositions = null;
     this.targetVisualsGroup = null;
@@ -616,7 +618,7 @@ export class TacticsTab {
         this.tacticsBall.freePosition,
         this.tacticsBall.freeVelocity,
         tmSnaps,
-        { kickerId: kickerActor.id }
+        { kickerId: kickerActor.id, ballSpin: this.tacticsBall.freeSpin || 0 }
       );
       if (receiver?.actor) {
         this.#setTeamActiveActor(teamId, receiver.actor);
@@ -914,6 +916,9 @@ export class TacticsTab {
           z: this.tacticsBall.freeVelocity.z
         }
       : { x: 0, y: 0, z: 0 };
+    const ballSpinWorld = this.tacticsBall?.mode === 'free'
+      ? (this.tacticsBall.freeSpin || 0)
+      : 0;
     const liveBallY = this.tacticsBall?.mode === 'free'
       ? (this.tacticsBall.freePosition.y ?? Config.ball.radius)
       : Config.ball.radius;
@@ -984,6 +989,7 @@ export class TacticsTab {
             z: this.ballWorldPos.z
           },
           ballVel: ballVelWorld,
+          ballSpin: ballSpinWorld,
           ballCarrierId: this.ballCarrierActor?.id || null,
           ballCarrierPos: ballCarrierWorldPos
             ? { x: ballCarrierWorldPos.x, z: ballCarrierWorldPos.z }
@@ -1061,7 +1067,7 @@ export class TacticsTab {
               this.tacticsBall.freePosition,
               this.tacticsBall.freeVelocity,
               teamSnapshots[teamId],
-              { kickerId: hState.autoSwitchKickerId }
+              { kickerId: hState.autoSwitchKickerId, ballSpin: this.tacticsBall.freeSpin || 0 }
             );
             if (receiver?.actor && receiver.actor !== this.teamActiveActors[teamId]) {
               this.#setTeamActiveActor(teamId, receiver.actor);
@@ -1246,6 +1252,7 @@ export class TacticsTab {
           selfHeight: actor.mannequin.dimensions.totalHeight,
           ballWorldPos: { x: effectiveBallPos.x, y: restartCtx ? Config.ball.radius : liveBallY, z: effectiveBallPos.z },
           ballVelWorld: restartCtx ? { x: 0, y: 0, z: 0 } : ballVelWorld,
+          ballSpin: restartCtx ? 0 : ballSpinWorld,
           ballCarrierWorldPos: effectiveCarrierPos,
           carrierGkInHands: restartCtx ? false : carrierGkInHands,
           fixedTargetWorld,
@@ -2293,9 +2300,9 @@ export class TacticsTab {
     this.tacticsBall.onSoundEvent = (evt) => this.soundEngine?.emit(evt);
     this.tacticsBall.setEnabled(false);
 
-    // Active gamer/carrier continuous ground rings (one per team: Blue & Red, 2.0 m diameter, 0.20 m thick)
+    // Active gamer/carrier continuous ground rings (one per team: Sky-Blue & Red, 2.0 m diameter, 0.20 m thick)
     this.teamActiveRings = {
-      A: createActivePlayerRing({ radius: 1.0, thickness: 0.20, color: 0x2563eb }),
+      A: createActivePlayerRing({ radius: 1.0, thickness: 0.20, color: 0x38bdf8 }),
       B: createActivePlayerRing({ radius: 1.0, thickness: 0.20, color: 0xdc2626 })
     };
     this.sceneRenderer.scene.add(this.teamActiveRings.A.mesh);
@@ -2311,6 +2318,15 @@ export class TacticsTab {
       dashCount: 12
     });
     this.sceneRenderer.scene.add(this.ballMarkerRing.mesh);
+
+    // 4-triangle ground landing reticle at estimated first bounce of long airborne flights (> 1 s)
+    this.ballLandingMarker = createBallLandingMarker({
+      radius: 1.0,
+      thickness: 0.22,
+      color: 0xffffff,
+      opacity: 0.92
+    });
+    this.sceneRenderer.scene.add(this.ballLandingMarker.mesh);
     this.#updateGroundMarkers();
 
     // Dashed gray 3D pass trajectory line
@@ -2456,6 +2472,29 @@ export class TacticsTab {
       this.ballMarkerRing.setVisible(showBall);
       if (showBall) {
         this.ballMarkerRing.update(bx, by, bz, this.tacticsBall?.radius ?? Config.ball.radius);
+      }
+    }
+    if (this.ballLandingMarker) {
+      const enabled = Config.visual?.ballLandingMarker !== 'off';
+      const r = this.tacticsBall?.radius ?? Config.ball.radius;
+      const isFree = this.isActive && enabled && this.tacticsBall?.mode === 'free';
+      const fp = isFree ? this.tacticsBall.freePosition : null;
+      const fv = isFree ? this.tacticsBall.freeVelocity : null;
+      const isAirborneArc = Boolean(isFree && fp && fv && (fp.y > r + 0.05 || fv.y > 0.2));
+      if (!isAirborneArc) {
+        this._landingMarkerArcActive = false;
+        this.ballLandingMarker.setVisible(false);
+      } else {
+        const bounce = estimateAirborneFirstBounce(fp, fv, { ballRadius: r, ballSpin: this.tacticsBall.freeSpin || 0 });
+        if (bounce && bounce.flightTime > 1.0) {
+          this._landingMarkerArcActive = true;
+        }
+        if (this._landingMarkerArcActive && bounce) {
+          this.ballLandingMarker.setPosition(bounce.x, bounce.z, bounce.arrivalHeading);
+          this.ballLandingMarker.setVisible(true);
+        } else {
+          this.ballLandingMarker.setVisible(false);
+        }
       }
     }
   }

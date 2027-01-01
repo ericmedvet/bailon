@@ -190,7 +190,7 @@ export function computeCpuGamerActuatorFreqHz(skillRating = Config.cpuGamer?.def
  * Estimates the optimal meeting point along a decelerating free-ball path using the shared
  * computeBallReceiveTarget helper (identical to offball-agent state R).
  */
-function estimateBallMeetingPoint(playerPos, ballPos, ballVel, runnerSpeed, halfL, halfW) {
+function estimateBallMeetingPoint(playerPos, ballPos, ballVel, runnerSpeed, halfL, halfW, ballSpin = 0) {
   const playerFacing = typeof playerPos?.facing === 'number'
     ? playerPos.facing
     : (typeof playerPos?.heading === 'number' ? playerPos.heading : null);
@@ -201,6 +201,7 @@ function estimateBallMeetingPoint(playerPos, ballPos, ballVel, runnerSpeed, half
     runnerSpeed: runnerSpeed || (Config.poses?.jogging?.translationalSpeed ?? 4.0),
     ballPos,
     ballVel,
+    ballSpin,
     halfL,
     halfW
   });
@@ -1604,7 +1605,8 @@ export class CpuGamerActuator {
           obs.ballVel,
           Config.poses?.jogging?.translationalSpeed ?? 4.0,
           halfL,
-          halfW
+          halfW,
+          obs.ballSpin || 0
         );
         const contested = isReceiveTargetContested({
           selfPos: active,
@@ -1690,7 +1692,8 @@ export class CpuGamerActuator {
           obs.ballVel,
           Config.poses?.jogging?.translationalSpeed ?? 4.0,
           halfL,
-          halfW
+          halfW,
+          obs.ballSpin || 0
         );
         const contested = isReceiveTargetContested({
           selfPos: active,
@@ -1840,7 +1843,8 @@ export class CpuGamerActuator {
       }
 
       const pressureDist = Math.max(1.0, cCfg.holdPassPressureDist ?? 8.5);
-      const wantsCirculationPass = this.possessionHoldElapsed >= 1.2;
+      const isGkCarrier = Boolean(active.isGk);
+      const wantsCirculationPass = this.possessionHoldElapsed >= 1.2 || isGkCarrier;
       const underPressure = nearestOppDist <= pressureDist;
       const canPassNow = this.passCooldownRemaining <= 0;
       const openAdvPassMin = Math.max(0.55, Math.min(0.95, cCfg.advOpenPassMinScore ?? 0.72));
@@ -1849,7 +1853,7 @@ export class CpuGamerActuator {
         canPassNow &&
         (isAdv || underPressure || wantsCirculationPass || this.state === CPU_GAMER_ACTUATOR_STATES.PASS.id)
       ) {
-        const bestTarget = this.#findBestPassTarget(
+        let bestTarget = this.#findBestPassTarget(
           obs,
           halfL,
           halfW,
@@ -1857,6 +1861,17 @@ export class CpuGamerActuator {
           biasOverrides,
           { progress: progressConfig, isHold: !isAdv }
         );
+        // GK holding the ball for >= 1.8 s with all teammates tightly marked -> relax threshold so GK always distributes cleanly
+        if (!bestTarget && isGkCarrier && this.possessionHoldElapsed >= 1.8) {
+          bestTarget = this.#findBestPassTarget(
+            obs,
+            halfL,
+            halfW,
+            nearestOppDist,
+            biasOverrides,
+            { minScoreOverride: 0.25, minLaneScore: 0.12, progress: { fwdBonus: 0.25, backPenalty: 0.35 }, isHold: false }
+          );
+        }
 
         // In ADV when not under pressure and still fresh on the ball, carry forward in Ad unless
         // a clearly strong forward pass (>= advOpenPassMinScore, dxFwd > 2m) opens up!
@@ -2095,7 +2110,7 @@ export class CpuGamerActuator {
       this._lastChaseSide = 0;
       chaseTarget = obs.ballCarrierPos
         ? { x: obs.ballCarrierPos.x, z: obs.ballCarrierPos.z }
-        : estimateBallMeetingPoint(active, obs.ballPos, obs.ballVel, active.sprintSpeed, halfL, halfW);
+        : estimateBallMeetingPoint(active, obs.ballPos, obs.ballVel, active.sprintSpeed, halfL, halfW, obs.ballSpin || 0);
     }
 
     const activeDistToBall = Math.hypot(obs.ballPos.x - active.x, obs.ballPos.z - active.z);

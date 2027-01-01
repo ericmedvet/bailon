@@ -8,6 +8,7 @@ import {
   resolveMannequinGoalCollisions,
   selectBestGkDiveForShot
 } from '../collisions.js';
+import { GamepadInputProvider } from '../input.js';
 import { SOUND_EVENTS } from '../sound.js';
 import {
   createControlSection,
@@ -151,8 +152,22 @@ export class GoalkeeperTab {
 
     // Last shot state for Replay & live result tracking
     this.lastShotTarget = null;
+    this.lastShotSpeed = null;
     this.activeShot = null;
     this.lastResult = null;
+
+    // Gamepad 1 aiming & charge-to-shoot state
+    this.gamepadProvider = new GamepadInputProvider(0, {
+      onConnectionChange: () => this.#syncGamepadUI()
+    });
+    this.gpTargetY = 1.25;
+    this.gpTargetZ = 0.0;
+    this._gpShootCharge = 0;
+    this._gpPrevShoot = false;
+    this.gpStatusEl = null;
+    this.gpPowerWrapEl = null;
+    this.gpPowerFillEl = null;
+    this.gpPowerValEl = null;
 
     // 3D interactive aim reticle on the goal plane + 5-cylinder debug meshes
     this.raycaster = new THREE.Raycaster();
@@ -193,11 +208,16 @@ export class GoalkeeperTab {
     this.#syncGkAppearanceFromPrimary();
     this.onReset();
     this.#bindViewportEvents();
+    this.gamepadProvider.setEnabled(true);
+    this.#syncGamepadUI();
     this.syncAll();
   }
 
   onDeactivate() {
     this.isActive = false;
+    this.gamepadProvider.setEnabled(false);
+    this._gpShootCharge = 0;
+    this._gpPrevShoot = false;
     this.#unbindViewportEvents();
     this.#setObjectsVisible(false);
 
@@ -210,11 +230,16 @@ export class GoalkeeperTab {
     if (!this.gkMannequin || !this.testBall) return;
     this.collisionEngine.reset();
     this.activeShot = null;
+    this._gpShootCharge = 0;
+    this._gpPrevShoot = false;
+    this.gpTargetY = 1.25;
+    this.gpTargetZ = 0.0;
 
     this.#resetGkToGoalLine();
     this.#resetBallToPenaltySpot();
     this.#applyPenaltyViewCamera();
     this.#updateCapsuleDebugVisuals();
+    this.#syncGamepadUI();
     this.#updateReadout();
   }
 
@@ -419,9 +444,11 @@ export class GoalkeeperTab {
     if (!this.isActive || !this.reticleGroup) return;
     const pt = this.#pickGoalPlanePoint(event);
     if (pt) {
+      this.gpTargetY = pt.y;
+      this.gpTargetZ = pt.z;
       this.reticleGroup.position.set(this.goalX - 0.02, pt.y, pt.z);
       this.reticleGroup.visible = true;
-    } else {
+    } else if (!this.gamepadProvider?.connected) {
       this.reticleGroup.visible = false;
     }
   }
@@ -445,12 +472,15 @@ export class GoalkeeperTab {
     this.#firePenaltyShot({ x: this.goalX, y: pt.y, z: pt.z });
   }
 
-  #firePenaltyShot(targetPoint) {
+  #firePenaltyShot(targetPoint, customSpeed = null) {
     if (!this.gkMannequin || !this.testBall) return;
     const speedPreset = SHOT_SPEED_PRESETS.find((p) => p.key === this.settings.shotSpeedKey) || SHOT_SPEED_PRESETS[1];
-    const launchSpeed = speedPreset.speed;
+    const launchSpeed = (typeof customSpeed === 'number' && Number.isFinite(customSpeed) && customSpeed > 0)
+      ? customSpeed
+      : speedPreset.speed;
 
     this.lastShotTarget = { ...targetPoint };
+    this.lastShotSpeed = launchSpeed;
     this.collisionEngine.reset();
     this.#resetGkToGoalLine();
 
@@ -521,6 +551,8 @@ export class GoalkeeperTab {
 
   onUpdate(dt) {
     if (!this.isActive || !this.gkMannequin || !this.testBall) return;
+
+    this.#stepGamepadControl(dt);
 
     if (this.activeShot && !this.activeShot.resolved) {
       this.activeShot.elapsed += dt;
@@ -597,6 +629,90 @@ export class GoalkeeperTab {
     this.#updateCapsuleDebugVisuals();
   }
 
+  #stepGamepadControl(dt) {
+    if (!this.gamepadProvider) return;
+    const gp = this.gamepadProvider.getState();
+    if (!gp?.connected) {
+      if (this._gpShootCharge > 0 || this._gpPrevShoot) {
+        this._gpShootCharge = 0;
+        this._gpPrevShoot = false;
+        this.#syncGamepadUI();
+      }
+      return;
+    }
+
+    const maxZ = (Config.goals?.width ?? 7.32) * 0.5 + 1.15;
+    const maxY = (Config.goals?.height ?? 2.44) + 0.90;
+    const minY = Config.ball.radius;
+    const stickX = gp.stickX || 0;
+    const stickY = gp.stickY || 0;
+
+    if (dt > 0 && (Math.abs(stickX) > 1e-3 || Math.abs(stickY) > 1e-3)) {
+      // Camera looks along +X: screen right = +Z, screen up = +Y (stickY < 0 is stick UP)
+      this.gpTargetZ = Math.max(-maxZ, Math.min(maxZ, this.gpTargetZ + stickX * 5.2 * dt));
+      this.gpTargetY = Math.max(minY, Math.min(maxY, this.gpTargetY - stickY * 3.6 * dt));
+    }
+
+    const pCfg = Config.player || {};
+    const chargeDur = Math.max(0.15, pCfg.kickChargeDuration ?? 0.25);
+    const minShoot = pCfg.shootMinSpeed ?? 10.0;
+    const maxTable = pCfg.shootMaxSpeedByStrength || [35.0, 37.5, 40.0, 42.5, 45.0];
+    const maxShoot = maxTable[2] ?? 40.0;
+
+    const shootHeld = Boolean(gp.shoot);
+    if (shootHeld) {
+      if (!this._gpPrevShoot) {
+        this.soundEngine?.unlock();
+        this._gpShootCharge = 0;
+      }
+      if (dt > 0) {
+        this._gpShootCharge = Math.min(1.0, this._gpShootCharge + dt / chargeDur);
+      }
+    } else if (this._gpPrevShoot) {
+      const effCharge = Math.max(0.08, this._gpShootCharge);
+      const speed = Number((minShoot + effCharge * (maxShoot - minShoot)).toFixed(1));
+      this._gpShootCharge = 0;
+      this.#firePenaltyShot({ x: this.goalX, y: this.gpTargetY, z: this.gpTargetZ }, speed);
+    }
+    this._gpPrevShoot = shootHeld;
+
+    if (this.reticleGroup) {
+      this.reticleGroup.position.set(this.goalX - 0.02, this.gpTargetY, this.gpTargetZ);
+      const s = 1.0 + 0.38 * this._gpShootCharge;
+      this.reticleGroup.scale.setScalar(s);
+      this.reticleGroup.visible = true;
+    }
+
+    this.#syncGamepadUI();
+  }
+
+  #syncGamepadUI() {
+    const connected = Boolean(this.gamepadProvider?.connected);
+    if (this.gpStatusEl) {
+      this.gpStatusEl.textContent = connected
+        ? 'Gamepad 1: L-Stick aim · B Shoot (hold = speed)'
+        : 'Gamepad 1: not connected (mouse click active)';
+      this.gpStatusEl.className = connected
+        ? 'text-[10px] font-medium text-emerald-700'
+        : 'text-[10px] text-slate-400';
+    }
+    if (this.gpPowerWrapEl) {
+      this.gpPowerWrapEl.classList.toggle('hidden', !connected);
+    }
+    if (connected && this.gpPowerFillEl && this.gpPowerValEl) {
+      const pCfg = Config.player || {};
+      const minShoot = pCfg.shootMinSpeed ?? 10.0;
+      const maxTable = pCfg.shootMaxSpeedByStrength || [35.0, 37.5, 40.0, 42.5, 45.0];
+      const maxShoot = maxTable[2] ?? 40.0;
+      const pct = Math.round(this._gpShootCharge * 100);
+      this.gpPowerFillEl.style.width = `${pct}%`;
+      const estSpeed = this._gpShootCharge > 0
+        ? (minShoot + Math.max(0.08, this._gpShootCharge) * (maxShoot - minShoot)).toFixed(1)
+        : '-';
+      this.gpPowerValEl.textContent = this._gpShootCharge > 0 ? `${estSpeed} m/s` : 'Hold B';
+    }
+  }
+
   #updateCapsuleDebugVisuals() {
     if (!this.capsuleDebugGroup) return;
     const show = this.isActive && this.settings.showCapsules && Boolean(this.gkMannequin);
@@ -657,8 +773,27 @@ export class GoalkeeperTab {
 
     this.hintEl = document.createElement('p');
     this.hintEl.className = 'text-[11px] leading-snug text-slate-600';
-    this.hintEl.textContent = 'Click any point on the goal to fire a live penalty shot and test the 9-capsule (elliptical torso) GK collision proxy & in-place catch promotion.';
+    this.hintEl.textContent = 'Click any point on the goal (or aim with Gamepad 1 L-Stick + hold/release B Shoot) to fire a live penalty shot and test the 9-capsule GK proxy.';
     shotSection.appendChild(this.hintEl);
+
+    // Gamepad 1 status & live charge bar
+    this.gpStatusEl = document.createElement('div');
+    this.gpStatusEl.className = 'text-[10px] text-slate-400';
+    shotSection.appendChild(this.gpStatusEl);
+
+    this.gpPowerWrapEl = document.createElement('div');
+    this.gpPowerWrapEl.className = 'hidden flex items-center gap-2 pt-0.5';
+    const gpBarTrack = document.createElement('div');
+    gpBarTrack.className = 'flex-1 h-2 rounded-full bg-slate-200 overflow-hidden';
+    this.gpPowerFillEl = document.createElement('div');
+    this.gpPowerFillEl.className = 'h-full rounded-full bg-rose-500 transition-[width] duration-75';
+    this.gpPowerFillEl.style.width = '0%';
+    gpBarTrack.appendChild(this.gpPowerFillEl);
+    this.gpPowerValEl = document.createElement('span');
+    this.gpPowerValEl.className = 'w-14 text-right text-[10px] font-mono text-slate-600';
+    this.gpPowerValEl.textContent = 'Hold B';
+    this.gpPowerWrapEl.append(gpBarTrack, this.gpPowerValEl);
+    shotSection.appendChild(this.gpPowerWrapEl);
 
     // Shot speed row
     const speedRow = document.createElement('div');
@@ -723,7 +858,7 @@ export class GoalkeeperTab {
     this.replayBtn.className = 'flex-1 py-1 px-2 text-xs font-semibold rounded bg-rose-600 hover:bg-rose-700 text-white transition-colors disabled:opacity-40';
     this.replayBtn.addEventListener('click', () => {
       if (this.lastShotTarget) {
-        this.#firePenaltyShot(this.lastShotTarget);
+        this.#firePenaltyShot(this.lastShotTarget, this.lastShotSpeed);
       }
     });
 

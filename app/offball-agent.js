@@ -1,6 +1,6 @@
 import { TWO_PI } from './math.js';
 import { Config } from './config.js';
-import { computeBallReceiveTarget, isReceiveTargetContested } from './player.js';
+import { computeBallReceiveTarget, isReceiveTargetContested, estimateCurvedPassChordDir } from './player.js';
 import { selectBestGkDiveForShot } from './collisions.js';
 import {
   getFormation,
@@ -36,6 +36,7 @@ export const OFFBALL_PLANNER_STATES = {
 export function predictBallAtGoalPlane({
   ballWorldPos,
   ballVelWorld,
+  ballSpin = 0,
   teamSide = 1,
   fieldLength = Config.fullField.length,
   fieldWidth = Config.fullField.width,
@@ -59,6 +60,7 @@ export function predictBallAtGoalPlane({
   const rollFric = Math.max(0.2, fp.rollingFriction ?? 8.0);
   const rest = Math.max(0, Math.min(0.95, fp.groundRestitution ?? 0.62));
   const bounceFric = Math.max(0.2, Math.min(1.0, fp.groundBounceFriction ?? 0.84));
+  const bounceSpinDamp = Math.max(0, Math.min(1.0, fp.bounceSpinDamping ?? 0.65));
   const stopVy = fp.bounceStopVy ?? 0.38;
   const r = Config.ball?.radius ?? 0.11;
 
@@ -68,6 +70,7 @@ export function predictBallAtGoalPlane({
   let vx = ballVelWorld.x || 0;
   let vy = ballVelWorld.y || 0;
   let vz = ballVelWorld.z || 0;
+  let w = Number.isFinite(ballSpin) ? ballSpin : 0;
 
   const dt = 0.02;
   const dragStep = Math.exp(-airDrag * dt);
@@ -95,6 +98,15 @@ export function predictBallAtGoalPlane({
       }
       vy = 0;
     }
+    if (Math.abs(w) > 1e-4) {
+      const dTheta = w * dt;
+      const c = Math.cos(dTheta);
+      const sn = Math.sin(dTheta);
+      const nvx = vx * c + vz * sn;
+      const nvz = -vx * sn + vz * c;
+      vx = nvx;
+      vz = nvz;
+    }
 
     x += vx * dt;
     y += vy * dt;
@@ -106,6 +118,7 @@ export function predictBallAtGoalPlane({
         vy = -vy * rest;
         vx *= bounceFric;
         vz *= bounceFric;
+        w *= bounceSpinDamp;
       } else {
         vy = 0;
       }
@@ -659,7 +672,7 @@ export class OffballAgentPlanner {
     };
   }
 
-  #evaluateReceive(selfId, outfieldTeammates, opponents, ballNorm, ballVelNorm, halfL, halfW, oCfg, { ballPosY = 0.11, selfHeight = 1.80 } = {}) {
+  #evaluateReceive(selfId, outfieldTeammates, opponents, ballNorm, ballVelNorm, halfL, halfW, oCfg, { ballPosY = 0.11, selfHeight = 1.80, ballSpin = 0 } = {}) {
     const b0u = ballNorm.u * halfL;
     const b0v = ballNorm.v * halfW;
     const vU = ballVelNorm?.u || 0;
@@ -704,9 +717,16 @@ export class OffballAgentPlanner {
       };
     }
 
-    // Moving free ball -> first non-GK teammate along forward ray within receiveCorridorRadius
-    const dirU = vU / vMag;
-    const dirV = vV / vMag;
+    // Moving free ball -> first non-GK teammate along forward ray (or curved chord when spinning) within receiveCorridorRadius
+    let dirU = vU / vMag;
+    let dirV = vV / vMag;
+    if (Math.abs(ballSpin) > 0.05) {
+      const chord = estimateCurvedPassChordDir({ x: b0u, y: ballPosY, z: b0v }, { x: vU, y: vY, z: vV }, ballSpin);
+      if (chord && chord.dist > 0.5) {
+        dirU = chord.dirX;
+        dirV = chord.dirZ;
+      }
+    }
     const corridorR = Math.max(0.5, oCfg.receiveCorridorRadius ?? 5.0);
 
     let winner = null;
@@ -744,6 +764,7 @@ export class OffballAgentPlanner {
       runnerSpeed: jogSpeed,
       ballPos: { x: b0u, y: ballPosY, z: b0v },
       ballVel: { x: vU, y: vY, z: vV },
+      ballSpin,
       halfL,
       halfW
     });
@@ -989,6 +1010,7 @@ export class OffballAgentPlanner {
       ballNorm,
       ballPosY = 0.11,
       ballVelNorm = { u: 0, v: 0, y: 0 },
+      ballSpin = 0,
       hasTeamPossession = false,
       ballCarrierNorm = null,
       carrierGkInHands = false,
@@ -1059,6 +1081,7 @@ export class OffballAgentPlanner {
             playerPos: { x: selfU, z: selfV },
             ballPos: { x: ballU, y: ballPosY, z: ballV },
             ballVel: { x: ballVelNorm?.u || 0, y: ballVelNorm?.y || 0, z: ballVelNorm?.v || 0 },
+            ballSpin,
             playerHeight: selfHeight,
             fieldLength,
             fieldWidth
@@ -1202,7 +1225,7 @@ export class OffballAgentPlanner {
           halfL,
           halfW,
           oCfg,
-          { ballPosY, selfHeight }
+          { ballPosY, selfHeight, ballSpin }
         );
         if (recPlan) {
           this.#clearDeepRun(false, oCfg);
@@ -2021,6 +2044,7 @@ export class OffballAgent {
     selfSpeed = 0,
     ballWorldPos = null,
     ballVelWorld = { x: 0, z: 0 },
+    ballSpin = 0,
     ballCarrierWorldPos = null,
     carrierGkInHands = false,
     fixedTargetWorld = null,
@@ -2089,6 +2113,7 @@ export class OffballAgent {
       const shotPred = predictBallAtGoalPlane({
         ballWorldPos,
         ballVelWorld,
+        ballSpin,
         teamSide,
         fieldLength,
         fieldWidth,
@@ -2142,23 +2167,24 @@ export class OffballAgent {
           preferredFoot
         });
 
-        // Exact dive timing: wait & slide laterally in GKL/GKR if the shot is still far/slow
-        // (prevents jumping too early on slow high lobs!), then trigger right as flightTime <= contactTime + 0.08s
-        if (
-          this.gkReactionAccum >= reactionDelay &&
-          sel.profile &&
-          shotPred.flightTime <= sel.profile.contactTime + 0.08 &&
-          shotPred.flightTime >= 0.02 &&
-          sel.score < 2.45
-        ) {
-          diveCode = sel.code;
-          this.gkDiveTimer = sel.profile.duration;
-        } else {
-          const halfGoalW = (Config.goals?.width ?? 7.32) * 0.5;
-          gkShotSlideTargetWorld = {
-            x: gkPlaneX,
-            z: Math.max(-(halfGoalW - 0.15), Math.min(halfGoalW - 0.15, shotPred.interceptPoint.z))
-          };
+        // Exact dive timing: wait for reactionDelay without triggering a premature GKS->GKR shuffle;
+        // once reacted, either launch the dive right as flightTime <= contactTime + 0.08s or slide
+        // laterally in GKL/GKR if the shot is still far/slow (prevents jumping too early on high lobs!).
+        if (this.gkReactionAccum >= reactionDelay && sel.profile) {
+          if (
+            shotPred.flightTime <= sel.profile.contactTime + 0.08 &&
+            shotPred.flightTime >= 0.02 &&
+            sel.score < 2.45
+          ) {
+            diveCode = sel.code;
+            this.gkDiveTimer = sel.profile.duration;
+          } else if (shotPred.flightTime > sel.profile.contactTime + 0.08) {
+            const halfGoalW = (Config.goals?.width ?? 7.32) * 0.5;
+            gkShotSlideTargetWorld = {
+              x: gkPlaneX,
+              z: Math.max(-(halfGoalW - 0.15), Math.min(halfGoalW - 0.15, shotPred.interceptPoint.z))
+            };
+          }
         }
       } else {
         this.gkShotThreatActive = false;
@@ -2223,7 +2249,9 @@ export class OffballAgent {
         this.targetFacingDirNorm = null;
       }
     } else if (!this._initialized || this._plannerAccum >= plannerPeriod) {
-      this._plannerAccum = this._initialized ? (this._plannerAccum % plannerPeriod) : 0;
+      this._plannerAccum = (this._initialized && Number.isFinite(this._plannerAccum))
+        ? (this._plannerAccum % plannerPeriod)
+        : 0;
       const ballNorm = worldToTeamNormalized(ballWorldPos, teamSide, fieldLength, fieldWidth);
       const ballPosY = Number.isFinite(ballWorldPos?.y) ? ballWorldPos.y : (Config.ball?.radius ?? 0.11);
       const ballVelNorm = {
@@ -2258,6 +2286,7 @@ export class OffballAgent {
           ballNorm,
           ballPosY,
           ballVelNorm,
+          ballSpin,
           hasTeamPossession,
           ballCarrierNorm,
           carrierGkInHands: nowCarrierGkInHands,
@@ -2316,7 +2345,9 @@ export class OffballAgent {
     //    Uses unclamped normalized coordinates so players in the out-of-bounds apron compute true
     //    metric vectors back to touchline/corner restart spots instead of clamping onto the line!
     if (!this._initialized || this._moverAccum >= moverPeriod) {
-      this._moverAccum = this._initialized ? (this._moverAccum % moverPeriod) : 0;
+      this._moverAccum = (this._initialized && Number.isFinite(this._moverAccum))
+        ? (this._moverAccum % moverPeriod)
+        : 0;
       const selfNorm = worldToTeamNormalized(worldPos, teamSide, fieldLength, fieldWidth, false);
       const ballNorm = ballWorldPos
         ? worldToTeamNormalized(ballWorldPos, teamSide, fieldLength, fieldWidth, false)
