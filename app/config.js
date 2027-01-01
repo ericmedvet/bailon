@@ -506,6 +506,94 @@ function buildGoalkeeperTransitions() {
 }
 
 /**
+ * Builds transitions for match official poses (RS, RP) and non-lateral official gesture self-loops
+ * (PT: 3.0 s horizontal pointing arm while moving; NO: emphatic forearm wave in front of face).
+ */
+function buildOfficialTransitions() {
+  const out = {};
+  const omniNoBall = ['walkingLeft', 'walkingRight', 'walkingBack', 'joggingLeft', 'joggingRight', 'joggingBack'];
+
+  // RS <-> RP / RPL / RPR & RS/RP/RPL/RPR <-> S
+  out['refereeStanding->refereePointing']   = { duration: 0.34, arcDip: 0.0 };
+  out['refereePointing->refereeStanding']   = { duration: 0.34, arcDip: 0.0 };
+  out['refereeStanding->refereePointLeft']  = { duration: 0.34, arcDip: 0.0 };
+  out['refereePointLeft->refereeStanding']  = { duration: 0.34, arcDip: 0.0 };
+  out['refereeStanding->refereePointRight'] = { duration: 0.34, arcDip: 0.0 };
+  out['refereePointRight->refereeStanding'] = { duration: 0.34, arcDip: 0.0 };
+  out['refereePointLeft->refereePointRight']  = { duration: 0.40, arcDip: 0.0 };
+  out['refereePointRight->refereePointLeft']  = { duration: 0.40, arcDip: 0.0 };
+  out['refereePointing->refereePointLeft']    = { duration: 0.36, arcDip: 0.0 };
+  out['refereePointLeft->refereePointing']    = { duration: 0.36, arcDip: 0.0 };
+  out['refereePointing->refereePointRight']   = { duration: 0.36, arcDip: 0.0 };
+  out['refereePointRight->refereePointing']   = { duration: 0.36, arcDip: 0.0 };
+  out['refereeStanding->standing']          = { duration: 0.30, arcDip: 0.0 };
+  out['standing->refereeStanding']          = { duration: 0.30, arcDip: 0.0 };
+  out['refereePointing->standing']          = { duration: 0.34, arcDip: 0.0 };
+  out['standing->refereePointing']          = { duration: 0.34, arcDip: 0.0 };
+  out['refereePointLeft->standing']         = { duration: 0.34, arcDip: 0.0 };
+  out['standing->refereePointLeft']         = { duration: 0.34, arcDip: 0.0 };
+  out['refereePointRight->standing']        = { duration: 0.34, arcDip: 0.0 };
+  out['standing->refereePointRight']        = { duration: 0.34, arcDip: 0.0 };
+
+  // RS <-> forward locomotion (W/J/R) and omni locomotion (WL/WR/WB/JL/JR/JB)
+  out['refereeStanding->walking'] = { duration: 0.36, arcDip: 0.0, customCurve: 'launchStandToMove' };
+  out['walking->refereeStanding'] = { duration: 0.42, arcDip: 0.030 };
+  out['refereeStanding->jogging'] = { duration: 0.38, arcDip: 0.0, customCurve: 'launchStandToMove' };
+  out['jogging->refereeStanding'] = { duration: 0.50, arcDip: 0.0, customCurve: 'brakeRunToStand' };
+  out['refereeStanding->running'] = { duration: 0.42, arcDip: 0.0, customCurve: 'launchStandToMove' };
+  out['running->refereeStanding'] = { duration: 0.58, arcDip: 0.0, customCurve: 'brakeRunToStand' };
+
+  for (const p of omniNoBall) {
+    const isJog = p.startsWith('jogging');
+    out[`refereeStanding->${p}`] = { duration: isJog ? 0.36 : 0.32, arcDip: 0.0, customCurve: 'launchStandToOmni' };
+    out[`${p}->refereeStanding`] = { duration: isJog ? 0.42 : 0.36, arcDip: 0.02 };
+  }
+
+  // RP / RPL / RPR <-> primary referee movement poses (W, WB, J, JB, R)
+  for (const rpPose of ['refereePointing', 'refereePointLeft', 'refereePointRight']) {
+    out[`${rpPose}->walking`]     = { duration: 0.36, arcDip: 0.0, customCurve: 'launchStandToMove' };
+    out[`walking->${rpPose}`]     = { duration: 0.42, arcDip: 0.02 };
+    out[`${rpPose}->jogging`]     = { duration: 0.38, arcDip: 0.0, customCurve: 'launchStandToMove' };
+    out[`jogging->${rpPose}`]     = { duration: 0.50, arcDip: 0.02 };
+    out[`${rpPose}->running`]     = { duration: 0.42, arcDip: 0.0, customCurve: 'launchStandToMove' };
+    out[`${rpPose}->walkingBack`] = { duration: 0.34, arcDip: 0.0, customCurve: 'launchStandToOmni' };
+    out[`walkingBack->${rpPose}`] = { duration: 0.38, arcDip: 0.02 };
+    out[`${rpPose}->joggingBack`] = { duration: 0.38, arcDip: 0.0, customCurve: 'launchStandToOmni' };
+    out[`joggingBack->${rpPose}`] = { duration: 0.44, arcDip: 0.02 };
+  }
+
+  // Fall safety edges from RS / RP / RPL / RPR
+  for (const offPose of ['refereeStanding', 'refereePointing', 'refereePointLeft', 'refereePointRight']) {
+    out[`${offPose}->groundBack`]  = FALL_TO_GROUND_BACK_TRANSITION;
+    out[`${offPose}->groundFront`] = FALL_TO_GROUND_FRONT_TRANSITION;
+  }
+
+  // Official gesture self-transitions on RS (NO, FU, FC), WB (PT), JB (PT)
+  out['refereeStanding->refereeStanding'] = {
+    duration: 1.60,
+    arcDip: 0.0,
+    customCurve: 'officialWaveNo',
+    waveNoVariant: { code: 'NO', label: 'Wave No', duration: 1.60 },
+    flagUpVariant: { code: 'FU', label: 'Flag Up (Out)', duration: 3.50 },
+    flagCornerVariant: { code: 'FC', label: 'Flag Corner (45°)', duration: 3.50 }
+  };
+  out['walkingBack->walkingBack'] = {
+    duration: 3.50,
+    arcDip: 0.0,
+    customCurve: 'officialPoint',
+    pointVariant: { code: 'PT', label: 'Point Direction', duration: 3.50 }
+  };
+  out['joggingBack->joggingBack'] = {
+    duration: 3.50,
+    arcDip: 0.0,
+    customCurve: 'officialPoint',
+    pointVariant: { code: 'PT', label: 'Point Direction', duration: 3.50 }
+  };
+
+  return out;
+}
+
+/**
  * Global simulation, field, ball, physique, pose, and transition configuration.
  */
 export const Config = {
@@ -525,8 +613,9 @@ export const Config = {
     maxDistanceGain: 1.45  // Upper ceiling for close-up field sounds
   },
   matchRules: {
-    goalStoppageSec: 5.0,  // Post-goal natural ball drift duration (s) before moving ball to center for kickoff
-    outStoppageSec: 2.5    // Post-out-of-bounds / foul drift duration (s) before moving ball to restart spot
+    goalStoppageSec: 5.0,       // Post-goal natural ball drift duration (s) before moving ball to center for kickoff
+    outStoppageSec: 2.5,        // Post-out-of-bounds / foul drift duration (s) before moving ball to restart spot
+    foulWhistleDelaySec: 0.28   // Realistic human referee reaction delay (s) before blowing the foul whistle
   },
   hud: {
     staminaBarPosition: 'bottom', // 'bottom' | 'above' | 'below'
@@ -1604,6 +1693,91 @@ export const Config = {
       pelvisYawAmplitude: 0.05,
       chestLean: 0.12,
       chestYawAmplitude: 0.06
+    },
+    // Match official poses (referee calm upright stance & horizontal restart-direction pointing)
+    refereeStanding: {
+      type: 'periodic',
+      group: 'official',
+      label: 'RS',
+      title: 'Referee Standing',
+      translationalSpeed: 0.0,
+      cycleFrequency: 0.55,
+      hipStanceSpread: 0.13,
+      hipBaseFlexion: 0.04,
+      kneeFlexion: 0.08,
+      kneeOscillationAmplitude: 0.015,
+      pelvisLean: 0.02,
+      chestLean: 0.03,
+      chestPitchAmplitude: 0.015,
+      chestYawAmplitude: 0.025,
+      shoulderAbduction: 0.16,
+      shoulderBasePitch: 0.03,
+      shoulderCounterYaw: 0.02,
+      elbowFlexion: 0.22,
+      headPitchCompensation: -0.05
+    },
+    refereePointing: {
+      type: 'periodic',
+      group: 'official',
+      label: 'RP',
+      title: 'Referee Pointing (Forward)',
+      translationalSpeed: 0.0,
+      cycleFrequency: 0.55,
+      hipStanceSpread: 0.14,
+      hipBaseFlexion: 0.04,
+      kneeFlexion: 0.08,
+      kneeOscillationAmplitude: 0.015,
+      pelvisLean: 0.02,
+      chestLean: 0.03,
+      chestPitchAmplitude: 0.015,
+      chestYawAmplitude: 0.02,
+      shoulderAbduction: 0.16,
+      shoulderBasePitch: 0.03,
+      shoulderCounterYaw: 0.02,
+      elbowFlexion: 0.22,
+      headPitchCompensation: -0.05
+    },
+    refereePointLeft: {
+      type: 'periodic',
+      group: 'official',
+      label: 'RPL',
+      title: 'Referee Point Left (Throw-In)',
+      translationalSpeed: 0.0,
+      cycleFrequency: 0.55,
+      hipStanceSpread: 0.14,
+      hipBaseFlexion: 0.04,
+      kneeFlexion: 0.08,
+      kneeOscillationAmplitude: 0.015,
+      pelvisLean: 0.02,
+      chestLean: 0.03,
+      chestPitchAmplitude: 0.015,
+      chestYawAmplitude: 0.02,
+      shoulderAbduction: 0.16,
+      shoulderBasePitch: 0.03,
+      shoulderCounterYaw: 0.02,
+      elbowFlexion: 0.22,
+      headPitchCompensation: -0.05
+    },
+    refereePointRight: {
+      type: 'periodic',
+      group: 'official',
+      label: 'RPR',
+      title: 'Referee Point Right (Throw-In)',
+      translationalSpeed: 0.0,
+      cycleFrequency: 0.55,
+      hipStanceSpread: 0.14,
+      hipBaseFlexion: 0.04,
+      kneeFlexion: 0.08,
+      kneeOscillationAmplitude: 0.015,
+      pelvisLean: 0.02,
+      chestLean: 0.03,
+      chestPitchAmplitude: 0.015,
+      chestYawAmplitude: 0.02,
+      shoulderAbduction: 0.16,
+      shoulderBasePitch: 0.03,
+      shoulderCounterYaw: 0.02,
+      elbowFlexion: 0.22,
+      headPitchCompensation: -0.05
     }
   },
   // Directed transitions between poses (durations in seconds)
@@ -1616,6 +1790,7 @@ export const Config = {
     },
     ...buildOmniLocomotionTransitions(),
     ...buildGoalkeeperTransitions(),
+    ...buildOfficialTransitions(),
     'standing->standingWide': { duration: 0.52, arcDip: 0.0, customCurve: 'stepWideStance' },
     'standingWide->standing': { duration: 0.52, arcDip: 0.0, customCurve: 'stepWideStance' },
     'standing->standingKneeling': { duration: 0.78, arcDip: 0.0, customCurve: 'kneelFromStanding', maxTurnRate: 0.0 },
@@ -1700,11 +1875,20 @@ export const Config = {
     'standingJugglingBall->groundFront': FALL_TO_GROUND_FRONT_TRANSITION,
 
     'standing->standingBall': TRAP_TO_STANDING_BALL_STEEP_TRANSITION,
+    'standing->walkingBall':  { ...TRAP_IN_MOTION_STEEP_TRANSITION, hideInGraph: true },
+    'standing->joggingBall':  { ...TRAP_IN_MOTION_TRANSITION, hideInGraph: true },
+    'standing->runningBall':  { ...TRAP_IN_MOTION_TRANSITION, hideInGraph: true },
     'walking->standingBall':  TRAP_TO_STANDING_BALL_STEEP_TRANSITION,
-    'jogging->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,
-    'running->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,
     'walking->walkingBall':   TRAP_IN_MOTION_STEEP_TRANSITION,
+    'walking->joggingBall':   { ...TRAP_IN_MOTION_TRANSITION, hideInGraph: true },
+    'walking->runningBall':   { ...TRAP_IN_MOTION_TRANSITION, hideInGraph: true },
+    'jogging->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,
+    'jogging->walkingBall':   { ...TRAP_IN_MOTION_STEEP_TRANSITION, hideInGraph: true },
     'jogging->joggingBall':   TRAP_IN_MOTION_TRANSITION,
+    'jogging->runningBall':   { ...TRAP_IN_MOTION_TRANSITION, hideInGraph: true },
+    'running->standingBall':  TRAP_TO_STANDING_BALL_TRANSITION,
+    'running->walkingBall':   { ...TRAP_IN_MOTION_STEEP_TRANSITION, hideInGraph: true },
+    'running->joggingBall':   { ...TRAP_IN_MOTION_TRANSITION, hideInGraph: true },
     'running->runningBall':   TRAP_IN_MOTION_TRANSITION,
     'runningCall->runningBall': TRAP_IN_MOTION_TRANSITION,
 
@@ -1722,16 +1906,21 @@ export const Config = {
       ...FIRST_TOUCH_KICK_TRANSITION,
       tackleVariant: { code: 'TK', label: 'Standing Tackle', duration: 0.44, maxTurnRate: 0.4, strikeStart: 0.22, strikeEnd: 0.54, strikePeak: 0.38 },
       stumbleVariant: { code: 'ST', label: 'Stumble', duration: 1.05, maxTurnRate: 0.0 },
-      hopVariant: { code: 'HP', label: 'Hurdle Hop', duration: 0.62, mode: 'stand', forwardHopDist: 0.50, maxTurnRate: 0.4 }
+      hopVariant: { code: 'HP', label: 'Hurdle Hop', duration: 0.62, mode: 'stand', forwardHopDist: 0.50, maxTurnRate: 0.4 },
+      waveNoVariant: { code: 'NO', label: 'Wave No', duration: 1.60 }
     },
     'walking->walking': {
       ...FIRST_TOUCH_KICK_TRANSITION,
       tackleVariant: { code: 'TK', label: 'Standing Tackle', duration: 0.46, maxTurnRate: 0.4, strikeStart: 0.22, strikeEnd: 0.54, strikePeak: 0.38 },
-      hopVariant: { code: 'HP', label: 'Hurdle Hop', duration: 0.56, mode: 'walk', maxTurnRate: 0.6 }
+      hopVariant: { code: 'HP', label: 'Hurdle Hop', duration: 0.56, mode: 'walk', maxTurnRate: 0.6 },
+      pointVariant: { code: 'PT', label: 'Point Direction', duration: 3.50 },
+      waveNoVariant: { code: 'NO', label: 'Wave No', duration: 1.60 }
     },
     'jogging->jogging': {
       ...FIRST_TOUCH_KICK_TRANSITION,
-      hopVariant: { code: 'HP', label: 'Hurdle Hop', duration: 0.52, mode: 'run', maxTurnRate: 0.6 }
+      hopVariant: { code: 'HP', label: 'Hurdle Hop', duration: 0.52, mode: 'run', maxTurnRate: 0.6 },
+      pointVariant: { code: 'PT', label: 'Point Direction', duration: 3.50 },
+      waveNoVariant: { code: 'NO', label: 'Wave No', duration: 1.60 }
     },
     'running->running': {
       ...FIRST_TOUCH_RUN_KICK_TRANSITION,

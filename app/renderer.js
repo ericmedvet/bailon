@@ -731,10 +731,31 @@ export class SceneRenderer {
         addRectLine(boxMidX, -boxHalfW, boxDepth, lineWidth);
         addRectLine(boxMidX,  boxHalfW, boxDepth, lineWidth);
 
+        const penSpotX = goalX - side * 11.0;
         const penSpot = new THREE.Mesh(new THREE.CircleGeometry(0.28, 16), lineMaterial);
         penSpot.rotation.x = -Math.PI * 0.5;
-        penSpot.position.set(goalX - side * 11.0, yLine, 0);
+        penSpot.position.set(penSpotX, yLine, 0);
         this.fieldGroup.add(penSpot);
+
+        // Regulation 9.15 m penalty arc ("lunetta") outside the 16.5 m penalty-box line
+        const penArcR = 9.15;
+        const spotToBoxLine = penDepth - 11.0; // 5.5 m
+        if (spotToBoxLine > 0 && spotToBoxLine < penArcR) {
+          const halfArcAngle = Math.acos(spotToBoxLine / penArcR);
+          const thetaCenter = side > 0 ? Math.PI : 0;
+          const penArcGeo = new THREE.RingGeometry(
+            penArcR - lineWidth * 0.5,
+            penArcR + lineWidth * 0.5,
+            36,
+            1,
+            thetaCenter - halfArcAngle,
+            halfArcAngle * 2
+          );
+          const penArc = new THREE.Mesh(penArcGeo, lineMaterial);
+          penArc.rotation.x = -Math.PI * 0.5;
+          penArc.position.set(penSpotX, yLine, 0);
+          this.fieldGroup.add(penArc);
+        }
       }
 
       this.#setupRegulationGoals(length, goalSides);

@@ -1819,6 +1819,20 @@ export const CONFIGURABLE_PARAMS = [
     unit: 's',
     apply(v) { Config.matchRules.outStoppageSec = v; }
   },
+  // Realistic human referee reaction delay before blowing the foul whistle.
+  {
+    id: 'matchRules.foulWhistleDelaySec',
+    category: 'matchRules',
+    label: 'Foul Whistle Reaction Delay',
+    description: 'Realistic referee reaction delay between foul contact and blowing the stoppage whistle.',
+    type: 'number',
+    default: 0.28,
+    min: 0.0,
+    max: 1.0,
+    step: 0.02,
+    unit: 's',
+    apply(v) { Config.matchRules.foulWhistleDelaySec = v; }
+  },
 
   // ===========================================================================
   // 6c. GOALKEEPER

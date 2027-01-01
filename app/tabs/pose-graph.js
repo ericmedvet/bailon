@@ -6,7 +6,8 @@ const POSE_GRAPH_NODE_RADIUS = 13;
 
 const POSE_GRAPH_TABS = [
   { id: 'player',     label: 'Player' },
-  { id: 'goalkeeper', label: 'Goalkeeper' }
+  { id: 'goalkeeper', label: 'Goalkeeper' },
+  { id: 'officials',  label: 'Officials' }
 ];
 
 const POSE_GRAPH_NODE_POSITIONS_BY_TAB = {
@@ -46,6 +47,22 @@ const POSE_GRAPH_NODE_POSITIONS_BY_TAB = {
     gkStandBall:          { x: 326, y: 254 },
     gkWalkBall:           { x: 380, y: 150 },
     standingBall:         { x: 364, y: 366 }
+  },
+  officials: {
+    refereePointLeft:     { x: 66,  y: 74 },
+    refereeStanding:      { x: 212, y: 74 },
+    refereePointRight:    { x: 358, y: 74 },
+    refereePointing:      { x: 132, y: 148 },
+    standing:             { x: 296, y: 148 },
+    walkingLeft:          { x: 48,  y: 210 },
+    walkingRight:         { x: 48,  y: 264 },
+    walking:              { x: 166, y: 236 },
+    walkingBack:          { x: 324, y: 236 },
+    joggingLeft:          { x: 48,  y: 322 },
+    joggingRight:         { x: 48,  y: 376 },
+    jogging:              { x: 166, y: 344 },
+    joggingBack:          { x: 324, y: 344 },
+    running:              { x: 166, y: 414 }
   }
 };
 
@@ -57,8 +74,56 @@ function createSvgElement(tag, attrs = {}) {
   return el;
 }
 
-function getTransitionVariants(transitionConfig) {
+function getTransitionVariants(transitionConfig, activeTab = 'player') {
   if (!transitionConfig) return [];
+
+  if (activeTab === 'officials') {
+    const result = [];
+    if (transitionConfig.pointVariant || transitionConfig.customCurve === 'officialPoint') {
+      const cfg = transitionConfig.pointVariant || {};
+      result.push({
+        id: 'point',
+        label: cfg.code || 'PT',
+        title: cfg.label || 'Point Direction',
+        options: { variant: 'point' }
+      });
+    }
+    if (transitionConfig.waveNoVariant || transitionConfig.customCurve === 'officialWaveNo') {
+      const cfg = transitionConfig.waveNoVariant || {};
+      result.push({
+        id: 'waveNo',
+        label: cfg.code || 'NO',
+        title: cfg.label || 'Wave No',
+        options: { variant: 'waveNo' }
+      });
+    }
+    if (transitionConfig.flagUpVariant) {
+      const cfg = transitionConfig.flagUpVariant;
+      result.push({
+        id: 'flagUp',
+        label: cfg.code || 'FU',
+        title: cfg.label || 'Flag Up (Out)',
+        options: { variant: 'flagUp' }
+      });
+    }
+    if (transitionConfig.flagCornerVariant) {
+      const cfg = transitionConfig.flagCornerVariant;
+      result.push({
+        id: 'flagCorner',
+        label: cfg.code || 'FC',
+        title: cfg.label || 'Flag Corner (45°)',
+        options: { variant: 'flagCorner' }
+      });
+    }
+    return result;
+  }
+
+  if (
+    transitionConfig.customCurve === 'officialPoint' ||
+    transitionConfig.customCurve === 'officialWaveNo'
+  ) {
+    return [];
+  }
 
   if (
     (transitionConfig.customCurve === 'releaseBall' ||
@@ -209,15 +274,19 @@ export class PoseGraphView {
     this.tabBarEl = this.#buildTabBar();
     this.svgContainerEl = document.createElement('div');
     this.divePanelEl = this.#buildGkDivePanel();
+    this.officialsFlagBtn = null;
+    this.officialsPanelEl = this.#buildOfficialsPanel();
     this.rootEl.appendChild(this.tabBarEl);
     this.rootEl.appendChild(this.svgContainerEl);
     this.rootEl.appendChild(this.divePanelEl);
+    this.rootEl.appendChild(this.officialsPanelEl);
 
     this.nodePositions = {};
     this.nodeElements = new Map();
     this.edgeElements = new Map();
 
     this.#rebuildGraph();
+    this.#updateDivePanelVisibility();
     this.#updateDivePanelVisibility();
   }
 
@@ -345,11 +414,50 @@ export class PoseGraphView {
     return panel;
   }
 
+  #buildOfficialsPanel() {
+    const panel = document.createElement('div');
+    panel.className = 'rounded-md border border-slate-200/80 bg-slate-50/90 px-2.5 py-2 flex items-center justify-between gap-2';
+
+    const label = document.createElement('span');
+    label.className = 'text-[10px] font-semibold uppercase tracking-wide text-slate-500';
+    label.textContent = 'Linesman Flag';
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.addEventListener('click', () => {
+      if (!this.mannequin) return;
+      this.mannequin.setAssistantFlag(!this.mannequin.hasAssistantFlag);
+      this.syncOfficialsPanel();
+    });
+    this.officialsFlagBtn = btn;
+
+    panel.appendChild(label);
+    panel.appendChild(btn);
+    this.syncOfficialsPanel();
+    return panel;
+  }
+
+  syncOfficialsPanel() {
+    if (!this.officialsFlagBtn || !this.mannequin) return;
+    const on = Boolean(this.mannequin.hasAssistantFlag);
+    this.officialsFlagBtn.textContent = on ? 'Flag: On (Right Arm)' : 'Flag: Off';
+    this.officialsFlagBtn.className = on
+      ? 'px-2.5 py-1 text-[11px] font-semibold rounded bg-amber-400 hover:bg-amber-500 text-slate-900 transition-colors'
+      : 'px-2.5 py-1 text-[11px] font-medium rounded bg-white text-slate-600 border border-slate-300 hover:bg-slate-100 transition-colors';
+  }
+
   #updateDivePanelVisibility() {
-    if (!this.divePanelEl) return;
-    this.divePanelEl.style.display = this.activeTab === 'goalkeeper' ? '' : 'none';
-    if (this.activeTab === 'goalkeeper') {
-      this.syncDivePanel();
+    if (this.divePanelEl) {
+      this.divePanelEl.style.display = this.activeTab === 'goalkeeper' ? '' : 'none';
+      if (this.activeTab === 'goalkeeper') {
+        this.syncDivePanel();
+      }
+    }
+    if (this.officialsPanelEl) {
+      this.officialsPanelEl.style.display = this.activeTab === 'officials' ? '' : 'none';
+      if (this.activeTab === 'officials') {
+        this.syncOfficialsPanel();
+      }
     }
   }
 
@@ -451,11 +559,29 @@ export class PoseGraphView {
     const p1 = this.nodePositions[fromKey];
     const p2 = this.nodePositions[toKey];
 
-    // Self-loops (S->S above S; W->W & J->J lower-right; R->R below R; Sb/Wb/Jb/Rb->self on right)
+    // Self-loops (customized cleanly per tab so labels never overlap adjacent nodes/edges)
     if (fromKey === toKey) {
       const r = POSE_GRAPH_NODE_RADIUS;
       let start, end, c1, c2;
-      if (fromKey.endsWith('Ball')) {
+      if (this.activeTab === 'officials') {
+        if (fromKey === 'walking' || fromKey === 'jogging') {
+          start = { x: p1.x + r * 0.88, y: p1.y - r * 0.50 };
+          end = { x: p1.x + r * 0.96, y: p1.y + r * 0.54 };
+          c1 = { x: p1.x + 64, y: p1.y - 30 };
+          c2 = { x: p1.x + 64, y: p1.y + 30 };
+        } else if (fromKey === 'walkingBack' || fromKey === 'joggingBack' || fromKey === 'standing') {
+          start = { x: p1.x + r * 0.88, y: p1.y - r * 0.50 };
+          end = { x: p1.x + r * 0.96, y: p1.y + r * 0.54 };
+          c1 = { x: p1.x + 62, y: p1.y - 26 };
+          c2 = { x: p1.x + 62, y: p1.y + 26 };
+        } else {
+          // RS top self-loop wide enough for 3 distinct pills (NO / FU / FC)
+          start = { x: p1.x - r * 0.72, y: p1.y - r * 0.78 };
+          end = { x: p1.x + r * 0.72, y: p1.y - r * 0.96 };
+          c1 = { x: p1.x - 68, y: p1.y - 68 };
+          c2 = { x: p1.x + 68, y: p1.y - 68 };
+        }
+      } else if (fromKey.endsWith('Ball')) {
         start = { x: p1.x + r * 0.88, y: p1.y - r * 0.50 };
         end = { x: p1.x + r * 0.96, y: p1.y + r * 0.54 };
         c1 = { x: p1.x + 56, y: p1.y - 24 };
@@ -628,6 +754,7 @@ export class PoseGraphView {
       return [0.22, 0.50, 0.78];
     }
     if (count === 2) {
+      if (fromKey === toKey) return [0.30, 0.70];
       if (fromKey === 'walking' && toKey === 'standingBall') return [0.24, 0.42];
       if (fromKey === 'jogging' && toKey === 'standingBall') return [0.22, 0.38];
       if (fromKey === 'running' && toKey === 'standingBall') return [0.20, 0.35];
@@ -659,7 +786,8 @@ export class PoseGraphView {
 
       const hasReverse = Boolean(Config.transitions[`${toKey}->${fromKey}`]);
       const geom = this.#computeEdgeGeometry(fromKey, toKey, hasReverse);
-      const variants = getTransitionVariants(transitionConfig);
+      const variants = getTransitionVariants(transitionConfig, this.activeTab);
+      if (fromKey === toKey && variants.length === 0) continue;
       const showVariantLabels = variants.length >= 2 || (fromKey === toKey && variants.length === 1);
 
       const group = createSvgElement('g', { 'data-edge': key });
@@ -686,7 +814,8 @@ export class PoseGraphView {
 
       hitPath.addEventListener('click', () => {
         if (this.mannequin.poseController.currentPose === fromKey && this.mannequin.poseController.canTransitionTo(toKey)) {
-          this.onSelectPose?.(toKey, null);
+          const defaultOpts = (fromKey === toKey && variants.length >= 1) ? variants[0].options : null;
+          this.onSelectPose?.(toKey, defaultOpts);
         }
       });
 

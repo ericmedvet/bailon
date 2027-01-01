@@ -224,10 +224,11 @@ export class DynamicPoseController {
     if (!current || !target) return false;
 
     const enteringBallGroup = !current.hasBall && Boolean(target.hasBall);
-    const leavingBallGroup = Boolean(current.hasBall) && !target.hasBall && (targetPoseName === 'standing' || targetPoseName === 'gkStanding');
+    const leavingBallGroup = Boolean(current.hasBall) && !target.hasBall &&
+      (targetPoseName === 'standing' || targetPoseName === 'gkStanding' || targetPoseName === 'refereeStanding');
     if (enteringBallGroup || leavingBallGroup) return true;
 
-    // Allow jumping cleanly into/out of goalkeeper group poses in the Poses playground
+    // Allow jumping cleanly into/out of goalkeeper & official group poses in the Poses playground
     if (current.group !== target.group) return true;
     if (target.group === 'goalkeeper' && Boolean(current.hasBall) === Boolean(target.hasBall)) return true;
 
@@ -284,6 +285,36 @@ export class DynamicPoseController {
       duration = diveProfile.duration;
       contactT = diveProfile.contactT;
       maxTurnRateOverride = 0.0;
+    } else if (options.variant === 'flagUp' && transitionConfig.flagUpVariant) {
+      variant = 'flagUp';
+      variantConfig = transitionConfig.flagUpVariant;
+      customCurve = 'officialFlagUp';
+      duration = variantConfig.duration ?? 3.50;
+    } else if (options.variant === 'flagCorner' && transitionConfig.flagCornerVariant) {
+      variant = 'flagCorner';
+      variantConfig = transitionConfig.flagCornerVariant;
+      customCurve = 'officialFlagCorner';
+      duration = variantConfig.duration ?? 3.50;
+    } else if (options.variant === 'point' && transitionConfig.pointVariant) {
+      variant = 'point';
+      variantConfig = transitionConfig.pointVariant;
+      customCurve = 'officialPoint';
+      duration = variantConfig.duration ?? 3.50;
+    } else if (transitionConfig.customCurve === 'officialPoint') {
+      variant = 'point';
+      variantConfig = transitionConfig.pointVariant || transitionConfig;
+      customCurve = 'officialPoint';
+      duration = variantConfig.duration ?? transitionConfig.duration ?? 3.50;
+    } else if (options.variant === 'waveNo' && transitionConfig.waveNoVariant) {
+      variant = 'waveNo';
+      variantConfig = transitionConfig.waveNoVariant;
+      customCurve = 'officialWaveNo';
+      duration = variantConfig.duration ?? 1.60;
+    } else if (transitionConfig.customCurve === 'officialWaveNo') {
+      variant = 'waveNo';
+      variantConfig = transitionConfig.waveNoVariant || transitionConfig;
+      customCurve = 'officialWaveNo';
+      duration = variantConfig.duration ?? transitionConfig.duration ?? 1.60;
     } else if (options.variant === 'hop' && transitionConfig.hopVariant) {
       variant = 'hop';
       variantConfig = transitionConfig.hopVariant;
@@ -596,11 +627,38 @@ export class DynamicPoseController {
     // arm inner half-width (~1.08 * forearmRadius) + 1.0 * forearm thickness (2.0 * forearmRadius)
     const armMargin = d.forearmRadius * 3.08;
 
+    const strongSide = this.preferredFoot === 'left' ? 'left' : 'right';
+    const isOfficialStrongArmGesture =
+      (!this.transition && (
+        this.currentPose === 'refereePointing' ||
+        this.currentPose === 'refereePointLeft' ||
+        this.currentPose === 'refereePointRight'
+      )) ||
+      (this.transition && (
+        this.transition.customCurve === 'officialPoint' ||
+        this.transition.customCurve === 'officialWaveNo' ||
+        this.transition.customCurve === 'officialFlagUp' ||
+        this.transition.customCurve === 'officialFlagCorner' ||
+        this.transition.fromPose === 'refereePointing' ||
+        this.transition.toPose === 'refereePointing' ||
+        this.transition.fromPose === 'refereePointLeft' ||
+        this.transition.toPose === 'refereePointLeft' ||
+        this.transition.fromPose === 'refereePointRight' ||
+        this.transition.toPose === 'refereePointRight'
+      ));
+
     for (const [side, sign] of [['left', 1], ['right', -1]]) {
       const shPitch = pose[`${side}ShoulderPitch`] || 0;
       const shYaw = pose[`${side}ShoulderYaw`] || 0;
       const shRoll = pose[`${side}ShoulderRoll`] || 0;
       const elPitch = pose[`${side}ElbowPitch`] || 0;
+
+      // Do not perturb a forward-raised or overhead/45°-signaling official gesture arm once clear of hips
+      if (isOfficialStrongArmGesture) {
+        if (side === strongSide && shPitch < -0.65) continue;
+        if (side === 'right' && this.transition?.customCurve === 'officialFlagUp' && shPitch < -0.65) continue;
+        if (side === 'right' && this.transition?.customCurve === 'officialFlagCorner' && -shRoll > 0.55) continue;
+      }
 
       // Smoothly disable when arms are intentionally crossed across chest (SW) or overhead (GF)
       const yawGate = 1 - smoothstep(Math.max(0, Math.min(1, (Math.abs(shYaw) - 0.55) / 0.45)));
@@ -728,14 +786,24 @@ export class DynamicPoseController {
 
       if (tr.customCurve === 'trapInMotion') {
         const frequency = this.#getPoseFrequency(tr.toPose);
-        tr.livePhase = (tr.livePhase + TWO_PI * frequency * dt) % TWO_PI;
+        const fromBase = tr.toPose.replace(/Ball$/, '');
+        const isCrossSpeedOrOmni = tr.fromPose !== fromBase;
+        const fromPoseCfg = Config.poses[tr.fromPose];
+        const isFromStanding =
+          (fromPoseCfg?.translationalSpeed || 0) === 0 &&
+          (fromPoseCfg?.lateralSpeed || 0) === 0;
+        const blendEnd = Math.max(0.26, Math.min(0.52, tr.contactT ?? 0.45));
+        const gaitBlend = isCrossSpeedOrOmni ? smoothstep(Math.min(1, rawT / blendEnd)) : 1;
+        const liveFreq = isCrossSpeedOrOmni && !isFromStanding
+          ? lerp(this.#getPoseFrequency(tr.fromPose), frequency, gaitBlend)
+          : frequency;
+        tr.livePhase = (tr.livePhase + TWO_PI * liveFreq * dt) % TWO_PI;
         let gaitState = this.#evaluatePose(tr.toPose, tr.livePhase);
-        if (Config.poses[tr.fromPose]?.headingOffset) {
-          const fromFreq = this.#getPoseFrequency(tr.fromPose);
-          const fromPhase = (tr.livePhase * (fromFreq / Math.max(0.1, frequency))) % TWO_PI;
-          const fromLive = this.#evaluatePose(tr.fromPose, fromPhase);
-          const blendEnd = Math.max(0.22, Math.min(0.45, tr.contactT ?? 0.45));
-          gaitState = lerpPoseState(fromLive, gaitState, smoothstep(Math.min(1, rawT / blendEnd)));
+        if (isCrossSpeedOrOmni) {
+          const fromLive = isFromStanding
+            ? this.#evaluatePose(tr.fromPose, tr.fromPhase)
+            : this.#evaluatePose(tr.fromPose, tr.livePhase);
+          gaitState = lerpPoseState(fromLive, gaitState, gaitBlend);
         }
         let motionState = this.#evaluateTrapInMotion(gaitState, rawT, tr);
         if (tr.liveCatch) {
@@ -747,6 +815,39 @@ export class DynamicPoseController {
           this.#completeTransition(tr.toPose, tr.livePhase);
         }
         return motionState;
+      }
+
+      if (tr.customCurve === 'officialPoint') {
+        const frequency = this.#getPoseFrequency(tr.toPose);
+        tr.livePhase = (tr.livePhase + TWO_PI * frequency * dt) % TWO_PI;
+        const baseLive = this.#evaluatePose(tr.toPose, tr.livePhase);
+        const pointed = this.#evaluateOfficialPoint(baseLive, rawT, tr);
+        if (rawT >= 1) {
+          this.#completeTransition(tr.toPose, tr.livePhase);
+        }
+        return pointed;
+      }
+
+      if (tr.customCurve === 'officialWaveNo') {
+        const frequency = this.#getPoseFrequency(tr.toPose);
+        tr.livePhase = (tr.livePhase + TWO_PI * frequency * dt) % TWO_PI;
+        const baseLive = this.#evaluatePose(tr.toPose, tr.livePhase);
+        const waved = this.#evaluateOfficialWaveNo(baseLive, rawT, tr);
+        if (rawT >= 1) {
+          this.#completeTransition(tr.toPose, tr.livePhase);
+        }
+        return waved;
+      }
+
+      if (tr.customCurve === 'officialFlagUp' || tr.customCurve === 'officialFlagCorner') {
+        const frequency = this.#getPoseFrequency(tr.toPose);
+        tr.livePhase = (tr.livePhase + TWO_PI * frequency * dt) % TWO_PI;
+        const baseLive = this.#evaluatePose(tr.toPose, tr.livePhase);
+        const signaled = this.#evaluateOfficialFlagSignal(baseLive, rawT, tr);
+        if (rawT >= 1) {
+          this.#completeTransition(tr.toPose, tr.livePhase);
+        }
+        return signaled;
       }
 
       if (tr.customCurve === 'stumbleToStand') {
@@ -4461,7 +4562,11 @@ export class DynamicPoseController {
       };
     }
 
-    if (poseName === 'standing' || poseName === 'standingBall' || poseName === 'gkStanding') {
+    if (
+      poseName === 'standing' || poseName === 'standingBall' || poseName === 'gkStanding' ||
+      poseName === 'refereeStanding' || poseName === 'refereePointing' ||
+      poseName === 'refereePointLeft' || poseName === 'refereePointRight'
+    ) {
       const twist = Math.sin(phi);
       const dynamicKneeFlexion = pose.kneeFlexion + pose.kneeOscillationAmplitude * twist;
       const dynamicHipFlexion = pose.hipBaseFlexion + pose.kneeOscillationAmplitude * 0.5 * twist;
@@ -4477,9 +4582,13 @@ export class DynamicPoseController {
         d.thighLength * Math.cos(thighWorldPitch) * Math.cos(legSpread) +
         d.shinLength * Math.cos(shinWorldPitch) * Math.cos(legSpread);
       const nominalAnkleDrop = d.pelvisHeight * 0.5 + d.thighLength + d.shinLength;
-      const armOsc = poseName === 'gkStanding' ? 0.06 : 0.14;
+      const isOfficial =
+        poseName === 'refereeStanding' || poseName === 'refereePointing' ||
+        poseName === 'refereePointLeft' || poseName === 'refereePointRight';
+      const armOsc = isOfficial ? 0.025 : (poseName === 'gkStanding' ? 0.06 : 0.14);
+      const elbowOsc = isOfficial ? 0.02 : 0.08;
 
-      return {
+      const state = {
         pelvisOffsetY: actualAnkleDrop - nominalAnkleDrop,
         pelvisOffsetX: 0,
         pelvisOffsetZ: 0,
@@ -4489,6 +4598,8 @@ export class DynamicPoseController {
         chestPitch,
         chestYaw,
         headPitch: pose.headPitchCompensation - pose.chestPitchAmplitude * 0.6 * twist,
+        headYaw: 0,
+        headRoll: 0,
         leftHipPitch: dynamicHipFlexion,
         leftHipRoll: legSpread,
         leftKneePitch: dynamicKneeFlexion,
@@ -4503,13 +4614,35 @@ export class DynamicPoseController {
         leftShoulderPitch: pose.shoulderBasePitch + armOsc * twist,
         leftShoulderYaw: -pose.shoulderCounterYaw * twist,
         leftShoulderRoll: pose.shoulderAbduction,
-        leftElbowPitch: pose.elbowFlexion + 0.08 * twist,
+        leftElbowPitch: pose.elbowFlexion + elbowOsc * twist,
         rightShoulderPitch: pose.shoulderBasePitch - armOsc * twist,
         rightShoulderYaw: -pose.shoulderCounterYaw * twist,
         rightShoulderRoll: -pose.shoulderAbduction,
-        rightElbowPitch: pose.elbowFlexion - 0.08 * twist,
+        rightElbowPitch: pose.elbowFlexion - elbowOsc * twist,
         translationalSpeed: 0.0
       };
+
+      if (poseName === 'refereePointing') {
+        const isLeftStrong = this.preferredFoot === 'left';
+        const strongSide = isLeftStrong ? 'left' : 'right';
+        const strongSign = isLeftStrong ? 1 : -1;
+        // Compensate torso pitch & chest yaw so the extended strong arm is strictly horizontal along facing
+        state[`${strongSide}ShoulderPitch`] = -Math.PI * 0.5 - (pose.pelvisLean + chestPitch) + 0.02;
+        state[`${strongSide}ShoulderYaw`] = -chestYaw;
+        state[`${strongSide}ShoulderRoll`] = strongSign * 0.04;
+        state[`${strongSide}ElbowPitch`] = 0.04;
+      } else if (poseName === 'refereePointLeft' || poseName === 'refereePointRight') {
+        const isLeft = poseName === 'refereePointLeft';
+        const side = isLeft ? 'left' : 'right';
+        const sign = isLeft ? 1 : -1;
+        // Extended straight laterally and horizontally parallel to turf (±90° shoulder abduction)
+        state[`${side}ShoulderPitch`] = 0.0;
+        state[`${side}ShoulderYaw`] = -chestYaw;
+        state[`${side}ShoulderRoll`] = sign * Math.PI * 0.5;
+        state[`${side}ElbowPitch`] = 0.04;
+      }
+
+      return state;
     }
 
     if (poseName === 'gkCurledLeftBall' || poseName === 'gkCurledRightBall') {
@@ -5677,6 +5810,121 @@ export class DynamicPoseController {
     state[`${trailSide}ElbowPitch`] = lerp(base[`${trailSide}ElbowPitch`], 0.22, peakEnv);
 
     return state;
+  }
+
+  /**
+   * Official moving-point self-transition (PT on W / WB / J / JB): keeps the underlying gait alive
+   * while smoothly raising the strong arm horizontally straight ahead along facing, holding ~3.0 s,
+   * and smoothly lowering it back into the live arm swing.
+   */
+  #evaluateOfficialPoint(baseState, t, tr) {
+    const duration = Math.max(0.6, tr.duration || 3.50);
+    const rampFrac = Math.min(0.22, 0.25 / duration);
+    const raise = smoothstep(Math.min(1, t / rampFrac));
+    const lower = 1 - smoothstep(Math.max(0, (t - (1 - rampFrac)) / rampFrac));
+    const env = raise * lower;
+
+    const isLeftStrong = this.preferredFoot === 'left';
+    const strongSide = isLeftStrong ? 'left' : 'right';
+    const strongSign = isLeftStrong ? 1 : -1;
+
+    const torsoPitch = (baseState.pelvisPitch || 0) + (baseState.chestPitch || 0);
+    const torsoYaw = (baseState.pelvisYaw || 0) + (baseState.chestYaw || 0);
+    const targetShoulderPitch = -Math.PI * 0.5 - torsoPitch + 0.02;
+    const targetShoulderYaw = -torsoYaw;
+    const targetShoulderRoll = strongSign * 0.04;
+    const targetElbowPitch = 0.04;
+
+    return {
+      ...baseState,
+      [`${strongSide}ShoulderPitch`]: lerp(baseState[`${strongSide}ShoulderPitch`], targetShoulderPitch, env),
+      [`${strongSide}ShoulderYaw`]:   lerp(baseState[`${strongSide}ShoulderYaw`] || 0, targetShoulderYaw, env),
+      [`${strongSide}ShoulderRoll`]:  lerp(baseState[`${strongSide}ShoulderRoll`], targetShoulderRoll, env),
+      [`${strongSide}ElbowPitch`]:    lerp(baseState[`${strongSide}ElbowPitch`], targetElbowPitch, env)
+    };
+  }
+
+  /**
+   * Official emphatic "No / Play On!" self-transition (NO on RS / S / W / J): keeps the underlying
+   * stance or gait alive while raising the strong forearm nearly vertical ~40 cm in front of the face
+   * and waving it dramatically left and right across ~3 full oscillations via exact 2-bone wrist IK.
+   */
+  #evaluateOfficialWaveNo(baseState, t, tr) {
+    const d = this.bodyDimensions;
+    const legScale = (d.thighLength + d.shinLength) / REFERENCE_LEG_LENGTH;
+    const isLeftStrong = this.preferredFoot === 'left';
+    const strongSide = isLeftStrong ? 'left' : 'right';
+    const strongSign = isLeftStrong ? 1 : -1;
+
+    // 0.00..0.15 raise forearm in front of face; 0.15..0.85 wave left-right (3 cycles); 0.85..1.00 lower
+    const raise = smoothstep(Math.min(1, t / 0.15));
+    const lower = 1 - smoothstep(Math.max(0, (t - 0.85) / 0.15));
+    const env = raise * lower;
+
+    const uWave = Math.max(0, Math.min(1, (t - 0.14) / 0.72));
+    const waveWindow = Math.sin(uWave * Math.PI); // smoothly starts and ends centered
+    const waveOsc = Math.sin(uWave * TWO_PI * 2.5) * smoothstep(Math.min(1, uWave / 0.12)) * (1 - smoothstep(Math.max(0, (uWave - 0.88) / 0.12)));
+
+    // Position the wrist at face height (~0.38–0.40 m ahead of face/chest), oscillating laterally ±0.15 m
+    // with the elbow pole directed downward (-Y) so the forearm stands nearly vertical and tilts left/right!
+    const faceYChest = d.chestHeight * 0.5 + d.neckLength + d.headRadius * 0.72;
+    const waveAmpX = 0.155 * legScale;
+    const wristX = strongSign * 0.015 * legScale + strongSign * waveAmpX * waveOsc;
+    const wristY = faceYChest - 0.028 * legScale * (waveOsc * waveOsc);
+    const wristZ = Math.min((d.upperArmLength + d.forearmLength) * 0.74, 0.37 * legScale);
+
+    // Keep elbow low and lightly centered in front of the upper chest so the forearm pivots cleanly like a metronome
+    const elbowPole = {
+      x: strongSign * (0.14 - 0.10 * waveOsc),
+      y: -0.96,
+      z: 0.22
+    };
+    const armIK = this.#solveArmToChestTarget(d, strongSign, wristX, wristY, wristZ, false, elbowPole);
+
+    return {
+      ...baseState,
+      headYaw: (baseState.headYaw || 0) - strongSign * 0.11 * waveOsc * waveWindow,
+      [`${strongSide}ShoulderPitch`]: lerp(baseState[`${strongSide}ShoulderPitch`], armIK.shoulderPitch, env),
+      [`${strongSide}ShoulderYaw`]:   lerp(baseState[`${strongSide}ShoulderYaw`] || 0, armIK.shoulderYaw, env),
+      [`${strongSide}ShoulderRoll`]:  lerp(baseState[`${strongSide}ShoulderRoll`], armIK.shoulderRoll, env),
+      [`${strongSide}ElbowPitch`]:    lerp(baseState[`${strongSide}ElbowPitch`], armIK.elbowPitch, env)
+    };
+  }
+
+  /**
+   * Assistant referee (linesman) right-arm flag signals on RS -> RS (3.0 s hold + 0.25 s ramps):
+   *  - `officialFlagUp` (FU): straight vertical right arm raised overhead above the right shoulder (ball out).
+   *  - `officialFlagCorner` (FC): straight right arm extended 45° downward & laterally right (corner kick).
+   */
+  #evaluateOfficialFlagSignal(baseState, t, tr) {
+    const duration = Math.max(0.6, tr.duration || 3.50);
+    const rampFrac = Math.min(0.22, 0.25 / duration);
+    const raise = smoothstep(Math.min(1, t / rampFrac));
+    const lower = 1 - smoothstep(Math.max(0, (t - (1 - rampFrac)) / rampFrac));
+    const env = raise * lower;
+
+    const torsoPitch = (baseState.pelvisPitch || 0) + (baseState.chestPitch || 0);
+    const torsoYaw = (baseState.pelvisYaw || 0) + (baseState.chestYaw || 0);
+
+    if (tr.customCurve === 'officialFlagUp') {
+      const targetPitch = -Math.PI - torsoPitch + 0.04;
+      return {
+        ...baseState,
+        rightShoulderPitch: lerp(baseState.rightShoulderPitch, targetPitch, env),
+        rightShoulderYaw:   lerp(baseState.rightShoulderYaw || 0, -torsoYaw, env),
+        rightShoulderRoll:  lerp(baseState.rightShoulderRoll, -0.06, env),
+        rightElbowPitch:    lerp(baseState.rightElbowPitch, 0.04, env)
+      };
+    }
+
+    // officialFlagCorner: right arm straight, 45° downward & laterally outward to the right
+    return {
+      ...baseState,
+      rightShoulderPitch: lerp(baseState.rightShoulderPitch, -0.06, env),
+      rightShoulderYaw:   lerp(baseState.rightShoulderYaw || 0, -torsoYaw, env),
+      rightShoulderRoll:  lerp(baseState.rightShoulderRoll, -Math.PI * 0.25, env),
+      rightElbowPitch:    lerp(baseState.rightElbowPitch, 0.04, env)
+    };
   }
 
   #evaluateLeg(phi, pose) {

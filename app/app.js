@@ -12,6 +12,7 @@ import { CollisionsTab } from './tabs/collisions-tab.js';
 import { GoalkeeperTab } from './tabs/goalkeeper-tab.js';
 import { PlayTab } from './tabs/play-tab.js';
 import { TacticsTab } from './tabs/tactics-tab.js';
+import { MatchTab } from './tabs/match-tab.js';
 import { PlayersTab } from './tabs/players-tab.js';
 import { TeamsTab } from './tabs/teams-tab.js';
 import { ParamsTab } from './tabs/params-tab.js';
@@ -87,6 +88,7 @@ export class SimulationApp {
       new GoalkeeperTab(context),
       new PlayTab(context),
       new TacticsTab(context),
+      new MatchTab(context),
       new PlayersTab(context),
       new TeamsTab(context),
       new ParamsTab(context)
@@ -126,6 +128,11 @@ export class SimulationApp {
     this.sceneRenderer.setMeasurementGridVisible(
       Config.visual.measurementGrid !== 'off' && this.activeTab.showMeasurementGrid !== false
     );
+    if (this.activeTab.lockedCameraMode) {
+      const target = this.activeTab.getCameraTarget?.() ?? this.mannequins[0]?.rootPosition;
+      this.sceneRenderer.setCameraMode(this.activeTab.lockedCameraMode, target);
+    }
+    this._syncCameraButtons?.();
     this.#syncWorkspaceLayout();
     this.#updateTabBarStyles();
     this.#updateCapabilityBadges();
@@ -296,14 +303,19 @@ export class SimulationApp {
     });
 
     const syncCameraButtons = () => {
+      const locked = Boolean(this.activeTab?.lockedCameraMode);
       cameraBtns.forEach((btn) => {
         const isActive = btn.dataset.camera === this.sceneRenderer.cameraMode;
-        btn.className = `camera-btn ${isActive ? activePillClass : inactivePillClass}`;
+        btn.disabled = locked;
+        const lockCls = locked ? ' opacity-40 pointer-events-none' : '';
+        btn.className = `camera-btn ${isActive ? activePillClass : inactivePillClass}${lockCls}`;
       });
     };
+    this._syncCameraButtons = syncCameraButtons;
 
     cameraBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
+        if (this.activeTab?.lockedCameraMode) return;
         const mode = btn.dataset.camera;
         const target = this.activeTab?.getCameraTarget?.() ?? this.mannequins[0]?.rootPosition;
         this.sceneRenderer.setCameraMode(mode, target);

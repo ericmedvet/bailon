@@ -698,3 +698,156 @@ export function evaluateRoleWorldTarget({
   const targetNorm = evaluateRoleNormalizedTarget(role, hasTeamPossession, ballTeamNorm);
   return teamNormalizedToWorld(targetNorm, teamSide, fieldLength, fieldWidth);
 }
+
+/**
+ * Assigns players from a team roster (16 players with `role` in {'GK','B','M','F'},
+ * 6 skill ratings, `preferredFoot`, `heightCm`/`totalHeight`) to the 11 tactical roles of
+ * `formationId`:
+ *  1. For each tactical line (`gk`->GK, `def`->B, `mid`->M, `fwd`->F), picks the highest-skill
+ *     (star sum) available players of that role (breaking boundary ties by matching left/right
+ *     foot needs first, then height). Falls back to remaining outfield players if a role is short.
+ *  2. Within each line (k <= 5 slots), finds the exact globally optimal slot assignment matching
+ *     preferred foot to flank side (left-footers on v < -0.05, right-footers on v > +0.05) first,
+ *     and placing taller players strictly closer to the longitudinal center axis (|v| = 0).
+ */
+export function assignTeamPlayersToFormation(roster, formationId = DEFAULT_FORMATION_ID) {
+  const formation = getFormation(formationId);
+  const roles = formation.roles || [];
+  const list = Array.isArray(roster) ? roster.filter(Boolean) : [];
+  if (list.length === 0) {
+    return roles.map((role) => ({ role, player: null }));
+  }
+
+  const HEIGHT_MAP = { XS: 148, S: 164, M: 180, L: 198, XL: 215 };
+  const LINE_TO_ROLE = { gk: 'GK', def: 'B', mid: 'M', fwd: 'F' };
+  const getSum = (p) =>
+    Number.isFinite(p.sum)
+      ? p.sum
+      : ((p.strength || 3) + (p.technique || 3) + (p.speed || 3) + (p.stamina || 3) + (p.agility || 3) + (p.intelligence || 3));
+  const getHeight = (p) =>
+    Number.isFinite(p.heightCm) ? p.heightCm : (HEIGHT_MAP[p.totalHeight] || 180);
+
+  const used = new Set();
+  const assignments = new Array(roles.length).fill(null);
+
+  const permute = (arr) => {
+    if (arr.length <= 1) return [arr];
+    const res = [];
+    for (let i = 0; i < arr.length; i++) {
+      const rest = arr.slice(0, i).concat(arr.slice(i + 1));
+      for (const p of permute(rest)) {
+        res.push([arr[i], ...p]);
+      }
+    }
+    return res;
+  };
+
+  for (const line of ['gk', 'def', 'mid', 'fwd']) {
+    const slotIndices = [];
+    for (let i = 0; i < roles.length; i++) {
+      if (roles[i].line === line) slotIndices.push(i);
+    }
+    const k = slotIndices.length;
+    if (k === 0) continue;
+
+    const targetRole = LINE_TO_ROLE[line];
+    const slotMeta = slotIndices.map((idx) => {
+      const r = roles[idx];
+      const v = 0.5 * ((r.attack?.v ?? 0) + (r.defense?.v ?? 0));
+      const wantFoot = v < -0.05 ? 'left' : (v > 0.05 ? 'right' : null);
+      return { idx, role: r, v, absV: Math.abs(v), wantFoot };
+    });
+
+    const needLeftCount = slotMeta.filter((s) => s.wantFoot === 'left').length;
+    const needRightCount = slotMeta.filter((s) => s.wantFoot === 'right').length;
+
+    const pickFromPool = (pool, count) => {
+      const remaining = [...pool].sort((a, b) => (getSum(b) - getSum(a)) || (getHeight(b) - getHeight(a)));
+      const chosen = [];
+      let chosenLeft = 0;
+      let chosenRight = 0;
+
+      let cursor = 0;
+      while (chosen.length < count && cursor < remaining.length) {
+        const tierSum = getSum(remaining[cursor]);
+        const tier = [];
+        while (cursor < remaining.length && getSum(remaining[cursor]) === tierSum) {
+          tier.push(remaining[cursor]);
+          cursor++;
+        }
+        const need = count - chosen.length;
+        if (tier.length <= need) {
+          for (const p of tier) {
+            chosen.push(p);
+            if (p.preferredFoot === 'left') chosenLeft++;
+            else chosenRight++;
+          }
+        } else {
+          const poolTier = [...tier];
+          for (let pick = 0; pick < need; pick++) {
+            const remLeft = Math.max(0, needLeftCount - chosenLeft);
+            const remRight = Math.max(0, needRightCount - chosenRight);
+            poolTier.sort((a, b) => {
+              const aWant = (a.preferredFoot === 'left' && remLeft > 0) || (a.preferredFoot === 'right' && remRight > 0) ? 1 : 0;
+              const bWant = (b.preferredFoot === 'left' && remLeft > 0) || (b.preferredFoot === 'right' && remRight > 0) ? 1 : 0;
+              if (bWant !== aWant) return bWant - aWant;
+              return getHeight(b) - getHeight(a);
+            });
+            const picked = poolTier.shift();
+            chosen.push(picked);
+            if (picked.preferredFoot === 'left') chosenLeft++;
+            else chosenRight++;
+          }
+        }
+      }
+      return chosen;
+    };
+
+    const rolePool = list.filter((p) => !used.has(p) && p.role === targetRole);
+    let selected = pickFromPool(rolePool, k);
+    if (selected.length < k) {
+      const fallbackPool = list.filter((p) => !used.has(p) && !selected.includes(p) && (line === 'gk' || p.role !== 'GK'));
+      selected = selected.concat(pickFromPool(fallbackPool, k - selected.length));
+    }
+    if (selected.length < k) {
+      const anyPool = list.filter((p) => !used.has(p) && !selected.includes(p));
+      selected = selected.concat(pickFromPool(anyPool, k - selected.length));
+    }
+    for (const p of selected) used.add(p);
+
+    const perms = permute(selected);
+    let bestPerm = selected;
+    let bestFootScore = -1;
+    let bestCenterHeightScore = -Infinity;
+
+    for (const perm of perms) {
+      let footScore = 0;
+      let centerHeightScore = 0;
+      for (let i = 0; i < perm.length && i < slotMeta.length; i++) {
+        const p = perm[i];
+        const s = slotMeta[i];
+        if (s.wantFoot && p.preferredFoot === s.wantFoot) {
+          footScore += 1;
+        }
+        centerHeightScore += getHeight(p) * (1.0 - s.absV);
+      }
+      if (
+        footScore > bestFootScore ||
+        (footScore === bestFootScore && centerHeightScore > bestCenterHeightScore + 1e-6)
+      ) {
+        bestFootScore = footScore;
+        bestCenterHeightScore = centerHeightScore;
+        bestPerm = perm;
+      }
+    }
+
+    for (let i = 0; i < slotMeta.length; i++) {
+      assignments[slotMeta[i].idx] = {
+        role: slotMeta[i].role,
+        player: bestPerm[i] || null
+      };
+    }
+  }
+
+  return assignments;
+}

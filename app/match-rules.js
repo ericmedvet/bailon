@@ -303,6 +303,8 @@ export class MatchRulesEngine {
     this.liveGraceTimer = 0;
     this.foulCount = { A: 0, B: 0 };
     this.lastEventLabel = 'LIVE';
+    this.pendingWhistle = null;
+    this._setupElapsedSec = 0;
   }
 
   recordTouch(teamId) {
@@ -378,9 +380,10 @@ export class MatchRulesEngine {
   }
 
   /**
-   * Evaluates whether ALL R3 resumption constraints are satisfied.
+   * Evaluates whether ALL R3 resumption constraints are satisfied
+   * (including optional Referee arrival at their restart target, with a 12 s anti-deadlock cap).
    */
-  checkR3Satisfied(players) {
+  checkR3Satisfied(players, referee = null) {
     if (this.phase !== MATCH_PHASES.RESTART_SETUP) return false;
     const taker = players.find((p) => p.id === this.takerId);
     if (!taker) return false;
@@ -392,6 +395,10 @@ export class MatchRulesEngine {
       !taker.isTransitioning &&
       distTaker <= 1.25;
     if (!takerReady) return false;
+
+    if (referee && !referee.atTarget && this._setupElapsedSec < 12.0) {
+      return false;
+    }
 
     if (this.restartType === RESTART_TYPES.KICKOFF) {
       for (const p of players) {
@@ -419,8 +426,9 @@ export class MatchRulesEngine {
   /**
    * Stops play cleanly on a foul and awards either a PENALTY (if inside the offending team's
    * penalty box, placed at the 11 m penalty spot) or a FREE_KICK at `spot`.
+   * Optional `whistleDelaySec` introduces a realistic fractional-second referee reaction delay.
    */
-  triggerFoul(spot, fouledTeam) {
+  triggerFoul(spot, fouledTeam, { whistleDelaySec = 0 } = {}) {
     if (this.phase !== MATCH_PHASES.LIVE) return null;
     const halfL = this.fieldLength * 0.5;
     const halfW = this.fieldWidth * 0.5;
@@ -432,29 +440,33 @@ export class MatchRulesEngine {
     const sx = clampMatchVal(spot?.x ?? 0, -halfL + 0.5, halfL - 0.5);
     const sz = clampMatchVal(spot?.z ?? 0, -halfW + 0.5, halfW - 0.5);
 
-    if (isInsidePenaltyBox(sx, sz, offendingSide, halfL, 0)) {
-      return this.#enterStoppage({
-        reason: 'PENALTY',
-        restartType: RESTART_TYPES.PENALTY,
-        restartTeam: fouledTeam,
-        restartPos: {
-          x: -offendingSide * (halfL - PENALTY_SPOT_DEPTH),
-          z: 0
-        },
-        durationSec: stopDur
-      });
-    }
+    const ev = isInsidePenaltyBox(sx, sz, offendingSide, halfL, 0)
+      ? this.#enterStoppage({
+          reason: 'PENALTY',
+          restartType: RESTART_TYPES.PENALTY,
+          restartTeam: fouledTeam,
+          restartPos: {
+            x: -offendingSide * (halfL - PENALTY_SPOT_DEPTH),
+            z: 0
+          },
+          durationSec: stopDur
+        })
+      : this.#enterStoppage({
+          reason: 'FREE_KICK',
+          restartType: RESTART_TYPES.FREE_KICK,
+          restartTeam: fouledTeam,
+          restartPos: {
+            x: clampMatchVal(sx, -halfL + 1.0, halfL - 1.0),
+            z: clampMatchVal(sz, -halfW + 1.0, halfW - 1.0)
+          },
+          durationSec: stopDur
+        });
 
-    return this.#enterStoppage({
-      reason: 'FREE_KICK',
-      restartType: RESTART_TYPES.FREE_KICK,
-      restartTeam: fouledTeam,
-      restartPos: {
-        x: clampMatchVal(sx, -halfL + 1.0, halfL - 1.0),
-        z: clampMatchVal(sz, -halfW + 1.0, halfW - 1.0)
-      },
-      durationSec: stopDur
-    });
+    if (whistleDelaySec > 0 && ev?.whistle) {
+      this.pendingWhistle = { remaining: whistleDelaySec, whistle: ev.whistle };
+      return { whistle: null, delayedWhistle: ev.whistle };
+    }
+    return ev;
   }
 
   /**
@@ -464,6 +476,8 @@ export class MatchRulesEngine {
     this.phase = MATCH_PHASES.RESTART_SETUP;
     this.stoppageReason = 'KICKOFF';
     this.stoppageTimer = 0;
+    this._setupElapsedSec = 0;
+    this.pendingWhistle = null;
     this.restartType = RESTART_TYPES.KICKOFF;
     this.restartTeam = restartTeam;
     this.restartPos = { x: 0, z: 0 };
@@ -479,16 +493,8 @@ export class MatchRulesEngine {
 
   /**
    * Advances the match rules state machine by `dt`.
-   * Returns an action descriptor:
-   *   {
-   *     phase,
-   *     whistle: null | { kind: 'stoppage' | 'ready', reason },
-   *     teleportBallTo: null | { x, z },
-   *     assignTakerBall: null | string (takerId),
-   *     resumedLive: boolean
-   *   }
    */
-  step(dt, { ballPos, ballMode = 'free', ballCarrierTeam = null, players = [] }) {
+  step(dt, { ballPos, ballMode = 'free', ballCarrierTeam = null, players = [], referee = null }) {
     const safeDt = Math.max(0, dt || 0);
     const out = {
       phase: this.phase,
@@ -497,6 +503,14 @@ export class MatchRulesEngine {
       assignTakerBall: null,
       resumedLive: false
     };
+
+    if (this.pendingWhistle) {
+      this.pendingWhistle.remaining -= safeDt;
+      if (this.pendingWhistle.remaining <= 0) {
+        out.whistle = this.pendingWhistle.whistle;
+        this.pendingWhistle = null;
+      }
+    }
 
     if (ballCarrierTeam === 'A' || ballCarrierTeam === 'B') {
       this.lastTouchTeam = ballCarrierTeam;
@@ -606,6 +620,7 @@ export class MatchRulesEngine {
       this.stoppageTimer -= safeDt;
       if (this.stoppageTimer <= 0) {
         this.stoppageTimer = 0;
+        this._setupElapsedSec = 0;
         this.phase = MATCH_PHASES.RESTART_SETUP;
         this.takerId = this.#selectTaker(players, this.restartTeam, this.restartType, this.restartPos);
         out.phase = this.phase;
@@ -618,6 +633,7 @@ export class MatchRulesEngine {
     // 3. RESTART_SETUP: wait for taker to arrive on R1 & take Sb, and for all R3 constraints
     // -------------------------------------------------------------------------
     if (this.phase === MATCH_PHASES.RESTART_SETUP) {
+      this._setupElapsedSec += safeDt;
       if (!this.takerId || !players.some((p) => p.id === this.takerId)) {
         this.takerId = this.#selectTaker(players, this.restartTeam, this.restartType, this.restartPos);
       }
@@ -631,7 +647,7 @@ export class MatchRulesEngine {
         }
       }
 
-      if (this.checkR3Satisfied(players)) {
+      if (this.checkR3Satisfied(players, referee)) {
         this.phase = MATCH_PHASES.RESTART_READY;
         out.phase = this.phase;
         out.whistle = { kind: 'ready', reason: this.restartType };

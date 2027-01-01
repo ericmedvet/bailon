@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
-import { TWO_PI } from './math.js';
+import { TWO_PI, smoothstep } from './math.js';
 import { Config, computeBodyDimensions } from './config.js';
 import { DynamicPoseController } from './poses.js';
 import {
@@ -228,6 +228,12 @@ export class Mannequin {
     this.fieldWidth = spawnConfig.fieldWidth ?? Config.field.width;
     this.apronMargin = Number.isFinite(spawnConfig.apronMargin) ? spawnConfig.apronMargin : -0.35;
     this.visible = true;
+    this.hasAssistantFlag = Boolean(spawnConfig.hasAssistantFlag);
+    this.assistantFlagGroup = null;
+    this.assistantFlagClothPivot = null;
+    this.assistantFlagClothAngle = 0;
+    this._flagGravScratch = new THREE.Vector3();
+    this._flagInvQuatScratch = new THREE.Quaternion();
     this.poseController = new DynamicPoseController(spawnConfig.pose || 'standing', onPoseStateChange);
     this.poseController.setBodyDimensions(this.dimensions);
     this.poseController.setPreferredFoot(this.preferredFoot);
@@ -247,7 +253,9 @@ export class Mannequin {
       beard: new THREE.MeshStandardMaterial({ color: this.appearance.hairColor, roughness: 0.80 }),
       joint: new THREE.MeshStandardMaterial({ color: Config.colors.joint, roughness: 0.5 }),
       shoe: new THREE.MeshStandardMaterial({ color: Config.colors.shoe, roughness: 0.45 }),
-      bridge: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.58 })
+      bridge: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.58 }),
+      flagPole: new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.50, metalness: 0.12 }),
+      flagCloth: new THREE.MeshStandardMaterial({ color: 0xdfff00, emissive: 0x3b4800, emissiveIntensity: 0.28, roughness: 0.52 })
     };
 
     this.jointBridges = [];
@@ -264,6 +272,109 @@ export class Mannequin {
     if (foot !== 'left' && foot !== 'right') return;
     this.preferredFoot = foot;
     this.poseController.setPreferredFoot(foot);
+  }
+
+  /**
+   * Toggles the rigid assistant referee (linesman) flag attached to the right forearm:
+   * 50 cm square-base prism staff + rigid 30 x 30 cm fluorescent-yellow cloth.
+   */
+  setAssistantFlag(enabled) {
+    const next = Boolean(enabled);
+    if (this.hasAssistantFlag === next && Boolean(this.assistantFlagGroup) === next) return;
+    this.hasAssistantFlag = next;
+    this.#rebuildAssistantFlag();
+  }
+
+  #disposeAssistantFlag() {
+    if (!this.assistantFlagGroup) return;
+    if (this.assistantFlagGroup.parent) {
+      this.assistantFlagGroup.parent.remove(this.assistantFlagGroup);
+    }
+    this.assistantFlagGroup.traverse((obj) => {
+      if (obj.isMesh && obj.geometry) {
+        obj.geometry.dispose();
+      }
+    });
+    this.assistantFlagGroup = null;
+    this.assistantFlagClothPivot = null;
+    this.assistantFlagClothAngle = 0;
+  }
+
+  #rebuildAssistantFlag() {
+    this.#disposeAssistantFlag();
+    if (!this.hasAssistantFlag || !this.parts?.rightForearm?.mesh) return;
+
+    const d = this.dimensions;
+    const group = new THREE.Group();
+    // Rigidly attached at the right wrist/hand end (-Y of rightForearm)
+    group.position.set(0, -d.forearmLength * 0.5, 0);
+
+    // 50 cm black square-base prism staff extending along -Y (continuing the forearm axis)
+    const poleHeight = 0.50;
+    const poleThickness = 0.018;
+    const gripOffset = 0.06; // 6 cm behind wrist center, 44 cm extending forward past hand
+    const poleGeo = new THREE.BoxGeometry(poleThickness, poleHeight, poleThickness);
+    const poleMesh = new THREE.Mesh(poleGeo, this.materials.flagPole);
+    poleMesh.position.set(0, gripOffset - poleHeight * 0.5, 0);
+    poleMesh.castShadow = true;
+    poleMesh.receiveShadow = false;
+    group.add(poleMesh);
+
+    // Hinged cloth pivot around the staff Y-axis so gravity smoothly drapes the rigid 30 x 30 cm
+    // fluorescent-yellow cloth downward whenever the staff tilts horizontally (e.g. RPR, RP, PT, FC),
+    // while settling cleanly along -Z when the staff is vertical (RS, FU).
+    const clothSize = 0.30;
+    const clothThickness = 0.008;
+    const tipY = gripOffset - poleHeight;
+    const clothPivot = new THREE.Group();
+    clothPivot.position.set(0, tipY + clothSize * 0.5, 0);
+
+    const clothGeo = new THREE.BoxGeometry(clothThickness, clothSize, clothSize);
+    const clothMesh = new THREE.Mesh(clothGeo, this.materials.flagCloth);
+    clothMesh.position.set(0, 0, -(poleThickness * 0.5 + clothSize * 0.5));
+    clothMesh.castShadow = true;
+    clothMesh.receiveShadow = false;
+    clothPivot.add(clothMesh);
+    group.add(clothPivot);
+
+    this.parts.rightForearm.mesh.add(group);
+    this.assistantFlagGroup = group;
+    this.assistantFlagClothPivot = clothPivot;
+    this.assistantFlagClothAngle = 0;
+    this.#updateAssistantFlagCloth(0);
+  }
+
+  /**
+   * Smoothly rotates the rigid flag cloth around the staff's longitudinal Y-axis toward the
+   * world gravity vector projected perpendicular to the staff (so in RPR/RP/PT/FC the cloth
+   * naturally hangs downward and animates smoothly down/up during pose transitions).
+   */
+  #updateAssistantFlagCloth(dt) {
+    if (!this.assistantFlagClothPivot || !this.parts?.rightForearm?.mesh) return;
+    const invQuat = this._flagInvQuatScratch.copy(this.parts.rightForearm.mesh.quaternion).invert();
+    const gLocal = this._flagGravScratch.set(0, -1, 0).applyQuaternion(invQuat);
+    const horizLen = Math.hypot(gLocal.x, gLocal.z);
+
+    // Smoothly blend between rest orientation (0 -> along -Z) when staff is near vertical
+    // and gravity-downward angle atan2(-gx, -gz) when staff tilts away from vertical.
+    const gravWeight = smoothstep(Math.max(0, Math.min(1, (horizLen - 0.16) / 0.28)));
+    const gravAngle = horizLen > 1e-4 ? Math.atan2(-gLocal.x, -gLocal.z) : 0;
+    const targetAngle = gravAngle * gravWeight;
+
+    if (dt <= 0) {
+      this.assistantFlagClothAngle = targetAngle;
+    } else {
+      const diff = Math.atan2(
+        Math.sin(targetAngle - this.assistantFlagClothAngle),
+        Math.cos(targetAngle - this.assistantFlagClothAngle)
+      );
+      const alpha = 1 - Math.exp(-11.0 * dt);
+      this.assistantFlagClothAngle = Math.atan2(
+        Math.sin(this.assistantFlagClothAngle + diff * alpha),
+        Math.cos(this.assistantFlagClothAngle + diff * alpha)
+      );
+    }
+    this.assistantFlagClothPivot.rotation.y = this.assistantFlagClothAngle;
   }
 
   #clampSportRating(value, min = 1, max = 5, fallback = 3) {
@@ -862,6 +973,7 @@ export class Mannequin {
   }
 
   #disposeSegments() {
+    this.#disposeAssistantFlag();
     this.#disposeHeadFeatures();
     for (const part of Object.values(this.parts)) {
       this.scene.remove(part.mesh);
@@ -949,6 +1061,7 @@ export class Mannequin {
 
     this.#buildJointBridges();
     this.#syncKitVisuals();
+    this.#rebuildAssistantFlag();
   }
 
   #makeRectRing(x, y, z, halfW, halfD) {
@@ -1728,6 +1841,7 @@ export class Mannequin {
 
     this.#enforceGroundClearance(dt);
     this.#updateJointBridges();
+    this.#updateAssistantFlagCloth(dt);
   }
 
   /**

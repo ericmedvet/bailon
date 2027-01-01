@@ -650,9 +650,11 @@ export class CollisionEngine {
     const cfg = Config.collisions;
     const reboundDist = proxy.radius + ball.radius;
     const controlDist = reboundDist + (cfg.ballControlReachExtra ?? 0.28);
+    // Match officials never extend a ball-control reach halo; only real physical capsule impacts bounce the ball.
+    const isOfficial = Boolean(m.isOfficial || m.spawnConfig?.isOfficial);
     // Extra control reach (ballControlReachExtra) applies HORIZONTALLY only; vertically,
     // ball center must stay at or below the mannequin's exact live head height (proxy.yMax).
-    const withinControlEnvelope = cy <= proxy.yMax && horizDist < controlDist;
+    const withinControlEnvelope = !isOfficial && cy <= proxy.yMax && horizDist < controlDist;
     const withinReboundCapsule = dist < reboundDist;
     if (!withinControlEnvelope && !withinReboundCapsule) return null;
 
@@ -756,7 +758,10 @@ export class CollisionEngine {
     let controlled = false;
     let reason = '';
 
-    if (!withinControlEnvelope) {
+    if (isOfficial) {
+      controlled = false;
+      reason = 'Match official rebound';
+    } else if (!withinControlEnvelope) {
       controlled = false;
       reason = 'Above head height';
     } else if (!canControlPose) {

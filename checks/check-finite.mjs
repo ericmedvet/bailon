@@ -71,6 +71,18 @@ for (const { hKey, prop } of [
     if (trCfg.stumbleVariant) {
       optionSets.push({ variant: 'stumble' });
     }
+    if (trCfg.pointVariant) {
+      optionSets.push({ variant: 'point' });
+    }
+    if (trCfg.waveNoVariant) {
+      optionSets.push({ variant: 'waveNo' });
+    }
+    if (trCfg.flagUpVariant) {
+      optionSets.push({ variant: 'flagUp' });
+    }
+    if (trCfg.flagCornerVariant) {
+      optionSets.push({ variant: 'flagCorner' });
+    }
 
     for (const opts of optionSets) {
       const ctrl = new DynamicPoseController(fromPose);
@@ -79,7 +91,7 @@ for (const { hKey, prop } of [
       ctrl.update(0);
       ctrl.requestPose(toPose, opts);
       let elapsed = 0;
-      while (ctrl.isTransitioning() && elapsed < 3.0) {
+      while (ctrl.isTransitioning() && elapsed < 4.2) {
         const s = ctrl.update(0.02);
         elapsed += 0.02;
         assertFinitePoseState(s, `[${hKey}] transition ${key}`);

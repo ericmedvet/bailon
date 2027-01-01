@@ -55,6 +55,7 @@ export class PosesTab {
     this.dimensionsControl?.sync();
     this.sportControl?.sync();
     this.poseGraph?.syncDivePanel?.();
+    this.poseGraph?.syncOfficialsPanel?.();
     this.#updateTrajectoryStyles();
     this.onPoseStateChange(this.mannequin.poseController.getStateSummary());
   }
@@ -115,7 +116,11 @@ export class PosesTab {
         const isTackle = overrideOptions?.variant === 'tackle';
         const isStumble = overrideOptions?.variant === 'stumble';
         const isHop = overrideOptions?.variant === 'hop' || transitionCfg?.customCurve === 'hurdleHop';
-        const isFirstTouch = !isTackle && !isStumble && !isHop && (transitionCfg?.customCurve === 'firstTouchKick' || transitionCfg?.customCurve === 'firstTouchRunKick');
+        const isOfficialFlag = overrideOptions?.variant === 'flagUp' || overrideOptions?.variant === 'flagCorner';
+        const isOfficialPoint = !isOfficialFlag && (overrideOptions?.variant === 'point' || transitionCfg?.customCurve === 'officialPoint');
+        const isOfficialWaveNo = !isOfficialFlag && !isOfficialPoint && (overrideOptions?.variant === 'waveNo' || transitionCfg?.customCurve === 'officialWaveNo');
+        const isFirstTouch = !isTackle && !isStumble && !isHop && !isOfficialPoint && !isOfficialWaveNo && !isOfficialFlag &&
+          (transitionCfg?.customCurve === 'firstTouchKick' || transitionCfg?.customCurve === 'firstTouchRunKick');
         const isRelease = !isStumble && transitionCfg?.customCurve === 'releaseBall';
         const isTrap = transitionCfg?.customCurve === 'trapToStandingBall' || transitionCfg?.customCurve === 'trapInMotion';
 
@@ -133,6 +138,12 @@ export class PosesTab {
           options.variant = 'stumble';
         } else if (isHop) {
           options.variant = 'hop';
+        } else if (isOfficialFlag) {
+          options.variant = overrideOptions.variant;
+        } else if (isOfficialPoint) {
+          options.variant = 'point';
+        } else if (isOfficialWaveNo) {
+          options.variant = 'waveNo';
         } else if (!isTrap && overrideOptions?.variant) {
           options.variant = overrideOptions.variant;
         }

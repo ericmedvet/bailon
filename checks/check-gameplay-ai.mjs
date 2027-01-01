@@ -40,7 +40,16 @@ import {
   selectProbableReceiver,
   selectManualSwitchPlayer
 } from '../app/player.js';
-import { FORMATIONS, listFormations, evaluateRoleNormalizedTarget } from '../app/formations.js';
+import { FORMATIONS, listFormations, evaluateRoleNormalizedTarget, assignTeamPlayersToFormation } from '../app/formations.js';
+import {
+  RefereePlanner,
+  LinesmanPlanner,
+  OfficialController,
+  evaluateRefereeArcPoint,
+  findRefereeRestartTarget,
+  chooseLateralPointPose,
+  deriveOfficialKit
+} from '../app/officials.js';
 import { DynamicPoseController } from '../app/poses.js';
 
 const fieldOpts = { fieldLength: 105, fieldWidth: 68 };
@@ -4953,6 +4962,339 @@ const halfW = 34.0;
     ]
   }, fieldOpts);
   assert.equal(cHystPlanner.stateCode, 'C', 'State C stay-hysteresis must retain coverage down to s = 0.2 m instead of dropping at 1.5 m');
+}
+
+// 43. Match Official Poses (RS, RP) & Gesture Self-Transitions (PT on W/WB/J/JB, NO on RS/S/W/J)
+{
+  const dimM = computeBodyDimensions({ totalHeight: 'M', hipRatio: 'M', shoulderWidth: 'M', pelvisWidth: 'M' });
+
+  // (a) RS (refereeStanding): erect calm stance with nearly straight legs vs S
+  const rsCtrl = new DynamicPoseController('refereeStanding');
+  rsCtrl.setBodyDimensions(dimM);
+  const rsState = rsCtrl.update(0);
+  const sCtrl = new DynamicPoseController('standing');
+  sCtrl.setBodyDimensions(dimM);
+  const sState = sCtrl.update(0);
+  assert.ok(rsState.leftKneePitch < 0.14 && rsState.rightKneePitch < 0.14, `RS knees must be nearly straight (got ${rsState.leftKneePitch.toFixed(3)})`);
+  assert.ok(rsState.pelvisPitch + rsState.chestPitch < (sState.pelvisPitch + sState.chestPitch) * 0.3, 'RS torso must be noticeably more erect than S');
+
+  // (b) RP (refereePointing): strong-foot arm strictly horizontal parallel to ground for right & left preferred foot
+  for (const foot of ['right', 'left']) {
+    const rpCtrl = new DynamicPoseController('refereePointing');
+    rpCtrl.setBodyDimensions(dimM);
+    rpCtrl.setPreferredFoot(foot);
+    const rpState = rpCtrl.update(0.12);
+    const strong = foot;
+    const weak = foot === 'right' ? 'left' : 'right';
+    const worldArmPitch = rpState.pelvisPitch + rpState.chestPitch + rpState[`${strong}ShoulderPitch`];
+    assert.ok(Math.abs(worldArmPitch - (-Math.PI * 0.5)) < 0.06, `RP (${foot}) strong arm world pitch must be horizontal (-pi/2), got ${worldArmPitch.toFixed(3)}`);
+    assert.ok(rpState[`${strong}ElbowPitch`] < 0.10, `RP (${foot}) strong elbow must be straight`);
+    assert.ok(rpState[`${weak}ShoulderPitch`] > -0.25, `RP (${foot}) weak arm must remain relaxed at side`);
+  }
+
+  // (c) PT (officialPoint): 3.50 s self-transition on W, WB, J, JB keeping live locomotion advancing while holding strong arm horizontal
+  for (const movePose of ['walking', 'walkingBack', 'jogging', 'joggingBack']) {
+    const ptCtrl = new DynamicPoseController(movePose);
+    ptCtrl.setBodyDimensions(dimM);
+    ptCtrl.setPreferredFoot('right');
+    ptCtrl.update(0);
+    const ok = ptCtrl.requestPose(movePose, { variant: 'point' });
+    assert.equal(ok, true, `PT self-transition must start on ${movePose}`);
+    assert.equal(ptCtrl.transition?.customCurve, 'officialPoint');
+    assert.ok(Math.abs(ptCtrl.transition.duration - 3.50) < 0.05, `PT duration should hold arm ~3s (total 3.50s), got ${ptCtrl.transition.duration}`);
+
+    // Mid-hold at t = 1.75 s: strong arm horizontal & gait still moving!
+    const mid = ptCtrl.update(1.75);
+    const midWorldArmPitch = mid.pelvisPitch + mid.chestPitch + mid.rightShoulderPitch;
+    assert.ok(Math.abs(midWorldArmPitch - (-Math.PI * 0.5)) < 0.08, `PT mid-hold on ${movePose} must hold strong arm horizontal (${midWorldArmPitch.toFixed(3)})`);
+    assert.ok(Math.abs(mid.translationalSpeed) > 0.8, `PT on ${movePose} must preserve active locomotion speed (${mid.translationalSpeed.toFixed(2)})`);
+
+    // Finish cleanly back in movePose
+    ptCtrl.update(2.0);
+    assert.equal(ptCtrl.isTransitioning(), false);
+    assert.equal(ptCtrl.currentPose, movePose);
+  }
+
+  // (d) NO (officialWaveNo): self-transition on RS, S, W, J raising strong arm in front of face & oscillating left-right
+  for (const srcPose of ['refereeStanding', 'standing', 'walking', 'jogging']) {
+    const noCtrl = new DynamicPoseController(srcPose);
+    noCtrl.setBodyDimensions(dimM);
+    noCtrl.setPreferredFoot('right');
+    noCtrl.update(0);
+    const ok = noCtrl.requestPose(srcPose, { variant: 'waveNo' });
+    assert.equal(ok, true, `NO self-transition must start on ${srcPose}`);
+    assert.equal(noCtrl.transition?.customCurve, 'officialWaveNo');
+
+    let minYaw = Infinity;
+    let maxYaw = -Infinity;
+    let minHeadYaw = Infinity;
+    let maxHeadYaw = -Infinity;
+    let raisedCount = 0;
+    for (let i = 0; i < 40; i++) {
+      const st = noCtrl.update(0.04);
+      if (noCtrl.isTransitioning()) {
+        if (st.rightShoulderPitch < -0.5 && st.rightElbowPitch > 0.7) raisedCount++;
+        if (st.rightShoulderYaw < minYaw) minYaw = st.rightShoulderYaw;
+        if (st.rightShoulderYaw > maxYaw) maxYaw = st.rightShoulderYaw;
+        if (st.headYaw < minHeadYaw) minHeadYaw = st.headYaw;
+        if (st.headYaw > maxHeadYaw) maxHeadYaw = st.headYaw;
+      }
+    }
+    assert.ok(raisedCount >= 12, `NO on ${srcPose} must hold bent forearm raised in front of face (${raisedCount} samples)`);
+    assert.ok(maxYaw - minYaw > 0.35, `NO on ${srcPose} must sweep forearm noticeably left-right (yaw span ${(maxYaw - minYaw).toFixed(3)})`);
+    assert.ok(maxHeadYaw - minHeadYaw > 0.12, `NO on ${srcPose} must include subtle head-no shake (${(maxHeadYaw - minHeadYaw).toFixed(3)})`);
+    assert.equal(noCtrl.isTransitioning(), false);
+    assert.equal(noCtrl.currentPose, srcPose);
+  }
+
+  // (e) RPL / RPR (refereePointLeft / refereePointRight): horizontal lateral ±90° straight arm for throw-in direction
+  for (const [poseName, side, expectedRoll] of [
+    ['refereePointLeft',  'left',  Math.PI * 0.5],
+    ['refereePointRight', 'right', -Math.PI * 0.5]
+  ]) {
+    const latCtrl = new DynamicPoseController(poseName);
+    latCtrl.setBodyDimensions(dimM);
+    const st = latCtrl.update(0.1);
+    assert.ok(Math.abs(st[`${side}ShoulderRoll`] - expectedRoll) < 0.05, `${poseName} ${side} shoulderRoll must be ±pi/2 (got ${st[`${side}ShoulderRoll`].toFixed(3)})`);
+    assert.ok(Math.abs(st[`${side}ShoulderPitch`]) < 0.05, `${poseName} ${side} shoulderPitch must be ~0`);
+    assert.ok(st[`${side}ElbowPitch`] < 0.08, `${poseName} ${side} elbow must be straight`);
+  }
+
+  // (f) FU (officialFlagUp) & FC (officialFlagCorner) on RS -> RS: 3.50 s right-arm flag signals
+  const fuCtrl = new DynamicPoseController('refereeStanding');
+  fuCtrl.setBodyDimensions(dimM);
+  fuCtrl.update(0);
+  assert.equal(fuCtrl.requestPose('refereeStanding', { variant: 'flagUp' }), true);
+  assert.equal(fuCtrl.transition?.customCurve, 'officialFlagUp');
+  const fuMid = fuCtrl.update(1.75);
+  const fuWorldPitch = fuMid.pelvisPitch + fuMid.chestPitch + fuMid.rightShoulderPitch;
+  assert.ok(Math.abs(fuWorldPitch - (-Math.PI)) < 0.08, `FU right arm must point straight vertically overhead (-pi), got ${fuWorldPitch.toFixed(3)}`);
+  assert.ok(fuMid.rightElbowPitch < 0.08, 'FU right elbow must be straight');
+  fuCtrl.update(2.0);
+  assert.equal(fuCtrl.isTransitioning(), false);
+
+  const fcCtrl = new DynamicPoseController('refereeStanding');
+  fcCtrl.setBodyDimensions(dimM);
+  fcCtrl.update(0);
+  assert.equal(fcCtrl.requestPose('refereeStanding', { variant: 'flagCorner' }), true);
+  assert.equal(fcCtrl.transition?.customCurve, 'officialFlagCorner');
+  const fcMid = fcCtrl.update(1.75);
+  assert.ok(Math.abs(fcMid.rightShoulderRoll - (-Math.PI * 0.25)) < 0.06, `FC right arm must extend 45° laterally downward (-pi/4), got ${fcMid.rightShoulderRoll.toFixed(3)}`);
+  assert.ok(fcMid.rightElbowPitch < 0.08, 'FC right elbow must be straight');
+  fcCtrl.update(2.0);
+  assert.equal(fcCtrl.isTransitioning(), false);
+}
+
+// 44. Match Officials AI (Referee & Linesman FSMs, Curved Diagonals, R3 Gate, Delayed Whistle,
+//     Team-to-Formation Roster Assignment & Official Kit Derivation)
+{
+  // (a) Curved referee diagonals connect opposite penalty-box corners (+/-36, -/+20.16) & bow around center circle
+  const farStart = evaluateRefereeArcPoint(0.0, 'far', 105, 68);
+  const farEnd = evaluateRefereeArcPoint(1.0, 'far', 105, 68);
+  assert.ok(Math.abs(farStart.x - (-36.0)) < 0.1 && Math.abs(farStart.z - 20.16) < 0.1, 'Referee diagonal must start at near-left penalty-box corner');
+  assert.ok(Math.abs(farEnd.x - 36.0) < 0.1 && Math.abs(farEnd.z - (-20.16)) < 0.1, 'Referee diagonal must end at far-right penalty-box corner');
+  const farMid = evaluateRefereeArcPoint(0.5, 'far', 105, 68);
+  const nearMid = evaluateRefereeArcPoint(0.5, 'near', 105, 68);
+  assert.ok(Math.hypot(farMid.x, farMid.z) > 10.5, `Far arc apex must clear 9.15 m center circle (${Math.hypot(farMid.x, farMid.z).toFixed(2)} m)`);
+  assert.ok(farMid.z < -6.0, `Far arc must bow away from camera (-Z), got z=${farMid.z.toFixed(2)}`);
+  assert.ok(nearMid.z > 6.0, `Near arc must bow toward camera (+Z), got z=${nearMid.z.toFixed(2)}`);
+
+  // (a2) OfficialController brakes to RS (never wide U-turn arc) when reversing direction during sprint R
+  const revMockCtrl = new DynamicPoseController('running');
+  const revMockMannequin = {
+    facing: Math.PI * 0.5, // sprinting +X along touchline
+    agility: 4,
+    poseController: revMockCtrl
+  };
+  const offCtrl = new OfficialController(revMockMannequin);
+  // Suddenly command -X sprint (180° reversal) -> must immediately brake to refereeStanding (RS) instead of curving!
+  offCtrl.update(0.02, { moveX: -1.0, moveZ: 0, hasMove: true, sprint: true, hasFacingDir: false, idlePose: 'refereeStanding' });
+  assert.equal(revMockCtrl.transition?.toPose, 'refereeStanding', 'Sprinting official reversing 180° must brake to RS instead of curving into the pitch');
+
+  // (b) Restart targets stay within 10 m (FREE_KICK) and 20 m (THROW_IN) of restart spot
+  const fkTarget = findRefereeRestartTarget(25, 18, 10.0, 'far', 105, 68);
+  const fkDist = Math.hypot(fkTarget.x - 25, fkTarget.z - 18);
+  assert.ok(fkDist <= 10.05 && fkDist >= 5.0, `FREE_KICK target must lie within 10 m of spot (got ${fkDist.toFixed(2)} m)`);
+  const tiTarget = findRefereeRestartTarget(-30, -33.9, 20.0, 'near', 105, 68);
+  const tiDist = Math.hypot(tiTarget.x - (-30), tiTarget.z - (-33.9));
+  assert.ok(tiDist <= 20.05 && tiDist >= 5.0, `THROW_IN target must lie within 20 m of spot (got ${tiDist.toFixed(2)} m)`);
+
+  // (c) RefereePlanner: arc switching, 40 m sprint threshold, facing ball, NO gesture, RPL/RPR on THROW_IN
+  const refP = new RefereePlanner();
+  refP.reset(105, 68);
+  let dec = refP.observeAndPlan({
+    selfPos: { x: -5, z: -11 },
+    ballPos: { x: 20, z: 0 },
+    matchPhase: MATCH_PHASES.LIVE
+  }, { fieldLength: 105, fieldWidth: 68 });
+  assert.equal(dec.state.code, 'F');
+  assert.equal(dec.activeArc, 'far');
+  assert.equal(dec.urgent, false, 'Referee must NOT sprint when ball is only ~27 m away (< 40 m)');
+  assert.ok(dec.facingDirWorld && dec.facingDirWorld.x > 0.7, 'Referee FOLLOW must face toward the ball');
+
+  dec = refP.observeAndPlan({
+    selfPos: { x: -25, z: 10 },
+    ballPos: { x: 30, z: -15 },
+    matchPhase: MATCH_PHASES.LIVE
+  }, { fieldLength: 105, fieldWidth: 68 });
+  assert.equal(dec.urgent, true, 'Referee must sprint only when ball is >= 40 m away');
+
+  refP.requestWaveNo();
+  assert.equal(refP.consumeGesture()?.variant, 'waveNo');
+
+  const tiDec = refP.observeAndPlan({
+    selfPos: { x: 0, z: 10 },
+    ballPos: { x: 10, z: 33.9 },
+    matchPhase: MATCH_PHASES.RESTART_SETUP,
+    restartType: RESTART_TYPES.THROW_IN,
+    restartTeam: 'A',
+    restartPos: { x: 10, z: 33.9 }
+  }, { fieldLength: 105, fieldWidth: 68 });
+  assert.equal(tiDec.state.code, 'TI');
+  assert.ok(tiDec.idlePose === 'refereePointLeft' || tiDec.idlePose === 'refereePointRight');
+  assert.equal(chooseLateralPointPose(0, 'A'), 'refereePointLeft');
+  assert.equal(chooseLateralPointPose(Math.PI, 'A'), 'refereePointRight');
+
+  // (d) LinesmanPlanner: mirrored halves, 2nd-deepest defender, lateral vs frontal sprint hysteresis,
+  //     GOAL/KICKOFF jog to midfield with PT then returning to 2nd defender, CORNER -> FC
+  const ar1 = new LinesmanPlanner(+1);
+  ar1.reset(105, 68);
+  const samplePlayers = [
+    { teamId: 'B', x: 51.0, z: 0 },
+    { teamId: 'B', x: 28.5, z: 5 },
+    { teamId: 'B', x: 12.0, z: -4 },
+    { teamId: 'A', x: -51.0, z: 0 },
+    { teamId: 'A', x: -31.0, z: 2 }
+  ];
+  const ar1Live = ar1.observeAndPlan({
+    selfPos: { x: 26.0, z: 35.0 },
+    matchPhase: MATCH_PHASES.LIVE,
+    players: samplePlayers
+  }, { fieldLength: 105, fieldWidth: 68 });
+  assert.ok(Math.abs(ar1Live.targetWorld.x - 28.5) < 1e-6);
+  assert.ok(Math.abs(ar1Live.targetWorld.z - 35.45) < 1e-6);
+  assert.equal(ar1Live.urgent, false);
+  assert.ok(ar1Live.facingDirWorld && ar1Live.facingDirWorld.z === -1);
+
+  const ar1Far = ar1.observeAndPlan({
+    selfPos: { x: 10.0, z: 35.0 },
+    matchPhase: MATCH_PHASES.LIVE,
+    players: samplePlayers
+  }, { fieldLength: 105, fieldWidth: 68 });
+  assert.equal(ar1Far.urgent, true);
+  assert.equal(ar1Far.facingDirWorld, null);
+
+  const ar1Goal = ar1.observeAndPlan({
+    selfPos: { x: 35.0, z: 35.0 },
+    matchPhase: MATCH_PHASES.STOPPAGE_DRIFT,
+    stoppageReason: 'GOAL',
+    restartType: RESTART_TYPES.KICKOFF,
+    restartTeam: 'B',
+    restartPos: { x: 0, z: 0 },
+    players: samplePlayers
+  }, { fieldLength: 105, fieldWidth: 68, dt: 0.1 });
+  assert.equal(ar1Goal.state.code, 'KO');
+  assert.equal(ar1Goal.targetWorld.x, 0);
+  assert.equal(ar1Goal.preferJog, true);
+  assert.equal(ar1.consumeGesture()?.variant, 'point');
+
+  const ar1AfterPt = ar1.observeAndPlan({
+    selfPos: { x: 20.0, z: 35.0 },
+    matchPhase: MATCH_PHASES.RESTART_SETUP,
+    stoppageReason: 'GOAL',
+    restartType: RESTART_TYPES.KICKOFF,
+    restartTeam: 'B',
+    restartPos: { x: 0, z: 0 },
+    players: samplePlayers
+  }, { fieldLength: 105, fieldWidth: 68, dt: 3.6 });
+  assert.equal(ar1AfterPt.state.code, 'F');
+
+  const ar1Corner = ar1.observeAndPlan({
+    selfPos: { x: 48.0, z: 35.45 },
+    matchPhase: MATCH_PHASES.STOPPAGE_DRIFT,
+    stoppageReason: 'CORNER',
+    restartType: RESTART_TYPES.CORNER,
+    restartTeam: 'A',
+    restartPos: { x: 52.36, z: 33.86 },
+    players: samplePlayers
+  }, { fieldLength: 105, fieldWidth: 68, dt: 0.1 });
+  assert.equal(ar1Corner.state.code, 'CK');
+  assert.equal(ar1.consumeGesture()?.variant, 'flagCorner');
+  assert.ok(Math.hypot(ar1Corner.targetWorld.x - 52.36, ar1Corner.targetWorld.z - 33.86) >= 2.0, 'AR1 must stay >= 2 m clear of near-side corner taker');
+
+  const ar1Throw = ar1.observeAndPlan({
+    selfPos: { x: 18.0, z: 35.45 },
+    matchPhase: MATCH_PHASES.STOPPAGE_DRIFT,
+    stoppageReason: 'THROW_IN',
+    restartType: RESTART_TYPES.THROW_IN,
+    restartTeam: 'A',
+    restartPos: { x: 20.0, z: 33.93 },
+    players: samplePlayers
+  }, { fieldLength: 105, fieldWidth: 68, dt: 0.1 });
+  assert.equal(ar1Throw.state.code, 'TI');
+  assert.ok(Math.hypot(ar1Throw.targetWorld.x - 20.0, ar1Throw.targetWorld.z - 33.93) >= 2.0, 'AR1 must stay >= 2 m clear of throw-in taker');
+
+  // (e) MatchRulesEngine delayed foul whistle + Referee R3 arrival gate
+  const mrDelay = new MatchRulesEngine(fieldOpts);
+  const delayedEv = mrDelay.triggerFoul({ x: 10, z: 5 }, 'A', { whistleDelaySec: 0.28 });
+  assert.equal(delayedEv.whistle, null);
+  const stepEarly = mrDelay.step(0.15, { ballPos: { x: 10, y: 0.11, z: 5 }, ballMode: 'free', players: [] });
+  assert.equal(stepEarly.whistle, null);
+  const stepLate = mrDelay.step(0.15, { ballPos: { x: 10, y: 0.11, z: 5 }, ballMode: 'free', players: [] });
+  assert.equal(stepLate.whistle?.kind, 'stoppage');
+
+  const r3Players = [
+    { id: 'A1', teamId: 'A', teamSide: 1, isGk: false, x: 10, z: 5, hasBall: true, currentPose: 'standingBall', isTransitioning: false }
+  ];
+  mrDelay.step(3.0, { ballPos: { x: 10, y: 0.11, z: 5 }, ballMode: 'in-control', players: r3Players });
+  assert.equal(mrDelay.phase, MATCH_PHASES.RESTART_SETUP);
+  assert.equal(mrDelay.checkR3Satisfied(r3Players, { atTarget: false }), false);
+  assert.equal(mrDelay.checkR3Satisfied(r3Players, { atTarget: true }), true);
+
+  // (f) assignTeamPlayersToFormation: best skill sum per role, foot-side match, taller closer to center on tie
+  const mockRoster = [
+    { id: 'GK1', role: 'GK', sum: 24, preferredFoot: 'right', heightCm: 192 },
+    { id: 'GK2', role: 'GK', sum: 16, preferredFoot: 'left',  heightCm: 185 },
+    { id: 'B_L_SHORT', role: 'B', sum: 20, preferredFoot: 'left',  heightCm: 174 },
+    { id: 'B_L_TALL',  role: 'B', sum: 20, preferredFoot: 'left',  heightCm: 194 },
+    { id: 'B_R_SHORT', role: 'B', sum: 20, preferredFoot: 'right', heightCm: 175 },
+    { id: 'B_R_TALL',  role: 'B', sum: 20, preferredFoot: 'right', heightCm: 196 },
+    { id: 'B_WEAK',    role: 'B', sum: 14, preferredFoot: 'right', heightCm: 200 },
+    { id: 'M1', role: 'M', sum: 22, preferredFoot: 'left',  heightCm: 176 },
+    { id: 'M2', role: 'M', sum: 22, preferredFoot: 'left',  heightCm: 188 },
+    { id: 'M3', role: 'M', sum: 22, preferredFoot: 'right', heightCm: 190 },
+    { id: 'M4', role: 'M', sum: 22, preferredFoot: 'right', heightCm: 174 },
+    { id: 'F1', role: 'F', sum: 25, preferredFoot: 'left',  heightCm: 182 },
+    { id: 'F2', role: 'F', sum: 25, preferredFoot: 'right', heightCm: 184 },
+    { id: 'F3', role: 'F', sum: 17, preferredFoot: 'right', heightCm: 195 }
+  ];
+  const assigned442 = assignTeamPlayersToFormation(mockRoster, '4-4-2');
+  const byCode = Object.fromEntries(assigned442.map((e) => [e.role.code, e.player]));
+  assert.equal(byCode.GK.id, 'GK1');
+  assert.equal(byCode.LB.id, 'B_L_SHORT');
+  assert.equal(byCode.LCB.id, 'B_L_TALL');
+  assert.equal(byCode.RCB.id, 'B_R_TALL');
+  assert.equal(byCode.RB.id, 'B_R_SHORT');
+  assert.equal(byCode.LF.id, 'F1');
+  assert.equal(byCode.RF.id, 'F2');
+
+  // (g) deriveOfficialKit: all-black when strong contrast, otherwise best of fluo yellow / fluo pink / fluo cyan
+  const kitBlueRed = deriveOfficialKit(
+    { shirt: { colors: [0x2563eb] } },
+    { shirt: { colors: [0xdc2626] } }
+  );
+  assert.equal(kitBlueRed.shirt.colors[0], 0x18181b);
+  const fluoSet = new Set([0xeaff00, 0xff2d95, 0x00e5ff]);
+  const kitWithBlack = deriveOfficialKit(
+    { shirt: { colors: [0x18181b] } },
+    { shirt: { colors: [0xdc2626] } }
+  );
+  assert.ok(fluoSet.has(kitWithBlack.shirt.colors[0]), `Official kit must pick fluo fallback when team wears black (got 0x${kitWithBlack.shirt.colors[0].toString(16)})`);
+  const kitWithDarkGreenAndYellowSky = deriveOfficialKit(
+    { shirt: { colors: [0x166534, 0xfacc15] } },
+    { shirt: { colors: [0x38bdf8] } }
+  );
+  assert.equal(kitWithDarkGreenAndYellowSky.shirt.colors[0], 0xff2d95, 'Against dark green/yellow + sky blue, fluo pink has best contrast');
 }
 
 console.log('[PASS] Gameplay, ParamRegistry, goal physics & OffballAgent/CpuGamer/MatchRules/Tackle/Formations unit tests OK');

@@ -22,6 +22,7 @@ import {
 } from '../formations.js';
 import { OffballAgent } from '../offball-agent.js';
 import { CpuGamer } from '../cpu-gamer.js';
+import { RefereeAgent, LinesmanAgent, deriveOfficialKit } from '../officials.js';
 import {
   MatchRulesEngine,
   MATCH_PHASES,
@@ -192,8 +193,14 @@ export class TacticsTab {
     this.showTargetLines = true;
     this.showBadges = true;
     this.showBallMarker = true;
+    this.showCpuActiveRings = true;
+    this.officialsEnabled = true;
+    this.teamDisplayNames = { A: 'BLUE', B: 'RED' };
 
     this.actors = [];
+    this.officialActors = [];
+    this.refereeAgent = null;
+    this.linesmanAgents = [];
     this.tacticsBall = null;
     this.teamActiveRings = { A: null, B: null };
     this.ballMarkerRing = null;
@@ -381,7 +388,7 @@ export class TacticsTab {
     if (!this.rootEl) {
       this.rootEl = document.createElement('div');
       this.rootEl.className = 'space-y-2.5';
-      this.#buildControls(this.rootEl);
+      this.buildSidebarControls(this.rootEl);
     }
     if (!this.overlayRoot) {
       this.overlayRoot = document.createElement('div');
@@ -417,6 +424,94 @@ export class TacticsTab {
     container.appendChild(this.rootEl);
     this.syncUI();
   }
+
+  buildSidebarControls(container) {
+    this.#buildControls(container);
+  }
+
+  getTeamKitForOfficials(teamId) {
+    return TACTICS_TEAM_KITS[teamId]?.outfield || null;
+  }
+
+  formatMatchBanner() {
+    const raw = this.matchRules.getStatusSummary();
+    if (this.teamDisplayNames.A === 'BLUE' && this.teamDisplayNames.B === 'RED') {
+      return raw;
+    }
+    return raw
+      .replace(/^BLUE /, `${this.teamDisplayNames.A} `)
+      .replace(/ RED\b/, ` ${this.teamDisplayNames.B}`)
+      .replace('(Blue)', `(${this.teamDisplayNames.A})`)
+      .replace('(Red)', `(${this.teamDisplayNames.B})`);
+  }
+
+  applyOfficialKits() {
+    const kitA = this.getTeamKitForOfficials('A');
+    const kitB = this.getTeamKitForOfficials('B');
+    const offKit = deriveOfficialKit(kitA, kitB);
+    for (const off of this.officialActors) {
+      const m = off.mannequin;
+      m.shirtNumber = null;
+      m.setShirtModel(offKit.shirt.model);
+      offKit.shirt.colors.forEach((c, idx) => m.setShirtColor(idx, c));
+      m.setShortsModel(offKit.shorts.model);
+      m.setShortsColor(offKit.shorts.color);
+      m.setSocksModel(offKit.socks.model);
+      m.setSocksColor(offKit.socks.color);
+    }
+  }
+
+  setTeamFormation(teamId, formationId) {
+    if (this.teamFormations[teamId] === formationId) return;
+    this.teamFormations[teamId] = formationId;
+    this.#applyTeamFormationLive(teamId);
+  }
+
+  setTeamGamerMode(teamId, mode) {
+    if (this.teamGamerModes[teamId] === mode) return;
+    this.teamGamerModes[teamId] = mode;
+    if (mode === 'cpu') {
+      this.cpuGamers[teamId].setSkill(this.teamCpuSkills[teamId]);
+      this.cpuGamers[teamId].setPassBiases(this.teamCpuPassBiases[teamId]);
+      this.cpuGamers[teamId].reset(teamId === this.possessionTeam);
+      const nextAct = this.#pickInitialCpuActor(teamId);
+      this.#setTeamActiveActor(teamId, nextAct);
+      if (nextAct) {
+        const s = nextAct.controller.stamina;
+        nextAct.controller.reset();
+        nextAct.controller.stamina = s;
+      }
+    } else if (mode === 'human') {
+      this.#ensureExclusiveHumanInputMode(teamId);
+      this.teamHumanState[teamId] = this.#createHumanTeamState();
+      const nextAct = this.#pickInitialCpuActor(teamId);
+      this.#setTeamActiveActor(teamId, nextAct);
+      if (nextAct) {
+        const s = nextAct.controller.stamina;
+        nextAct.controller.reset();
+        nextAct.controller.stamina = s;
+      }
+    } else {
+      this.#setTeamActiveActor(teamId, null);
+    }
+    this.#syncHumanInputProviders();
+    this.#updateGroundMarkers();
+    this.#updateHumanFloatingMeters();
+    this.syncUI();
+  }
+
+  setTeamHumanInputMode(teamId, inputMode) {
+    if (this.teamHumanInputModes[teamId] === inputMode) return;
+    const otherId = teamId === 'A' ? 'B' : 'A';
+    if (this.teamGamerModes[otherId] === 'human' && this.teamHumanInputModes[otherId] === inputMode) {
+      return;
+    }
+    this.teamHumanInputModes[teamId] = inputMode;
+    this.#syncHumanInputProviders();
+    this.syncUI();
+  }
+
+  onAfterReset() {}
 
   unmount() {
     if (this.rootEl && this.rootEl.parentNode) {
@@ -534,11 +629,39 @@ export class TacticsTab {
       }
     }
 
+    this.#resetOfficials();
+    this.onAfterReset();
+
     this.#syncBallFreeStationary();
     this.#updatePassTrajectoryVisual();
     this.#updateTargetVisuals();
     this.#updateOverheadBadges();
     this.syncUI();
+  }
+
+  #resetOfficials() {
+    if (this.officialActors.length === 0) return;
+    const halfL = this.fieldLength * 0.5;
+    const halfW = this.fieldWidth * 0.5;
+    this.applyOfficialKits();
+
+    for (const off of this.officialActors) {
+      const m = off.mannequin;
+      m.clearCollisionMotion();
+      if (off.role === 'REF') {
+        m.rootPosition.set(-3.0, 0, -11.5);
+        m.facing = Math.atan2(3.0, 11.5);
+        off.agent.reset(this.fieldLength, this.fieldWidth);
+      } else {
+        const s = off.sideSign;
+        m.rootPosition.set(s * (halfL * 0.35), 0, s * (halfW + 1.45));
+        m.facing = s > 0 ? Math.PI : 0;
+        off.agent.reset(this.fieldLength, this.fieldWidth);
+      }
+      m.poseController.reset('refereeStanding');
+      m.update(0);
+      this.#syncOfficialBadge(off);
+    }
   }
 
   #pickInitialCpuActor(teamId) {
@@ -762,7 +885,8 @@ export class TacticsTab {
         ballPos: liveBallPos,
         ballMode: this.tacticsBall?.mode || 'free',
         ballCarrierTeam: this.ballCarrierActor?.teamId || null,
-        players: matchPlayers
+        players: matchPlayers,
+        referee: (this.officialsEnabled && this.refereeAgent) ? this.refereeAgent.getR3Status() : null
       });
 
       if (mrStep.whistle) {
@@ -1311,6 +1435,69 @@ export class TacticsTab {
       this.#syncActorBadge(actor);
     }
 
+    // 3b. Step Match Officials (Referee & 2 Assistant Referees / Linesmen)
+    if (this.officialsEnabled && this.officialActors.length > 0) {
+      const halfL = this.fieldLength * 0.5;
+      const halfGoalW = (Config.goals?.innerWidth ?? 7.32) * 0.5;
+      const goalpostObstacles = [
+        { x: -halfL, z: -halfGoalW, vx: 0, vz: 0, isGoalpost: true },
+        { x: -halfL, z:  halfGoalW, vx: 0, vz: 0, isGoalpost: true },
+        { x:  halfL, z: -halfGoalW, vx: 0, vz: 0, isGoalpost: true },
+        { x:  halfL, z:  halfGoalW, vx: 0, vz: 0, isGoalpost: true }
+      ];
+      const playerObstacles = this.actors.map((a) => {
+        const m = a.mannequin;
+        const spd = m.getLocomotionSpeed();
+        return {
+          id: a.id,
+          teamId: a.teamId,
+          x: m.rootPosition.x,
+          z: m.rootPosition.z,
+          vx: Math.sin(m.heading) * spd,
+          vz: Math.cos(m.heading) * spd
+        };
+      });
+      const officialObsBase = {
+        ballPos: { x: this.ballWorldPos.x, z: this.ballWorldPos.z },
+        matchPhase: this.matchRulesEnabled ? this.matchRules.phase : MATCH_PHASES.LIVE,
+        stoppageReason: this.matchRulesEnabled ? this.matchRules.stoppageReason : null,
+        restartType: this.matchRulesEnabled ? this.matchRules.restartType : null,
+        restartTeam: this.matchRulesEnabled ? this.matchRules.restartTeam : 'A',
+        restartPos: this.matchRulesEnabled ? this.matchRules.restartPos : { x: this.ballWorldPos.x, z: this.ballWorldPos.z },
+        players: playerObstacles
+      };
+
+      const offLimitX = halfL + 2.5;
+      const offLimitZ = this.fieldWidth * 0.5 + 2.5;
+      for (const off of this.officialActors) {
+        const otherOfficials = this.officialActors
+          .filter((o) => o !== off)
+          .map((o) => {
+            const om = o.mannequin;
+            const ospd = om.getLocomotionSpeed();
+            return { x: om.rootPosition.x, z: om.rootPosition.z, vx: Math.sin(om.heading) * ospd, vz: Math.cos(om.heading) * ospd };
+          });
+        off.agent.step(dt, {
+          ...officialObsBase,
+          obstacles: [...playerObstacles, ...otherOfficials, ...goalpostObstacles]
+        }, { fieldLength: this.fieldLength, fieldWidth: this.fieldWidth });
+        off.mannequin.update(dt);
+        off.mannequin.rootPosition.x = Math.max(-offLimitX, Math.min(offLimitX, off.mannequin.rootPosition.x));
+        if (off.role !== 'REF' && off.sideSign) {
+          // Keep assistant referees strictly outside the touchline (never stepping into the field of play)
+          const minAbsZ = this.fieldWidth * 0.5 + 0.90;
+          if (off.sideSign > 0) {
+            off.mannequin.rootPosition.z = Math.max(minAbsZ, Math.min(offLimitZ, off.mannequin.rootPosition.z));
+          } else {
+            off.mannequin.rootPosition.z = Math.min(-minAbsZ, Math.max(-offLimitZ, off.mannequin.rootPosition.z));
+          }
+        } else {
+          off.mannequin.rootPosition.z = Math.max(-offLimitZ, Math.min(offLimitZ, off.mannequin.rootPosition.z));
+        }
+        this.#syncOfficialBadge(off);
+      }
+    }
+
     // 4. Resolve active Standing Tackles (TK), Slide Tackles (TS), and GK 6-Yard Smother dives (GKC) before body-body collisions
     if (matchPhase === MATCH_PHASES.LIVE) {
       this.#resolveActiveStandingTackles();
@@ -1318,19 +1505,24 @@ export class TacticsTab {
       this.#resolveActiveGkSmothers();
     }
 
-    // 4b. Resolve mannequin-mannequin collisions across active players + vocalizations
+    // 4b. Resolve mannequin-mannequin collisions across active players + officials + vocalizations
     //     Exclude a planted set-piece taker (in Sb on R1) so passing players can never bump/knock them off R1!
-    const collisionMannequins = this.actors
-      .filter((a) => !(restartCtx && a.id === restartCtx.takerId && a === this.ballCarrierActor))
-      .map((a) => a.mannequin);
+    const officialMannequins = this.officialsEnabled ? this.officialActors.map((o) => o.mannequin) : [];
+    const collisionMannequins = [
+      ...this.actors
+        .filter((a) => !(restartCtx && a.id === restartCtx.takerId && a === this.ballCarrierActor))
+        .map((a) => a.mannequin),
+      ...officialMannequins
+    ];
     const collisionEvents = this.collisionEngine.resolveMannequinCollisions(collisionMannequins, dt);
     if (collisionEvents.length > 0) {
       this.collisionCount += collisionEvents.length;
       this.#playCollisionVocalizations(collisionEvents);
 
-      // Award FREE_KICK fouls on violent non-tackle opponent-vs-opponent collisions (only in LIVE)
+      // Award FREE_KICK fouls on violent non-tackle opponent-vs-opponent collisions (only in LIVE, never involving officials)
       if (this.matchRulesEnabled && this.matchRules.phase === MATCH_PHASES.LIVE) {
         for (const ev of collisionEvents) {
+          if (ev.mannequinA?.isOfficial || ev.mannequinB?.isOfficial) continue;
           const actorA = this.actors.find((a) => a.mannequin === ev.mannequinA);
           const actorB = this.actors.find((a) => a.mannequin === ev.mannequinB);
           if (!actorA || !actorB || actorA.teamId === actorB.teamId) continue;
@@ -1340,7 +1532,8 @@ export class TacticsTab {
             const offender = foul.offenderMannequin === actorA.mannequin ? actorA : actorB;
             const victim = foul.victimMannequin === actorA.mannequin ? actorA : actorB;
             this.lastTackleSummary = `Collision FOUL: ${offender.teamId} ${offender.role.code} on ${victim.teamId} ${victim.role.code} (${foul.reason})`;
-            const mrEv = this.matchRules.triggerFoul(foul.spot, foul.fouledTeam);
+            const delaySec = this.officialsEnabled ? (Config.matchRules?.foulWhistleDelaySec ?? 0.28) : 0;
+            const mrEv = this.matchRules.triggerFoul(foul.spot, foul.fouledTeam, { whistleDelaySec: delaySec });
             if (mrEv?.whistle) {
               this.soundEngine?.emit({
                 type: SOUND_EVENTS.WHISTLE,
@@ -1355,9 +1548,9 @@ export class TacticsTab {
       }
     }
 
-    // 4c. Solid non-penetrating collisions between mannequins and goalposts / crossbar
+    // 4c. Solid non-penetrating collisions between mannequins (players + officials) and goalposts / crossbar
     resolveMannequinGoalCollisions(
-      this.actors.map((a) => a.mannequin),
+      [...this.actors.map((a) => a.mannequin), ...officialMannequins],
       this.fieldLength,
       Config.goals,
       [-1, 1]
@@ -1369,15 +1562,19 @@ export class TacticsTab {
     }
 
     // 5. Resolve free-ball -> in-control & damped rebounds identically to PlayTab
-    //    (paused during Match Rules stoppages/setups; suppresses auto-pickup on first-touch armed player)
+    //    (paused during Match Rules stoppages/setups; suppresses auto-pickup on first-touch armed player;
+    //     includes officials for realistic physical rebounds without ever granting them possession)
     if (this.tacticsBall && this.tacticsBall.mode === 'free' && !isStoppageOrSetup && !isRestartReady) {
-      const eligibleBallMannequins = this.actors
-        .filter((a) => {
-          const mode = this.teamGamerModes[a.teamId];
-          const isActive = (mode === 'cpu' || mode === 'human') && a === this.teamActiveActors[a.teamId];
-          return !(isActive && a.controller.suppressBallAutoControl);
-        })
-        .map((a) => a.mannequin);
+      const eligibleBallMannequins = [
+        ...this.actors
+          .filter((a) => {
+            const mode = this.teamGamerModes[a.teamId];
+            const isActive = (mode === 'cpu' || mode === 'human') && a === this.teamActiveActors[a.teamId];
+            return !(isActive && a.controller.suppressBallAutoControl);
+          })
+          .map((a) => a.mannequin),
+        ...officialMannequins
+      ];
       const bEvents = this.collisionEngine.resolveBallMannequinCollisions(
         this.tacticsBall,
         eligibleBallMannequins,
@@ -1568,9 +1765,11 @@ export class TacticsTab {
         const tag = res.isFoul ? 'FOUL' : res.outcome.toUpperCase();
         this.lastTackleSummary = `${gkActor.teamId} GK (GKC) -> ${tag}${isOpponent ? '' : ' [TM]'} (Q=${res.score.toFixed(2)})`;
         if (res.isFoul && isOpponent && this.matchRulesEnabled) {
+          const delaySec = this.officialsEnabled ? (Config.matchRules?.foulWhistleDelaySec ?? 0.28) : 0;
           const ev = this.matchRules.triggerFoul(
             { x: om.rootPosition.x, z: om.rootPosition.z },
-            target.teamId
+            target.teamId,
+            { whistleDelaySec: delaySec }
           );
           if (ev?.whistle) {
             this.soundEngine?.emit({
@@ -1790,10 +1989,15 @@ export class TacticsTab {
         const fallTag = res.fallPose ? ` + ${res.fallPose === 'groundFront' ? 'GF' : 'GB'}` : '';
         this.lastTackleSummary = `${tackler.teamId} ${tackler.role.code} (${res.tackleSide[0].toUpperCase()}) -> ${tag}${fallTag} (Q=${res.score.toFixed(2)}, adv=${res.sAdv.toFixed(2)}m)`;
 
+        if (!res.isFoul && res.outcome !== 'miss' && this.officialsEnabled) {
+          this.refereeAgent?.requestWaveNo();
+        }
         if (res.isFoul && this.matchRulesEnabled) {
+          const delaySec = this.officialsEnabled ? (Config.matchRules?.foulWhistleDelaySec ?? 0.28) : 0;
           const ev = this.matchRules.triggerFoul(
             { x: om.rootPosition.x, z: om.rootPosition.z },
-            target.teamId
+            target.teamId,
+            { whistleDelaySec: delaySec }
           );
           if (ev?.whistle) {
             this.soundEngine?.emit({
@@ -2046,10 +2250,15 @@ export class TacticsTab {
         const fallTag = fallCode ? ` + ${fallCode}` : '';
         this.lastTackleSummary = `${tackler.teamId} ${tackler.role.code} (SLIDE) -> ${tag}${fallTag} (Q=${res.score.toFixed(2)}, adv=${res.sAdv.toFixed(2)}m)`;
 
+        if (!res.isFoul && res.outcome !== 'miss' && this.officialsEnabled) {
+          this.refereeAgent?.requestWaveNo();
+        }
         if (res.isFoul && this.matchRulesEnabled) {
+          const delaySec = this.officialsEnabled ? (Config.matchRules?.foulWhistleDelaySec ?? 0.28) : 0;
           const ev = this.matchRules.triggerFoul(
             { x: om.rootPosition.x, z: om.rootPosition.z },
-            target.teamId
+            target.teamId,
+            { whistleDelaySec: delaySec }
           );
           if (ev?.whistle) {
             this.soundEngine?.emit({
@@ -2180,6 +2389,9 @@ export class TacticsTab {
     for (const actor of this.actors) {
       actor.mannequin.setVisible(visible);
     }
+    for (const off of this.officialActors) {
+      off.mannequin.setVisible(visible && this.officialsEnabled);
+    }
     if (this.tacticsBall) {
       this.tacticsBall.setEnabled(visible);
     }
@@ -2239,6 +2451,13 @@ export class TacticsTab {
     actor.badgeEl.textContent = `${actor.role.code} · ${stateCode}`;
   }
 
+  #syncOfficialBadge(off) {
+    if (!off?.badgeEl) return;
+    const code = off.agent?.planner?.stateCode || 'F';
+    off.badgeEl.className = 'absolute -translate-x-1/2 -translate-y-full px-1 py-px rounded border border-amber-300/80 text-[9px] leading-tight font-mono font-bold text-amber-100 bg-slate-900/90 whitespace-nowrap shadow-xs';
+    off.badgeEl.textContent = `${off.role} · ${code}`;
+  }
+
   #createEntities() {
     const teams = [
       { teamId: 'A', teamSide:  1 },
@@ -2294,6 +2513,55 @@ export class TacticsTab {
         this.actors.push(actor);
       });
     }
+
+    // Match Officials: 1 Referee (REF) + 2 Assistant Referees / Linesmen (AR1 near/+X, AR2 far/-X)
+    this.officialActors = [];
+    this.refereeAgent = null;
+    this.linesmanAgents = [];
+    const officialSpecs = [
+      { id: `${this.id.toUpperCase()}_REF`, role: 'REF', sideSign: 0,  hasFlag: false, x: -3.0, z: -11.5, facing: 0 },
+      { id: `${this.id.toUpperCase()}_AR1`, role: 'AR1', sideSign: 1,  hasFlag: true,  x: 18.0, z:  this.fieldWidth * 0.5 + 1.45, facing: Math.PI },
+      { id: `${this.id.toUpperCase()}_AR2`, role: 'AR2', sideSign: -1, hasFlag: true,  x: -18.0, z: -(this.fieldWidth * 0.5 + 1.45), facing: 0 }
+    ];
+    for (const spec of officialSpecs) {
+      const m = new Mannequin(this.sceneRenderer.scene, this.physicsWorld, {
+        id: spec.id,
+        name: spec.role,
+        isOfficial: true,
+        shirtNumber: null,
+        hasAssistantFlag: spec.hasFlag,
+        x: spec.x,
+        z: spec.z,
+        heading: spec.facing,
+        preferredFoot: 'right',
+        strength: 3,
+        technique: 3,
+        speed: 3,
+        stamina: 5,
+        agility: 4,
+        intelligence: 5,
+        pose: 'refereeStanding',
+        autoTurnAtBounds: false,
+        fieldLength: this.fieldLength,
+        fieldWidth: this.fieldWidth,
+        apronMargin: 2.5
+      });
+      m.isOfficial = true;
+      m.onSoundEvent = (evt) => this.soundEngine?.emit(evt);
+      m.setVisible(false);
+
+      const agent = spec.role === 'REF' ? new RefereeAgent(m) : new LinesmanAgent(m, spec.sideSign);
+      if (spec.role === 'REF') this.refereeAgent = agent;
+      else this.linesmanAgents.push(agent);
+
+      const badgeEl = document.createElement('div');
+      this.overlayRoot?.appendChild(badgeEl);
+
+      const off = { id: spec.id, role: spec.role, sideSign: spec.sideSign, mannequin: m, agent, badgeEl };
+      this.#syncOfficialBadge(off);
+      this.officialActors.push(off);
+    }
+    this.applyOfficialKits();
 
     // Ball + team-colored ground ring
     this.tacticsBall = new Ball(this.sceneRenderer.scene, this.physicsWorld);
@@ -2452,9 +2720,11 @@ export class TacticsTab {
       const ring = this.teamActiveRings?.[teamId];
       if (!ring) continue;
       let targetActor = null;
-      if (this.teamGamerModes[teamId] === 'cpu' || this.teamGamerModes[teamId] === 'human') {
+      if (this.teamGamerModes[teamId] === 'human') {
         targetActor = this.teamActiveActors[teamId];
-      } else if (this.ballCarrierActor?.teamId === teamId) {
+      } else if (this.teamGamerModes[teamId] === 'cpu' && this.showCpuActiveRings) {
+        targetActor = this.teamActiveActors[teamId];
+      } else if (this.showCpuActiveRings && this.ballCarrierActor?.teamId === teamId) {
         targetActor = this.ballCarrierActor;
       }
       const show = Boolean(this.isActive && targetActor);
@@ -2653,6 +2923,25 @@ export class TacticsTab {
         actor.badgeEl.style.top = `${pt.y.toFixed(1)}px`;
       }
     }
+
+    for (const off of this.officialActors) {
+      if (!off.badgeEl) continue;
+      if (!this.officialsEnabled) {
+        off.badgeEl.classList.add('hidden');
+        continue;
+      }
+      const rp = off.mannequin.rootPosition;
+      const pt = this.sceneRenderer.projectWorldToViewport({
+        x: rp.x,
+        y: off.mannequin.dimensions.totalHeight + 0.42,
+        z: rp.z
+      });
+      off.badgeEl.classList.toggle('hidden', !pt.visible);
+      if (pt.visible) {
+        off.badgeEl.style.left = `${pt.x.toFixed(1)}px`;
+        off.badgeEl.style.top = `${pt.y.toFixed(1)}px`;
+      }
+    }
   }
 
   #updateHumanFloatingMeters() {
@@ -2665,7 +2954,7 @@ export class TacticsTab {
     if (this.matchBannerEl) {
       this.matchBannerEl.classList.toggle('hidden', !this.matchRulesEnabled);
       if (this.matchRulesEnabled) {
-        this.matchBannerEl.textContent = this.matchRules.getStatusSummary();
+        this.matchBannerEl.textContent = this.formatMatchBanner();
       }
     }
 
@@ -3063,6 +3352,20 @@ export class TacticsTab {
             this.tacticsBall.bounceAtFieldBounds = !this.matchRulesEnabled;
           }
           this.onCapabilitiesChange?.();
+        }
+      },
+      {
+        key: 'officials',
+        label: 'Officials',
+        get: () => this.officialsEnabled,
+        toggle: () => {
+          this.officialsEnabled = !this.officialsEnabled;
+          for (const off of this.officialActors) {
+            off.mannequin.setVisible(this.isActive && this.officialsEnabled);
+          }
+          if (this.officialsEnabled) {
+            this.#resetOfficials();
+          }
         }
       },
       { key: 'lines',      label: 'Target Lines', get: () => this.showTargetLines, toggle: () => { this.showTargetLines = !this.showTargetLines; } },
