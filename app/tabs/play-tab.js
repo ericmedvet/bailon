@@ -569,8 +569,12 @@ export class PlayTab {
     const curMode = this.playBall.mode;
     const curOwnerId = curMode === 'in-control' ? (this.playBall.owner?.spawnConfig?.id || null) : null;
     if (this._prevBallMode === 'in-control' && curMode === 'free') {
+      const kickerPlayer = this.players.find((p) => p.id === (this._prevBallOwnerId || this.playBall.lastKickerId));
+      const waitForAftertouch = Boolean(kickerPlayer?.controller?.isShotAftertouchActive);
       this._autoSwitchPending = true;
-      this._autoSwitchTimer = 0.22;
+      this._autoSwitchTimer = waitForAftertouch
+        ? Math.max(0.22, (Config.player?.shotAftertouchWindowSec ?? 0.35) + 0.04)
+        : 0.22;
       this._autoSwitchKickerId = this._prevBallOwnerId || this.playBall.lastKickerId;
     } else if (curMode === 'in-control') {
       this._autoSwitchPending = false;

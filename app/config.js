@@ -609,6 +609,10 @@ export const Config = {
     passCurveMaxAngleDeg: 30,        // Max launch angle bend (deg) at 5★ Technique for inside-foot passes (outside-foot = 0.5x)
     passCurveMinTechFactor: 0.30,    // 1★ Technique multiplier for pass curve max angle (linear 1★..5★ -> min..1.0)
     passCurveMinSpeed: 14.0,         // Natural pass exit speed (m/s) below which curve angle is 0 (linearly ramps above)
+    shotCurveMaxSpin: 0.85,          // Max aftertouch Magnus spin (rad/s) at 5★ Technique for inside-foot shots (outside-foot = 0.5x)
+    shotCurveMinTechFactor: 0.30,    // 1★ Technique multiplier for shot aftertouch spin (linear 1★..5★ -> min..1.0)
+    shotCurveMinSpeed: 14.0,         // Minimum shot speed (m/s) below which aftertouch spin is 0 (linearly ramps to max shot speed)
+    shotAftertouchWindowSec: 0.35,   // Post-launch time window (s) during which lateral stick input accumulates Magnus spin on shots
     kickIgnoreSeconds: 0.28,         // Post-kick self-collision immunity (s)
     firstTouchChargeRange: 6.0,      // Max horizontal distance (m) to start charging a first-touch kick
     firstTouchCancelRange: 7.5,      // Cancel out-of-possession charge if ball moves farther than this (m)

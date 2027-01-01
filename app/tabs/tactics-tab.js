@@ -597,8 +597,11 @@ export class TacticsTab {
     if (mode === 'human') {
       const hState = this.teamHumanState[teamId];
       if (!fell && this.tacticsBall) {
+        const waitForAftertouch = Boolean(kickerActor.controller?.isShotAftertouchActive);
         hState.autoSwitchPending = true;
-        hState.autoSwitchTimer = 0.22;
+        hState.autoSwitchTimer = waitForAftertouch
+          ? Math.max(0.22, (Config.player?.shotAftertouchWindowSec ?? 0.35) + 0.04)
+          : 0.22;
         hState.autoSwitchKickerId = kickerActor.id;
       } else {
         hState.autoSwitchPending = false;

@@ -738,6 +738,62 @@ export const CONFIGURABLE_PARAMS = [
     unit: 'm/s',
     apply(v) { Config.player.passCurveMinSpeed = v; }
   },
+  // Maximum aftertouch Magnus spin (rad/s) for inside-foot shots at 5★ Technique (outside-foot is 0.5x).
+  {
+    id: 'player.shotCurveMaxSpin',
+    category: 'kicks',
+    label: 'Shot Curve Max Spin (5★)',
+    description: 'Maximum aftertouch Magnus spin rate (rad/s) on inside-foot shots at 5★ Technique (outside-foot is half).',
+    type: 'number',
+    default: 0.85,
+    min: 0.0,
+    max: 2.0,
+    step: 0.05,
+    unit: 'rad/s',
+    apply(v) { Config.player.shotCurveMaxSpin = v; }
+  },
+  // 1★ Technique multiplier for shot aftertouch spin relative to 5★ (linear scaling 1★..5★ -> min..1.0x).
+  {
+    id: 'player.shotCurveMinTechFactor',
+    category: 'kicks',
+    label: 'Shot Curve Min Factor (1★)',
+    description: 'Shot aftertouch spin multiplier at 1★ Technique relative to 5★ (scales linearly up to 1.0× at 5★).',
+    type: 'number',
+    default: 0.30,
+    min: 0.00,
+    max: 1.00,
+    step: 0.05,
+    unit: '×',
+    apply(v) { Config.player.shotCurveMinTechFactor = v; }
+  },
+  // Shot speed (m/s) below which aftertouch spin is zero.
+  {
+    id: 'player.shotCurveMinSpeed',
+    category: 'kicks',
+    label: 'Shot Curve Min Speed',
+    description: 'Shot exit speed below which aftertouch spin is 0; ramps linearly up to max shot speed.',
+    type: 'number',
+    default: 14.0,
+    min: 8.0,
+    max: 30.0,
+    step: 0.5,
+    unit: 'm/s',
+    apply(v) { Config.player.shotCurveMinSpeed = v; }
+  },
+  // Post-launch time window (s) during which lateral stick input adds aftertouch spin to a shot.
+  {
+    id: 'player.shotAftertouchWindowSec',
+    category: 'kicks',
+    label: 'Shot Aftertouch Window',
+    description: 'Duration after ball strike during which holding the stick laterally relative to the shot adds Magnus curl.',
+    type: 'number',
+    default: 0.35,
+    min: 0.10,
+    max: 0.80,
+    step: 0.05,
+    unit: 's',
+    apply(v) { Config.player.shotAftertouchWindowSec = v; }
+  },
   // Distance from the goal line beyond which shots always enforce a minimum elevation floor.
   {
     id: 'player.shotLongRangeDist',

@@ -33,6 +33,7 @@ import {
   estimateBallHeightAtDistance,
   solveMaxGoalShotElevation,
   computePassCurve,
+  computeShotAftertouchSpinStep,
   estimateCurvedPassChordDir,
   estimateAirborneFirstBounce,
   computeBallReceiveTarget,
@@ -4644,6 +4645,104 @@ const halfW = 34.0;
 
   // (f) All 3 pass-curve parameters registered in ParamRegistry
   for (const pid of ['player.passCurveMaxAngleDeg', 'player.passCurveMinTechFactor', 'player.passCurveMinSpeed']) {
+    assert.ok(CONFIGURABLE_PARAMS.some((p) => p.id === pid), `Missing registered param ${pid}`);
+  }
+}
+
+// 41. Shot Aftertouch Magnus Curl (lateral stick accumulation, inside/outside foot, Technique/speed, lifecycle)
+{
+  // (a) Straight stick along shot (uLat = 0) or speed <= 14 m/s -> strictly zero spin
+  const straightSpin = computeShotAftertouchSpinStep({
+    currentSpin: 0, moveX: 0, moveZ: 1, hasMove: true,
+    launchHeading: 0, launchSpeed: 40.0, maxShootSpeed: 40.0,
+    preferredFoot: 'right', technique: 5, dt: 0.35
+  });
+  assert.equal(straightSpin, 0, 'Holding stick straight along shot must add zero spin');
+
+  const slowSpin = computeShotAftertouchSpinStep({
+    currentSpin: 0, moveX: 1, moveZ: 0, hasMove: true,
+    launchHeading: 0, launchSpeed: 13.5, maxShootSpeed: 40.0,
+    preferredFoot: 'right', technique: 5, dt: 0.35
+  });
+  assert.equal(slowSpin, 0, 'Shot below 14 m/s must add zero aftertouch spin');
+
+  // (b) Right-footer, 5★ Technique, full-speed shot along +Z (heading = 0 -> left = +X, right = -X):
+  //     - Holding left (+X) for full 0.35 s window -> inside-foot full +0.85 rad/s
+  let spIn = 0;
+  for (let i = 0; i < 35; i++) {
+    spIn = computeShotAftertouchSpinStep({
+      currentSpin: spIn, moveX: 1, moveZ: 0, hasMove: true,
+      launchHeading: 0, launchSpeed: 40.0, maxShootSpeed: 40.0,
+      preferredFoot: 'right', technique: 5, dt: 0.01
+    });
+  }
+  assert.ok(Math.abs(spIn - 0.85) < 0.02, `Full inside-foot aftertouch must reach +0.85 rad/s, got ${spIn.toFixed(3)}`);
+
+  //     - Holding right (-X) for full 0.35 s window -> outside-foot half max -0.425 rad/s
+  let spOut = 0;
+  for (let i = 0; i < 35; i++) {
+    spOut = computeShotAftertouchSpinStep({
+      currentSpin: spOut, moveX: -1, moveZ: 0, hasMove: true,
+      launchHeading: 0, launchSpeed: 40.0, maxShootSpeed: 40.0,
+      preferredFoot: 'right', technique: 5, dt: 0.01
+    });
+  }
+  assert.ok(Math.abs(spOut - (-0.425)) < 0.02, `Full outside-foot aftertouch must reach -0.425 rad/s, got ${spOut.toFixed(3)}`);
+
+  // (c) Left-footer exact mirror & 1★ Technique scaling (0.30x -> -0.255 rad/s inside right)
+  let spLeft1 = 0;
+  for (let i = 0; i < 35; i++) {
+    spLeft1 = computeShotAftertouchSpinStep({
+      currentSpin: spLeft1, moveX: -1, moveZ: 0, hasMove: true,
+      launchHeading: 0, launchSpeed: 40.0, maxShootSpeed: 40.0,
+      preferredFoot: 'left', technique: 1, dt: 0.01
+    });
+  }
+  assert.ok(Math.abs(spLeft1 - (-0.85 * 0.30)) < 0.02, `1★ left-footer inside aftertouch must reach -0.255 rad/s, got ${spLeft1.toFixed(3)}`);
+
+  // (d) End-to-end PlayerController aftertouch lifecycle (pending -> active -> bends ball.freeSpin -> stops on bounce!)
+  const dM = computeBodyDimensions({ totalHeight: 'M', hipRatio: 'M', shoulderWidth: 'M', pelvisWidth: 'M' });
+  const shCtrl = new DynamicPoseController('standingBall');
+  shCtrl.setBodyDimensions(dM);
+  const shActor = {
+    poseController: shCtrl,
+    facing: 0, heading: 0,
+    preferredFoot: 'right',
+    strength: 3, technique: 5, speed: 3, stamina: 3, agility: 3,
+    dimensions: dM,
+    spawnConfig: { id: 'SH_AT' },
+    rootPosition: { x: 0, y: 0, z: 0 }
+  };
+  const shPc = new PlayerController(shActor);
+  const mockBall = {
+    enabled: true, mode: 'in-control', radius: 0.11,
+    freePosition: { x: 0, y: 0.11, z: 0 },
+    freeVelocity: { x: 0, y: 0, z: 0 },
+    freeSpin: 0,
+    freeBounceOrHitCount: 0
+  };
+  // Hold B for full 0.25 s charge pointing +Z, then release B -> arms pending aftertouch (with launch spin = 0)
+  shPc.update(0.26, { moveX: 0, moveZ: 1, hasMove: true, pass: false, shoot: true, sprint: false }, true, mockBall);
+  shPc.update(0.016, { moveX: 0, moveZ: 1, hasMove: true, pass: false, shoot: false, sprint: false }, true, mockBall);
+  assert.equal(shPc.isShotAftertouchActive, true, 'Releasing B shoot must arm pending aftertouch window');
+  assert.equal(shCtrl.transition?.freeLaunchSpin, 0, 'Shot must launch straight with zero initial spin before aftertouch');
+
+  // Ball strikes and switches to free -> holding stick LEFT (+X) bends ball.freeSpin positively
+  mockBall.mode = 'free';
+  for (let i = 0; i < 12; i++) {
+    shPc.update(0.016, { moveX: 1, moveZ: 0, hasMove: true, pass: false, shoot: false, sprint: false }, false, mockBall);
+  }
+  assert.ok(mockBall.freeSpin > 0.30, `Holding stick left during shot aftertouch must add positive spin, got ${mockBall.freeSpin.toFixed(3)}`);
+
+  // Simulate turf bounce / post hit -> aftertouch must immediately terminate!
+  const spinBeforeBounce = mockBall.freeSpin;
+  mockBall.freeBounceOrHitCount++;
+  shPc.update(0.016, { moveX: 1, moveZ: 0, hasMove: true, pass: false, shoot: false, sprint: false }, false, mockBall);
+  assert.equal(shPc.isShotAftertouchActive, false, 'Aftertouch must terminate immediately once ball bounces or hits post/net');
+  assert.equal(mockBall.freeSpin, spinBeforeBounce, 'No extra aftertouch spin may be added after bounce/hit');
+
+  // (e) All 4 shot-curve parameters registered in ParamRegistry
+  for (const pid of ['player.shotCurveMaxSpin', 'player.shotCurveMinTechFactor', 'player.shotCurveMinSpeed', 'player.shotAftertouchWindowSec']) {
     assert.ok(CONFIGURABLE_PARAMS.some((p) => p.id === pid), `Missing registered param ${pid}`);
   }
 }

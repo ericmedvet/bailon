@@ -1071,6 +1071,64 @@ export function computePassCurve({
 }
 
 /**
+ * Computes one integration step of post-launch shot aftertouch Magnus spin (`rad/s`):
+ *   - Projects directional stick input onto the lateral axis perpendicular to `launchHeading`
+ *     (`uLat > 0` = left / CCW curl, `uLat < 0` = right / CW curl, with a `0.15` deadzone so
+ *     holding straight along the shot never adds accidental curl).
+ *   - Respects inside-foot (`1.0x`) vs. outside-foot (`0.5x`) relative to `preferredFoot`,
+ *     linear `Technique` scaling (`shotCurveMinTechFactor` at 1★ -> `1.0` at 5★), and linear
+ *     shot-speed scaling above `shotCurveMinSpeed` (14 m/s).
+ *   - Accumulates spin continuously across `shotAftertouchWindowSec`, clamped cleanly to the
+ *     asymmetric `[-maxRightSpin, +maxLeftSpin]` bounds.
+ */
+export function computeShotAftertouchSpinStep({
+  currentSpin = 0,
+  moveX = 0,
+  moveZ = 0,
+  hasMove = false,
+  launchHeading = 0,
+  launchSpeed = 25.0,
+  maxShootSpeed = 40.0,
+  preferredFoot = 'right',
+  technique = 3,
+  dt = 1 / 60
+}) {
+  if (!hasMove || dt <= 0) return currentSpin;
+  const pCfg = Config.player || {};
+  const maxSpin = Math.max(0, Number(pCfg.shotCurveMaxSpin ?? 0.85));
+  const minTechFactor = Math.max(0, Math.min(1, Number(pCfg.shotCurveMinTechFactor ?? 0.30)));
+  const minSpeed = Math.max(0, Number(pCfg.shotCurveMinSpeed ?? 14.0));
+  const windowSec = Math.max(0.08, Number(pCfg.shotAftertouchWindowSec ?? 0.35));
+
+  if (maxSpin <= 1e-4 || launchSpeed <= minSpeed + 1e-4) return currentSpin;
+
+  const leftX = Math.cos(launchHeading);
+  const leftZ = -Math.sin(launchHeading);
+  const rawLat = Math.max(-1, Math.min(1, moveX * leftX + moveZ * leftZ));
+  const deadzone = 0.15;
+  const absLat = Math.abs(rawLat);
+  if (absLat <= deadzone) return currentSpin;
+
+  const effLat = (absLat - deadzone) / (1 - deadzone);
+  const desiredSign = Math.sign(rawLat); // +1 = left / CCW, -1 = right / CW
+
+  const speedSpan = Math.max(2.0, maxShootSpeed - minSpeed);
+  const speedFactor = Math.max(0, Math.min(1, (launchSpeed - minSpeed) / speedSpan));
+  const techU = (Math.max(1, Math.min(5, Number(technique) || 3)) - 1) / 4;
+  const techFactor = lerp(minTechFactor, 1.0, techU);
+
+  const footSign = preferredFoot === 'left' ? -1 : 1; // +1 right-footed (left = inside), -1 left-footed (right = inside)
+  const insideMax = maxSpin * techFactor * speedFactor;
+  const outsideMax = insideMax * 0.5;
+  const maxLeftSpin = footSign > 0 ? insideMax : outsideMax;
+  const maxRightSpin = footSign > 0 ? outsideMax : insideMax;
+
+  const dirCap = desiredSign > 0 ? maxLeftSpin : maxRightSpin;
+  const deltaSpin = desiredSign * effLat * (dirCap / windowSec) * dt;
+  return Math.max(-maxRightSpin, Math.min(maxLeftSpin, currentSpin + deltaSpin));
+}
+
+/**
  * Computes the true world chord direction & landing/stopping endpoint `{ endX, endZ, dirX, dirZ, dist }`
  * of a spinning free pass so receiver selection (`selectProbableReceiver` & `OffballAgentPlanner` `R`)
  * identifies the real target teammate at the end of a curved arc rather than along the initial tangent.
@@ -1559,10 +1617,15 @@ export class PlayerController {
     this.prevShoot = false;
     this.prevSprint = false;
     this.lastKickSummary = null;
+    this.activeShotAftertouch = null; // { phase: 'pending'|'active', launchHeading, launchSpeed, maxShootSpeed, elapsed, windowSec, initialHitCount }
   }
 
   get suppressBallAutoControl() {
     return this.chargeMode === 'firstTouch' || this.pendingFirstTouch !== null;
+  }
+
+  get isShotAftertouchActive() {
+    return this.activeShotAftertouch !== null;
   }
 
   reset() {
@@ -1592,6 +1655,7 @@ export class PlayerController {
     this.prevShoot = false;
     this.prevSprint = false;
     this.lastKickSummary = null;
+    this.activeShotAftertouch = null;
   }
 
   /**
@@ -1608,6 +1672,7 @@ export class PlayerController {
     this.pendingFirstTouch = null;
     this.pendingTackle = null;
     this.pendingSlideTackle = null;
+    this.activeShotAftertouch = null;
     this.passLatchUntilRelease = true;
     this.shootLatchUntilRelease = true;
     this.prevPass = true;
@@ -1631,6 +1696,44 @@ export class PlayerController {
     const ctrl = m.poseController;
     const pCfg = Config.player;
     const lockedInSb = Boolean(options?.lockedInSb);
+
+    // 0. Post-shot aftertouch Magnus spin accumulation (brief window right after foot strike)
+    if (this.activeShotAftertouch) {
+      const at = this.activeShotAftertouch;
+      if (at.phase === 'pending') {
+        at.pendingElapsed += dt;
+        if (ball && ball.mode === 'free' && !hasBall) {
+          at.phase = 'active';
+          at.elapsed = 0;
+          at.initialHitCount = ball.freeBounceOrHitCount || 0;
+        } else if (at.pendingElapsed > 0.50) {
+          this.activeShotAftertouch = null;
+        }
+      }
+      if (this.activeShotAftertouch && this.activeShotAftertouch.phase === 'active') {
+        const curAt = this.activeShotAftertouch;
+        const hitChanged = (ball?.freeBounceOrHitCount || 0) !== curAt.initialHitCount;
+        if (!ball || ball.mode !== 'free' || hitChanged || curAt.elapsed >= curAt.windowSec) {
+          this.activeShotAftertouch = null;
+        } else {
+          if (dt > 0 && input?.hasMove) {
+            ball.freeSpin = computeShotAftertouchSpinStep({
+              currentSpin: ball.freeSpin || 0,
+              moveX: input.moveX,
+              moveZ: input.moveZ,
+              hasMove: true,
+              launchHeading: curAt.launchHeading,
+              launchSpeed: curAt.launchSpeed,
+              maxShootSpeed: curAt.maxShootSpeed,
+              preferredFoot: m.preferredFoot,
+              technique: m.technique,
+              dt
+            });
+          }
+          curAt.elapsed += dt;
+        }
+      }
+    }
 
     const currentPose = ctrl.currentPose;
     const activePoseName = ctrl.transition ? ctrl.transition.toPose : currentPose;
@@ -2473,11 +2576,12 @@ export class PlayerController {
     let totalSpeed;
     const minPassSpeed = pCfg.passMinSpeed ?? 8.0;
     let maxPassSpeed = pCfg.passMaxSpeed ?? 25.0;
+    let maxShootSpeed = 40.0;
     if (isShoot) {
       kickSpeedKey = charge >= 0.45 ? 'H' : 'M';
       const maxTable = pCfg.shootMaxSpeedByStrength || [35.0, 37.5, 40.0, 42.5, 45.0];
-      const maxShoot = maxTable[Math.max(0, Math.min(maxTable.length - 1, m.strength - 1))] ?? 40.0;
-      totalSpeed = lerp(pCfg.shootMinSpeed ?? 10.0, maxShoot, charge);
+      maxShootSpeed = maxTable[Math.max(0, Math.min(maxTable.length - 1, m.strength - 1))] ?? 40.0;
+      totalSpeed = lerp(pCfg.shootMinSpeed ?? 10.0, maxShootSpeed, charge);
     } else {
       kickSpeedKey = charge >= 0.60 ? 'M' : 'L';
       const maxPassLow = pCfg.passMaxSpeed ?? 25.0;
@@ -2559,6 +2663,8 @@ export class PlayerController {
       isShoot,
       kickSpeedKey,
       totalSpeed: launchSpeed,
+      maxShootSpeed,
+      launchHeading,
       elevRad: launchElevRad,
       finalAimAngleRad,
       assisted,
@@ -2612,6 +2718,21 @@ export class PlayerController {
       freeLaunchSpin: params.freeLaunchSpin
     });
 
+    if (params.isShoot) {
+      this.activeShotAftertouch = {
+        phase: 'pending',
+        pendingElapsed: 0,
+        elapsed: 0,
+        windowSec: Math.max(0.08, Config.player?.shotAftertouchWindowSec ?? 0.35),
+        launchHeading: params.launchHeading,
+        launchSpeed: params.totalSpeed,
+        maxShootSpeed: params.maxShootSpeed,
+        initialHitCount: 0
+      };
+    } else {
+      this.activeShotAftertouch = null;
+    }
+
     this.lastKickSummary = {
       action: params.isShoot ? 'SHOOT (B)' : 'PASS (A)',
       variant: params.variant,
@@ -2652,6 +2773,21 @@ export class PlayerController {
     if (!started) return false;
 
     ball.captureForFirstTouch(m);
+
+    if (params.isShoot) {
+      this.activeShotAftertouch = {
+        phase: 'pending',
+        pendingElapsed: 0,
+        elapsed: 0,
+        windowSec: Math.max(0.08, Config.player?.shotAftertouchWindowSec ?? 0.35),
+        launchHeading: params.launchHeading,
+        launchSpeed: params.totalSpeed,
+        maxShootSpeed: params.maxShootSpeed,
+        initialHitCount: 0
+      };
+    } else {
+      this.activeShotAftertouch = null;
+    }
 
     this.lastKickSummary = {
       action: params.isShoot ? '1ST SHOOT (B)' : '1ST PASS (A)',

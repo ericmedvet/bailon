@@ -97,6 +97,7 @@ export class Ball {
     this.hasPrevFreePos = false;
     this.freeVelocity = new THREE.Vector3(0, 0, 0);
     this.freeSpin = 0; // Horizontal Magnus/side-spin angular turn rate (rad/s; + = CCW/left, - = CW/right)
+    this.freeBounceOrHitCount = 0; // Incremented on every turf bounce, goalpost/net hit, or wall rebound
     this.bounceAtFieldBounds = false;
     this.hasGoals = false;
     this.goalSides = [-1, 1];
@@ -180,6 +181,7 @@ export class Ball {
     this.hasPrevFreePos = false;
     this.freeVelocity.set(velocity.x, velocity.y, velocity.z);
     this.freeSpin = Number.isFinite(spin) ? spin : 0;
+    this.freeBounceOrHitCount = 0;
     this.hasPrevPos = false;
     this.#applyWorldTransform(this.freePosition, 0);
   }
@@ -1161,6 +1163,7 @@ export class Ball {
           this.freeVelocity.x *= bounceFriction;
           this.freeVelocity.z *= bounceFriction;
           this.freeSpin *= bounceSpinDamping;
+          this.freeBounceOrHitCount++;
         } else {
           this.freeVelocity.y = 0;
           const hSpeed = Math.hypot(this.freeVelocity.x, this.freeVelocity.z);
@@ -1189,6 +1192,7 @@ export class Ball {
         );
         if (goalHit) {
           this.freeSpin *= 0.25;
+          this.freeBounceOrHitCount++;
         }
         if (goalHit && this.onSoundEvent && !postSoundEmitted && goalHit.impactSpeed > 0.5) {
           postSoundEmitted = true;
