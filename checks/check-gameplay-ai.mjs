@@ -4747,4 +4747,212 @@ const halfW = 34.0;
   }
 }
 
+// 42. Defensive pressing improvements: B velocity-lead, tighter carrier CPA clearance, instant post-switch actuator tick & lead-aware Sw/D
+{
+  const fieldOpts = { fieldLength: 105, fieldWidth: 68 };
+  const halfL = 52.5;
+  const halfW = 34.0;
+
+  // (a) OffballAgentPlanner state B leads ~2.0 m ahead of a fast-running opposing carrier (5.5 m/s)
+  const bLeadPlanner = new OffballAgentPlanner();
+  const carrierNorm = { u: 0.0, v: 0.0 };
+  const planFast = bLeadPlanner.observeAndPlan({
+    ballNorm: carrierNorm,
+    ballVelNorm: { u: 0, v: 0 },
+    hasTeamPossession: false,
+    ballCarrierNorm: carrierNorm,
+    formationId: '4-4-2',
+    roleCode: 'CM_L',
+    isGk: false,
+    selfId: 'A_CM',
+    selfNorm: { u: -0.10, v: 0.04 }, // ~5.3 m in front of carrier moving toward own goal (-u)
+    teammates: [{ id: 'A_CM', posNorm: { u: -0.10, v: 0.04 }, isGk: false }],
+    opponents: [{ id: 'B_ST', posNorm: carrierNorm, velNorm: { u: -5.5, v: 0 }, speed: 5.5, isGk: false }]
+  }, fieldOpts);
+  assert.equal(bLeadPlanner.stateCode, 'B');
+  const leadU = planFast.targetNorm.u * halfL;
+  assert.ok(leadU <= -1.6 && leadU >= -2.2, `State B must target ~2.0 m ahead of 5.5 m/s carrier (-u), got ${leadU.toFixed(2)} m`);
+
+  // Stationary carrier -> B targets exact carrier position (zero lead)
+  const planStill = bLeadPlanner.observeAndPlan({
+    ballNorm: carrierNorm,
+    ballVelNorm: { u: 0, v: 0 },
+    hasTeamPossession: false,
+    ballCarrierNorm: carrierNorm,
+    formationId: '4-4-2',
+    roleCode: 'CM_L',
+    isGk: false,
+    selfId: 'A_CM',
+    selfNorm: { u: -0.10, v: 0.04 },
+    teammates: [{ id: 'A_CM', posNorm: { u: -0.10, v: 0.04 }, isGk: false }],
+    opponents: [{ id: 'B_ST', posNorm: carrierNorm, velNorm: { u: 0, v: 0 }, speed: 0, isGk: false }]
+  }, fieldOpts);
+  assert.ok(Math.abs(planStill.targetNorm.u * halfL) < 0.05, 'Stationary carrier must have zero B velocity lead');
+
+  // (b) buildMoverObstaclesNorm applies tighter 0.65 m clearance specifically to carrierObstacleId
+  const obsTight = buildMoverObstaclesNorm({
+    selfId: 'A_CM',
+    teammatesWorld: [],
+    opponentsWorld: [
+      { id: 'B_ST', x: 0, z: 0, vx: -5.0, vz: 0 },
+      { id: 'B_W',  x: 2, z: 3, vx: 0, vz: 0 }
+    ],
+    carrierObstacleId: 'B_ST',
+    carrierClearance: 0.65,
+    teamSide: 1,
+    fieldLength: 105,
+    fieldWidth: 68,
+    goalSides: []
+  });
+  assert.equal(obsTight[0].radius, 0.65, 'Carrier obstacle must carry tightened 0.65 m clearance in B/C');
+  assert.equal(obsTight[1].radius, undefined, 'Non-carrier obstacle must retain default player clearance');
+
+  // (c) CpuGamer switches immediately to a defender IN FRONT of a running carrier when active defender is beaten behind,
+  //     AND immediately evaluates Tk/Ch on the exact switch frame (zero post-switch stall even at 1★!)
+  const cpuSw = new CpuGamer(1); // slowest 1★ actuator (0.50 s period!) to prove zero post-switch freeze
+  cpuSw.reset(false);
+  const swObs1 = {
+    teamSide: 1,
+    hasTeamPossession: false,
+    teamHasBallControl: false,
+    activeHasBall: false,
+    restartLocked: false,
+    ballPos: { x: 0, y: 0.11, z: 0 },
+    ballVel: { x: 0, y: 0, z: 0 },
+    ballCarrierId: 'B_ST',
+    ballCarrierPos: { x: 0, z: 0 },
+    activePlayer: {
+      id: 'A_BEATEN', x: 2.2, z: 0, heading: -Math.PI * 0.5, facing: -Math.PI * 0.5,
+      speed: 5.0, height: 1.80, preferredFoot: 'right', technique: 3, agility: 3, isGk: false, sprintSpeed: 6.0
+    },
+    teammates: [
+      { id: 'A_BEATEN', x: 2.2, z: 0, vx: -5.0, vz: 0, isGk: false },
+      { id: 'A_FRONT',  x: -2.0, z: 0.3, vx: 1.0, vz: 0, isGk: false }
+    ],
+    opponents: [
+      { id: 'B_ST', x: 0, z: 0, vx: -5.5, vz: 0, heading: -Math.PI * 0.5, isGk: false }
+    ],
+    fieldLength: 105,
+    fieldWidth: 68
+  };
+  const outSw = cpuSw.step(0.016, swObs1);
+  assert.equal(cpuSw.actuatorCode, 'Sw', 'CpuGamer must promptly switch from beaten trailing defender to teammate in front of running carrier');
+  assert.equal(outSw.switchPlayer, true);
+
+  // Next frame (dt = 0.016 << 0.50 s 1★ actPeriod!): activePlayer is now A_FRONT right in front of B_ST -> must act IMMEDIATELY (Tk or Ch, NOT frozen!)
+  const swObs2 = {
+    ...swObs1,
+    activePlayer: {
+      id: 'A_FRONT', x: -1.35, z: 0.25, heading: Math.PI * 0.5, facing: Math.PI * 0.5,
+      speed: 2.0, height: 1.80, preferredFoot: 'right', technique: 3, agility: 3, isGk: false, sprintSpeed: 6.0
+    }
+  };
+  const outAfterSw = cpuSw.step(0.016, swObs2);
+  assert.ok(
+    cpuSw.actuatorCode === 'Tk' || cpuSw.actuatorCode === 'Ch',
+    `Newly switched defender must evaluate Tk/Ch on the EXACT switch frame (no freeze!), got ${cpuSw.actuatorCode}`
+  );
+  assert.ok(outAfterSw.hasMove || outAfterSw.pass, 'Newly switched defender must immediately move or tackle (zero post-switch stall)');
+
+  // (d) selectManualSwitchPlayer prefers defender in front of a fast running carrier over a beaten chaser slightly closer behind
+  const crowdSquad = [
+    { id: 'BEATEN', x: 2.0, z: 0, vx: -4.0, vz: 0 },
+    { id: 'IN_FRONT', x: -2.5, z: 0, vx: 0, vz: 0 }
+  ];
+  const picked = selectManualSwitchPlayer({ x: 0, z: 0 }, crowdSquad, {
+    activePlayerId: null,
+    teamHasBallControl: false,
+    ballVel: { x: -5.5, z: 0 }
+  });
+  assert.equal(picked?.id, 'IN_FRONT', 'Manual switch D must pick defender in front of fast carrier over beaten trailing defender');
+
+  // (e) Standing Tackle (A) & Slide Tackle (B) must fire IMMEDIATELY from lateral/backward omni-gaits
+  //     (JL/JR/JB/WL/WR/WB) and preempt in-progress locomotion transitions with zero pop!
+  const dM = computeBodyDimensions({ totalHeight: 'M', hipRatio: 'M', shoulderWidth: 'M', pelvisWidth: 'M' });
+  const omniCtrl = new DynamicPoseController('joggingLeft');
+  omniCtrl.setBodyDimensions(dM);
+  const omniActor = {
+    poseController: omniCtrl, facing: Math.PI * 0.5, heading: Math.PI,
+    preferredFoot: 'right', strength: 3, technique: 3, speed: 3, stamina: 3, agility: 3,
+    dimensions: dM, spawnConfig: { id: 'OMNI_TK' }, rootPosition: { x: 0, y: 0, z: 0 }
+  };
+  const omniPc = new PlayerController(omniActor);
+  omniPc.update(0.016, { moveX: 1, moveZ: 0, hasMove: true, pass: true, shoot: false, sprint: false }, false, null);
+  assert.equal(omniCtrl.transition?.customCurve, 'standingTackle', 'Pressing A in joggingLeft (from state C) must immediately launch standing tackle TK');
+  const stTk = omniCtrl.update(0.05);
+  assert.ok(Number.isFinite(stTk.pelvisOffsetY) && Number.isFinite(stTk.rightHipPitch), 'Omni-launched TK must remain finite');
+
+  const omniSlideCtrl = new DynamicPoseController('joggingBack');
+  omniSlideCtrl.setBodyDimensions(dM);
+  omniSlideCtrl.requestPose('jogging'); // in-progress JB -> J transition!
+  omniSlideCtrl.update(0.05);
+  const omniSlideActor = {
+    poseController: omniSlideCtrl, facing: Math.PI * 0.5, heading: -Math.PI * 0.5,
+    preferredFoot: 'right', strength: 3, technique: 3, speed: 3, stamina: 3, agility: 3,
+    dimensions: dM, spawnConfig: { id: 'OMNI_SL' }, rootPosition: { x: 0, y: 0, z: 0 }
+  };
+  const omniSlidePc = new PlayerController(omniSlideActor);
+  omniSlidePc.update(0.016, { moveX: 1, moveZ: 0, hasMove: true, pass: false, shoot: true, sprint: false }, false, null);
+  assert.equal(omniSlideCtrl.transition?.variant, 'slide', 'Pressing B mid-transition JB->J must immediately preempt into slide tackle TS');
+
+  // (f) CpuGamer Tk uses body FACING (not sideways heading in JL/JR/JB) & 0.22 s head-on lookahead!
+  const cpuOmniTk = new CpuGamer(4);
+  cpuOmniTk.reset(false);
+  const outOmniTk = cpuOmniTk.step(0.016, {
+    teamSide: 1,
+    hasTeamPossession: false,
+    teamHasBallControl: false,
+    activeHasBall: false,
+    restartLocked: false,
+    ballPos: { x: 1.9, y: 0.11, z: 0 },
+    ballVel: { x: 0, y: 0, z: 0 },
+    ballCarrierId: 'B_ST',
+    ballCarrierPos: { x: 1.9, z: 0 },
+    activePlayer: {
+      id: 'A_CB', x: 0, z: 0,
+      facing: Math.PI * 0.5,   // body faces +X directly toward carrier!
+      heading: Math.PI,        // moving sideways in JL/JR -> heading rotated 90 deg!
+      vx: 0, vz: -3.0, speed: 3.0,
+      height: 1.80, preferredFoot: 'right', technique: 3, agility: 4, isGk: false, sprintSpeed: 6.0
+    },
+    teammates: [{ id: 'A_CB', x: 0, z: 0, vx: 0, vz: -3.0, isGk: false }],
+    opponents: [{ id: 'B_ST', x: 1.9, z: 0, vx: -5.5, vz: 0, heading: -Math.PI * 0.5, isGk: false }],
+    fieldLength: 105,
+    fieldWidth: 68
+  });
+  assert.equal(cpuOmniTk.actuatorCode, 'Tk', 'CpuGamer must fire Tk using body facing & 0.22s head-on lookahead even when defender was shuffling sideways in JL/JR');
+  assert.equal(outOmniTk.pass, true);
+
+  // (g) State C stay-hysteresis holds coverage down to s = 0.4 m instead of dropping out at s < 1.5 m
+  const cHystPlanner = new OffballAgentPlanner();
+  const cBaseObs = {
+    ballNorm: { u: -0.20, v: 0.0 },
+    ballVelNorm: { u: 0, v: 0 },
+    hasTeamPossession: false,
+    ballCarrierNorm: { u: -0.20, v: 0.0 },
+    formationId: '4-4-2', roleCode: 'CB_L', isGk: false, selfId: 'A_CB',
+    opponents: [{ id: 'B_ST', posNorm: { u: -0.20, v: 0.0 }, velNorm: { u: -4.5, v: 0 }, speed: 4.5, isGk: false }]
+  };
+  // Enter C at s = 4.0 m ahead of carrier (another teammate A_CM is closer in B)
+  cHystPlanner.observeAndPlan({
+    ...cBaseObs,
+    selfNorm: { u: (-0.20 * halfL - 4.0) / halfL, v: 0.0 },
+    teammates: [
+      { id: 'A_CM', posNorm: { u: (-0.20 * halfL + 1.2) / halfL, v: 0.0 }, isGk: false },
+      { id: 'A_CB', posNorm: { u: (-0.20 * halfL - 4.0) / halfL, v: 0.0 }, isGk: false }
+    ]
+  }, fieldOpts);
+  assert.equal(cHystPlanner.stateCode, 'C');
+  // Carrier closes to s = 0.6 m (< 1.5 m) -> A_CB must STAY in C (not drop coverage!)
+  cHystPlanner.observeAndPlan({
+    ...cBaseObs,
+    selfNorm: { u: (-0.20 * halfL - 0.6) / halfL, v: 0.0 },
+    teammates: [
+      { id: 'A_CM', posNorm: { u: (-0.20 * halfL + 0.3) / halfL, v: 0.0 }, isGk: false },
+      { id: 'A_CB', posNorm: { u: (-0.20 * halfL - 0.6) / halfL, v: 0.0 }, isGk: false }
+    ]
+  }, fieldOpts);
+  assert.equal(cHystPlanner.stateCode, 'C', 'State C stay-hysteresis must retain coverage down to s = 0.2 m instead of dropping at 1.5 m');
+}
+
 console.log('[PASS] Gameplay, ParamRegistry, goal physics & OffballAgent/CpuGamer/MatchRules/Tackle/Formations unit tests OK');

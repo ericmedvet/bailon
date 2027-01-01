@@ -761,6 +761,12 @@ export function selectManualSwitchPlayer(
   const bz = ballPos?.z || 0;
   const bvx = ballVel?.x || 0;
   const bvz = ballVel?.z || 0;
+  const bSpd = Math.hypot(bvx, bvz);
+  // Lead the ranking reference slightly ahead (~1.5 m) along a moving ball/carrier's velocity so
+  // pressing D in traffic prefers a defender positioned IN FRONT of the runner over a beaten chaser behind.
+  const lead = bSpd >= 1.2 ? Math.min(1.5, bSpd * 0.28) : 0;
+  const refX = bSpd >= 1.2 ? (bx + (bvx / bSpd) * lead) : bx;
+  const refZ = bSpd >= 1.2 ? (bz + (bvz / bSpd) * lead) : bz;
 
   const ranked = list
     .map((tm, idx) => {
@@ -768,7 +774,7 @@ export function selectManualSwitchPlayer(
       const pz = tm.z ?? tm.pos?.z ?? 0;
       const pvx = tm.vx ?? tm.vel?.x ?? 0;
       const pvz = tm.vz ?? tm.vel?.z ?? 0;
-      return { tm, px, pz, pvx, pvz, dist: Math.hypot(px - bx, pz - bz), idx };
+      return { tm, px, pz, pvx, pvz, dist: Math.hypot(px - refX, pz - refZ), idx };
     })
     .sort((a, b) => (a.dist - b.dist) || (a.idx - b.idx));
 
@@ -2090,9 +2096,52 @@ export class PlayerController {
       );
 
       // Standing Tackle (A out of possession, NOT receiving a free ball in first-touch window):
-      // Option 1: fires immediately on press when idle (using stickHeading - m.heading vs ±sideDeltaDeg
-      // to select right/left/natural leg), or buffers cleanly if another transition is finishing.
+      // Option 1: fires immediately on press — including from lateral/backward omni-gaits
+      // (WL/WR/WB/JL/JR/JB) and by cleanly preempting in-progress upright locomotion transitions
+      // via `overrideFromState` (zero visual pop, identical for human-gamer and cpu-gamer!).
       const allowTackle = options?.allowTackle !== false;
+      const TACKLE_ORIGIN_MAP = {
+        standing: 'standing',
+        walking: 'walking',
+        walkingLeft: 'walking',
+        walkingRight: 'walking',
+        walkingBack: 'walking',
+        jogging: 'jogging',
+        joggingLeft: 'jogging',
+        joggingRight: 'jogging',
+        joggingBack: 'jogging',
+        running: 'running',
+        runningCall: 'running'
+      };
+      const BLOCKED_PREEMPT_CURVES = new Set([
+        'standingTackle', 'fallToGroundBack', 'fallToGroundFront', 'stumbleToStand',
+        'releaseBall', 'firstTouchKick', 'firstTouchRunKick', 'gkDive', 'gkRiseFromCurled',
+        'hurdleHop', 'kneelFromStanding', 'standUpFromKneeling'
+      ]);
+      const prepareUprightTackleOrigin = () => {
+        if (ctrl.isTransitioning()) {
+          const tr = ctrl.transition;
+          if (!tr || BLOCKED_PREEMPT_CURVES.has(tr.customCurve)) return null;
+          if (Config.poses[tr.fromPose]?.hasBall || Config.poses[tr.toPose]?.hasBall) return null;
+          const mappedTo = TACKLE_ORIGIN_MAP[tr.toPose];
+          const mappedFrom = TACKLE_ORIGIN_MAP[tr.fromPose];
+          const originPose = mappedTo || mappedFrom;
+          if (!originPose) return null;
+          const overrideFromState = ctrl.update(0);
+          ctrl.currentPose = originPose;
+          ctrl.phase = tr.livePhase ?? tr.fromPhase ?? 0;
+          ctrl.transition = null;
+          return { originPose, overrideFromState };
+        }
+        const originPose = TACKLE_ORIGIN_MAP[currentPose];
+        if (!originPose) return null;
+        if (originPose !== currentPose) {
+          const overrideFromState = ctrl.update(0);
+          ctrl.currentPose = originPose;
+          return { originPose, overrideFromState };
+        }
+        return { originPose, overrideFromState: null };
+      };
       const resolveTackleSide = () => {
         if (!input.hasMove) return m.preferredFoot;
         const stickHeading = Math.atan2(input.moveX, input.moveZ);
@@ -2103,25 +2152,55 @@ export class PlayerController {
         return m.preferredFoot;
       };
       const tryStartTackle = () => {
-        const targetPose = currentPose === 'standing' ? 'standing' : 'walking';
-        if (!canFirstTouchNow || ctrl.isTransitioning()) return false;
-        const trCfg = Config.transitions[`${currentPose}->${targetPose}`];
-        if (!trCfg?.tackleVariant) return false;
+        const prevPose = ctrl.currentPose;
+        const prevPhase = ctrl.phase;
+        const prevTr = ctrl.transition;
+        const prep = prepareUprightTackleOrigin();
+        if (!prep) return false;
+        const targetPose = prep.originPose === 'standing' ? 'standing' : 'walking';
+        const trCfg = Config.transitions[`${prep.originPose}->${targetPose}`];
+        if (!trCfg?.tackleVariant) {
+          ctrl.currentPose = prevPose;
+          ctrl.phase = prevPhase;
+          ctrl.transition = prevTr;
+          return false;
+        }
         const side = resolveTackleSide();
-        const started = ctrl.requestPose(targetPose, { variant: 'tackle', tackleSide: side });
+        const opts = { variant: 'tackle', tackleSide: side };
+        if (prep.overrideFromState) opts.overrideFromState = prep.overrideFromState;
+        const started = ctrl.requestPose(targetPose, opts);
         if (started) {
           this.passLatchUntilRelease = true;
+        } else {
+          ctrl.currentPose = prevPose;
+          ctrl.phase = prevPhase;
+          ctrl.transition = prevTr;
         }
         return started;
       };
 
       const tryStartSlideTackle = () => {
-        if (!canFirstTouchNow || ctrl.isTransitioning()) return false;
-        const trCfg = Config.transitions[`${currentPose}->groundBack`];
-        if (!trCfg?.variants?.slide) return false;
-        const started = ctrl.requestPose('groundBack', { variant: 'slide' });
+        const prevPose = ctrl.currentPose;
+        const prevPhase = ctrl.phase;
+        const prevTr = ctrl.transition;
+        const prep = prepareUprightTackleOrigin();
+        if (!prep) return false;
+        const trCfg = Config.transitions[`${prep.originPose}->groundBack`];
+        if (!trCfg?.variants?.slide) {
+          ctrl.currentPose = prevPose;
+          ctrl.phase = prevPhase;
+          ctrl.transition = prevTr;
+          return false;
+        }
+        const opts = { variant: 'slide' };
+        if (prep.overrideFromState) opts.overrideFromState = prep.overrideFromState;
+        const started = ctrl.requestPose('groundBack', opts);
         if (started) {
           this.shootLatchUntilRelease = true;
+        } else {
+          ctrl.currentPose = prevPose;
+          ctrl.phase = prevPhase;
+          ctrl.transition = prevTr;
         }
         return started;
       };
@@ -2130,15 +2209,13 @@ export class PlayerController {
         this.pendingTackle.remaining -= dt;
         if (!allowTackle || isTackling || isSliding || inFirstTouchWindow || this.pendingTackle.remaining <= 0) {
           this.pendingTackle = null;
-        } else if (!ctrl.isTransitioning()) {
+        } else if (tryStartTackle()) {
           this.pendingTackle = null;
-          if (tryStartTackle()) {
-            this.chargeAction = null;
-            this.chargeMode = null;
-            this.chargeLevel = 0;
-            this.firstTouchAimLocked = false;
-            return;
-          }
+          this.chargeAction = null;
+          this.chargeMode = null;
+          this.chargeLevel = 0;
+          this.firstTouchAimLocked = false;
+          return;
         }
       }
 
@@ -2146,15 +2223,13 @@ export class PlayerController {
         this.pendingSlideTackle.remaining -= dt;
         if (!allowTackle || isTackling || isSliding || inFirstTouchWindow || this.pendingSlideTackle.remaining <= 0) {
           this.pendingSlideTackle = null;
-        } else if (!ctrl.isTransitioning()) {
+        } else if (tryStartSlideTackle()) {
           this.pendingSlideTackle = null;
-          if (tryStartSlideTackle()) {
-            this.chargeAction = null;
-            this.chargeMode = null;
-            this.chargeLevel = 0;
-            this.firstTouchAimLocked = false;
-            return;
-          }
+          this.chargeAction = null;
+          this.chargeMode = null;
+          this.chargeLevel = 0;
+          this.firstTouchAimLocked = false;
+          return;
         }
       }
 
@@ -2168,15 +2243,12 @@ export class PlayerController {
         this.tackleCooldown <= 0 &&
         !inFirstTouchWindow
       ) {
-        if (!ctrl.isTransitioning()) {
-          if (tryStartTackle()) return;
-        } else {
-          this.pendingTackle = { remaining: Config.tackle?.bufferSec ?? 0.25 };
-        }
+        if (tryStartTackle()) return;
+        this.pendingTackle = { remaining: Config.tackle?.bufferSec ?? 0.25 };
       }
 
       // Slide Tackle (B out of possession, NOT receiving a free ball in first-touch window):
-      // Always uses preferredFoot along current heading (S/W/J/R -> GB, variant 'slide').
+      // Always uses preferredFoot along current heading (S/W/J/R & omni gaits -> GB, variant 'slide').
       if (
         allowTackle &&
         shootPressed &&
@@ -2187,11 +2259,8 @@ export class PlayerController {
         this.slideTackleCooldown <= 0 &&
         !inFirstTouchWindow
       ) {
-        if (!ctrl.isTransitioning()) {
-          if (tryStartSlideTackle()) return;
-        } else {
-          this.pendingSlideTackle = { remaining: Config.slideTackle?.bufferSec ?? 0.25 };
-        }
+        if (tryStartSlideTackle()) return;
+        this.pendingSlideTackle = { remaining: Config.slideTackle?.bufferSec ?? 0.25 };
       }
 
       if (!this.chargeAction && !isTackling && !isSliding && (wantsPass || wantsShoot)) {

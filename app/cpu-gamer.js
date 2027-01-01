@@ -2115,20 +2115,50 @@ export class CpuGamerActuator {
 
     const activeDistToBall = Math.hypot(obs.ballPos.x - active.x, obs.ballPos.z - active.z);
 
-    // 1. Check if a closer outfield teammate should take over via manual switch (D)
+    // 1. Check if a better-positioned outfield teammate should take over via manual switch (D):
+    //    uses a velocity-lead reference point (~1.8 m ahead of a moving carrier) and penalizes a
+    //    defender already beaten behind a running carrier (+1.6 m) so CPU switches promptly to a
+    //    teammate standing IN FRONT of the carrier with time to execute Tk/Ch!
     const switchMargin = Math.max(0.5, cCfg.pressSwitchMargin ?? 2.5);
     if (!obs.teamHasBallControl && this.switchCooldownRemaining <= 0) {
-      let closestDist = Infinity;
+      let refX = obs.ballPos.x;
+      let refZ = obs.ballPos.z;
+      let carrierMoving = false;
+      let cFwdX = 0;
+      let cFwdZ = 0;
+      if (oppCarrier) {
+        const cVx = Number(oppCarrier.vx) || 0;
+        const cVz = Number(oppCarrier.vz) || 0;
+        const cSpd = Math.hypot(cVx, cVz);
+        if (cSpd >= 1.2) {
+          carrierMoving = true;
+          cFwdX = cVx / cSpd;
+          cFwdZ = cVz / cSpd;
+          const lead = Math.min(1.8, cSpd * 0.32);
+          refX = Math.max(-halfL, Math.min(halfL, oppCarrier.x + cFwdX * lead));
+          refZ = Math.max(-halfW, Math.min(halfW, oppCarrier.z + cFwdZ * lead));
+        }
+      }
+      const evalSwitchCost = (p) => {
+        let cost = Math.hypot(refX - p.x, refZ - p.z);
+        if (carrierMoving && oppCarrier) {
+          const along = (p.x - oppCarrier.x) * cFwdX + (p.z - oppCarrier.z) * cFwdZ;
+          if (along < -0.5) cost += 1.6; // beaten behind running carrier
+        }
+        return cost;
+      };
+      const activeSwitchCost = evalSwitchCost(active);
+      let closestCost = Infinity;
       let closestId = null;
       for (const tm of obs.teammates) {
         if (tm.isGk) continue;
-        const d = Math.hypot(obs.ballPos.x - tm.x, obs.ballPos.z - tm.z);
-        if (d < closestDist) {
-          closestDist = d;
+        const cost = evalSwitchCost(tm);
+        if (cost < closestCost) {
+          closestCost = cost;
           closestId = tm.id;
         }
       }
-      if (closestId && closestId !== active.id && (activeDistToBall - closestDist) >= switchMargin) {
+      if (closestId && closestId !== active.id && (activeSwitchCost - closestCost) >= switchMargin) {
         this.state = CPU_GAMER_ACTUATOR_STATES.SWITCH.id;
         this.switchCooldownRemaining = Math.max(0.2, cCfg.pressSwitchCooldown ?? 0.55);
         const dx = chaseTarget.x - active.x;
@@ -2163,13 +2193,16 @@ export class CpuGamerActuator {
         const fwdReach = tCfg.footForwardReach ?? 0.68;
         const latReach = tCfg.footLateralReach ?? 0.30;
 
-        // Evaluate both instantaneous position (t=0) and strike-entry lookahead (t=0.10 s) so
-        // mid-skill actuators (e.g. 3★ at 3.75 Hz = 267 ms ticks) do not skip past the strike window!
-        const sinH = Math.sin(active.heading || 0);
-        const cosH = Math.cos(active.heading || 0);
+        // Evaluate instantaneous (t=0), strike-entry (t=0.11 s), and strike-peak (t=0.22 s) lookaheads
+        // using body FACING for lunge foot projection (crucial when defender was in lateral/back JL/JR/JB!)
+        // and travel HEADING for motion extrapolation so fast head-on 5.5 m/s runners are tackled in time.
+        const aFacing = typeof active.facing === 'number' ? active.facing : (active.heading || 0);
+        const aHeading = typeof active.heading === 'number' ? active.heading : aFacing;
+        const sinF = Math.sin(aFacing);
+        const cosF = Math.cos(aFacing);
         const aSpd = Math.abs(Number(active.speed) || 0);
-        const aVx = Number.isFinite(active.vx) ? active.vx : (sinH * aSpd);
-        const aVz = Number.isFinite(active.vz) ? active.vz : (cosH * aSpd);
+        const aVx = Number.isFinite(active.vx) ? active.vx : (Math.sin(aHeading) * aSpd);
+        const aVz = Number.isFinite(active.vz) ? active.vz : (Math.cos(aHeading) * aSpd);
         const cVx = Number(carrier.vx) || 0;
         const cVz = Number(carrier.vz) || 0;
         const cHead = typeof carrier.heading === 'number'
@@ -2179,14 +2212,25 @@ export class CpuGamerActuator {
         const cFwdZ = Math.cos(cHead);
 
         const distNow = Math.hypot(carrier.x - active.x, carrier.z - active.z);
-        const leadT = 0.10;
-        const predAx = active.x + aVx * leadT;
-        const predAz = active.z + aVz * leadT;
-        const predCx = carrier.x + cVx * leadT;
-        const predCz = carrier.z + cVz * leadT;
-        const distPred = Math.hypot(predCx - predAx, predCz - predAz);
+        const leadT1 = 0.10;
+        const leadT2 = 0.20;
+        // During TK, the carrier keeps moving at (cVx, cVz) while the tackler decelerates into the
+        // standing lunge (~0.45x approach velocity) — prevents false long-range Tk whiffs from 2.6 m away!
+        const predAx1 = active.x + aVx * leadT1 * 0.65;
+        const predAz1 = active.z + aVz * leadT1 * 0.65;
+        const predCx1 = carrier.x + cVx * leadT1;
+        const predCz1 = carrier.z + cVz * leadT1;
+        const predAx2 = active.x + aVx * leadT2 * 0.45;
+        const predAz2 = active.z + aVz * leadT2 * 0.45;
+        const predCx2 = carrier.x + cVx * leadT2;
+        const predCz2 = carrier.z + cVz * leadT2;
+        const minDistSample = Math.min(
+          distNow,
+          Math.hypot(predCx1 - predAx1, predCz1 - predAz1),
+          Math.hypot(predCx2 - predAx2, predCz2 - predAz2)
+        );
 
-        if (Math.min(distNow, distPred) <= fwdReach + reachR + 0.35) {
+        if (minDistSample <= fwdReach + reachR + 1.05) {
           // Skill-scaled discipline aligned with raised rear-foul thresholds:
           // 5★ waits for clean legal angle/sAdv; 1★ lunges more recklessly
           const sk = Math.max(1, Math.min(5, Number(skillRating) || 3));
@@ -2200,7 +2244,8 @@ export class CpuGamerActuator {
 
           const samples = [
             { ax: active.x, az: active.z, cx: carrier.x, cz: carrier.z, bx: obs.ballPos.x, bz: obs.ballPos.z },
-            { ax: predAx,   az: predAz,   cx: predCx,    cz: predCz,    bx: obs.ballPos.x + cVx * leadT, bz: obs.ballPos.z + cVz * leadT }
+            { ax: predAx1,  az: predAz1,  cx: predCx1,   cz: predCz1,   bx: obs.ballPos.x + cVx * leadT1, bz: obs.ballPos.z + cVz * leadT1 },
+            { ax: predAx2,  az: predAz2,  cx: predCx2,   cz: predCz2,   bx: obs.ballPos.x + cVx * leadT2, bz: obs.ballPos.z + cVz * leadT2 }
           ];
 
           for (const smp of samples) {
@@ -2215,8 +2260,8 @@ export class CpuGamerActuator {
 
             for (const side of ['right', 'left']) {
               const sideSign = side === 'left' ? 1 : -1;
-              const footX = smp.ax + sinH * fwdReach + cosH * latReach * sideSign;
-              const footZ = smp.az + cosH * fwdReach - sinH * latReach * sideSign;
+              const footX = smp.ax + sinF * fwdReach + cosF * latReach * sideSign;
+              const footZ = smp.az + cosF * fwdReach - sinF * latReach * sideSign;
               const dBody = Math.hypot(footX - smp.cx, footZ - smp.cz);
               const dBall = Math.hypot(footX - smp.bx, footZ - smp.bz);
               if (Math.min(dBody, dBall) > reachR * 0.96) continue;
@@ -2235,11 +2280,11 @@ export class CpuGamerActuator {
           if (bestSide) {
             this.state = CPU_GAMER_ACTUATOR_STATES.TACKLE.id;
             this.tackleCooldownRemaining = 0.65;
-            // Emit exact Option 1 stick angle selecting bestSide (0° for natural foot, ±28° for explicit R/L)
+            // Emit exact Option 1 stick angle selecting bestSide relative to body facing
             const sideOffsetRad = bestSide === natFoot
               ? 0
               : (bestSide === 'left' ? (28 * Math.PI) / 180 : -(28 * Math.PI) / 180);
-            const aimAngle = (active.heading || 0) + sideOffsetRad;
+            const aimAngle = aFacing + sideOffsetRad;
             const aimX = Math.sin(aimAngle);
             const aimZ = Math.cos(aimAngle);
 
@@ -2573,6 +2618,7 @@ export class CpuGamer {
       this.mover.reset();
       this.presser.cancelPress();
       this.actuator.passCooldownRemaining = 0;
+      this._actuatorAccum = Infinity; // Immediate actuator evaluation on switch (prevents post-switch defender stall!)
       this._moverAccum = Infinity;
     }
 

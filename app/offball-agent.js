@@ -1354,10 +1354,41 @@ export class OffballAgentPlanner {
         if (blockActive) {
           this.state = OFFBALL_PLANNER_STATES.BLOCK.id;
           this.markedOpponentId = null;
+
+          // Lead target up to ~2.0 m ahead of a fast-running opposing ball carrier so the pressing
+          // defender steps squarely IN FRONT of their running line instead of arriving behind them.
+          let targetU = cu;
+          let targetV = cv;
+          let carrier = null;
+          let bestCarrierDist = 1.35;
+          for (const opp of (opponents || [])) {
+            const d = Math.hypot(opp.posNorm.u * halfL - cu, opp.posNorm.v * halfW - cv);
+            if (d < bestCarrierDist) {
+              bestCarrierDist = d;
+              carrier = opp;
+            }
+          }
+          if (carrier?.velNorm) {
+            const cVu = carrier.velNorm.u || 0;
+            const cVv = carrier.velNorm.v || 0;
+            const cSpeed = Math.hypot(cVu, cVv);
+            if (cSpeed >= 1.2) {
+              const speedFrac = Math.max(0, Math.min(1, (cSpeed - 1.2) / 4.3));
+              const baseLead = 2.0 * speedFrac;
+              const selfDist = resolvedSelfNorm
+                ? Math.hypot(resolvedSelfNorm.u * halfL - cu, resolvedSelfNorm.v * halfW - cv)
+                : 10.0;
+              const distFade = Math.max(0.25, Math.min(1.0, (selfDist - 0.6) / 1.9));
+              const leadDist = baseLead * distFade;
+              targetU = cu + (cVu / cSpeed) * leadDist;
+              targetV = cv + (cVv / cSpeed) * leadDist;
+            }
+          }
+
           return {
             targetNorm: {
-              u: clampNormCoord(ballCarrierNorm.u),
-              v: clampNormCoord(ballCarrierNorm.v)
+              u: clampNormCoord(targetU / halfL),
+              v: clampNormCoord(targetV / halfW)
             },
             urgent: true,
             facingDirNorm: null,
@@ -1572,15 +1603,17 @@ export class OffballAgentPlanner {
     const depthWeight = Math.max(0.0, oCfg.closeDepthWeight ?? 0.35);
 
     let best = null;
+    const minCloseS = wasClosing ? 0.2 : 1.5;
     for (const tm of outfieldTeammates) {
       if (blockExcludedIds && blockExcludedIds.has(tm.id)) continue;
       const pu = tm.posNorm.u * halfL;
       const pv = tm.posNorm.v * halfW;
       const dx = pu - cu;
       const dz = pv - cv;
-      // Longitudinal projection s along carrier -> own goal segment
+      // Longitudinal projection s along carrier -> own goal segment (stay hysteresis down to 0.2 m
+      // so the closing defender never drops coverage and turns away right at 1.5 m from the carrier!)
       const s = dx * dirGU + dz * dirGV;
-      if (s < 1.5 || s > segLen - 1.0) continue;
+      if (s < minCloseS || s > segLen - 1.0) continue;
 
       const dPerp = Math.abs(dx * (-dirGV) + dz * dirGU);
       if (dPerp > maxCorridor) continue;
@@ -1651,6 +1684,8 @@ export function buildMoverObstaclesNorm({
   teammatesWorld = [],
   opponentsWorld = [],
   excludeObstacleId = null,
+  carrierObstacleId = null,
+  carrierClearance = null,
   teamSide = 1,
   fieldLength = Config.fullField.length,
   fieldWidth = Config.fullField.width,
@@ -1663,11 +1698,15 @@ export function buildMoverObstaclesNorm({
     if (!wp) return;
     const vx = Number.isFinite(p.vx) ? p.vx : 0;
     const vz = Number.isFinite(p.vz) ? p.vz : 0;
-    obstacles.push({
+    const obs = {
       posNorm: worldToTeamNormalized(wp, teamSide, fieldLength, fieldWidth, false),
       velNorm: { u: teamSide * vx, v: teamSide * vz },
       isGoalpost: false
-    });
+    };
+    if (carrierObstacleId && p.id === carrierObstacleId && Number.isFinite(carrierClearance)) {
+      obs.radius = carrierClearance;
+    }
+    obstacles.push(obs);
   };
   for (const tm of teammatesWorld) pushPlayer(tm);
   for (const opp of opponentsWorld) pushPlayer(opp);
@@ -2356,13 +2395,41 @@ export class OffballAgent {
       const selfHeadingNorm = teamSide >= 0
         ? wrapOffballAngle(effWorldAngle)
         : wrapOffballAngle(effWorldAngle + Math.PI);
+      // In defensive pressing states B and C, tighten CPA clearance around the opposing ball carrier
+      // (0.65 m instead of 1.05 m) so off-ball defenders stay tight inside tackle range without opening
+      // a wide lane for the carrier while still avoiding unintended violent head-on body collisions.
+      let carrierObstacleId = null;
+      let carrierClearance = null;
+      if (
+        !isGk &&
+        ballCarrierWorldPos &&
+        (this.planner.state === OFFBALL_PLANNER_STATES.BLOCK.id ||
+          this.planner.state === OFFBALL_PLANNER_STATES.CLOSE.id)
+      ) {
+        let bestD = 1.25;
+        for (const opp of opponentsWorld) {
+          const wp = opp?.worldPos || opp;
+          if (!wp) continue;
+          const d = Math.hypot((wp.x || 0) - ballCarrierWorldPos.x, (wp.z || 0) - ballCarrierWorldPos.z);
+          if (d < bestD) {
+            bestD = d;
+            carrierObstacleId = opp.id;
+          }
+        }
+        if (carrierObstacleId) {
+          carrierClearance = 0.65;
+        }
+      }
+
       const obstaclesNorm = ignoreObstacles
         ? null
         : buildMoverObstaclesNorm({
             selfId,
             teammatesWorld,
             opponentsWorld,
-            excludeObstacleId: null, // All players (including opposing carrier in B) + goalposts are obstacles
+            excludeObstacleId: null,
+            carrierObstacleId,
+            carrierClearance,
             teamSide,
             fieldLength,
             fieldWidth,
