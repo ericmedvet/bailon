@@ -33,6 +33,7 @@ const RESTART_LABELS = {
 };
 
 const KICKOFF_CIRCLE_RADIUS = 9.15;
+const KICKOFF_MIN_TEAMMATE_DIST = 5.0;
 const FREE_KICK_RADIUS = 9.15;
 const PENALTY_ARC_RADIUS = 9.15;
 const THROW_IN_RADIUS = 5.0;
@@ -277,6 +278,88 @@ export function projectTargetForR4(rawTarget, playerMeta, restartCtx) {
 }
 
 /**
+ * Separates projected R4 kickoff targets for all players of the same team so every pair of
+ * teammates (including the kickoff taker anchored at (0, 0)) maintains at least `minDist`
+ * (default 5.0 m + 0.40 m margin) while strictly preserving own-half & 9.15 m circle R4 rules.
+ *
+ * `entries`: array of `{ id, rawTarget: { x, z }, playerMeta }` for one team.
+ * Returns a `Map<id, { x, z }>`.
+ */
+export function separateKickoffTeamTargets(entries, restartCtx, minDist = KICKOFF_MIN_TEAMMATE_DIST) {
+  const result = new Map();
+  if (!Array.isArray(entries) || entries.length === 0 || !restartCtx) return result;
+
+  const targetSep = Math.max(1.0, minDist) + 0.40;
+  const nodes = entries.map((e, idx) => {
+    const p = projectTargetForR4(e.rawTarget, e.playerMeta, restartCtx);
+    return {
+      id: e.id,
+      idx,
+      playerMeta: e.playerMeta,
+      fixed: Boolean(e.playerMeta?.isTaker || e.playerMeta?.isGk),
+      x: p.x,
+      z: p.z
+    };
+  });
+
+  // Deterministic pairwise relaxation (16 passes comfortably separate 11 players in half a pitch)
+  for (let iter = 0; iter < 16; iter++) {
+    let anyOverlap = false;
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        const a = nodes[i];
+        const b = nodes[j];
+        if (a.fixed && b.fixed) continue;
+
+        let dx = b.x - a.x;
+        let dz = b.z - a.z;
+        let d = Math.hypot(dx, dz);
+        if (d >= targetSep) continue;
+        anyOverlap = true;
+
+        if (d < 1e-4) {
+          // Deterministic tie-break perpendicular to pitch axis
+          const ang = ((i * 7 + j * 13) % 12) * (Math.PI / 6);
+          dx = Math.cos(ang);
+          dz = Math.sin(ang);
+          d = 1;
+        }
+        const push = (targetSep - d) + 0.05;
+        const ux = dx / d;
+        const uz = dz / d;
+
+        if (a.fixed) {
+          b.x += ux * push;
+          b.z += uz * push;
+        } else if (b.fixed) {
+          a.x -= ux * push;
+          a.z -= uz * push;
+        } else {
+          a.x -= ux * push * 0.5;
+          a.z -= uz * push * 0.5;
+          b.x += ux * push * 0.5;
+          b.z += uz * push * 0.5;
+        }
+      }
+    }
+
+    // Re-project every movable node back into strict R4 validity (own half & >= 9.15 m circle)
+    for (const n of nodes) {
+      if (n.fixed) continue;
+      const proj = projectTargetForR4({ x: n.x, z: n.z }, n.playerMeta, restartCtx);
+      n.x = proj.x;
+      n.z = proj.z;
+    }
+    if (!anyOverlap) break;
+  }
+
+  for (const n of nodes) {
+    result.set(n.id, { x: n.x, z: n.z });
+  }
+  return result;
+}
+
+/**
  * Pure-JS Match Rules Engine (zero Three.js / DOM dependencies; headless-compatible).
  * Manages match score, full-ball out-of-bounds & goal detection, foul hooks, stoppage drift,
  * restart setup (R1..R4), and ready-to-resume handoff to gamer.
@@ -349,7 +432,7 @@ export class MatchRulesEngine {
    * Checks whether a single player's ACTUAL position currently violates an R3 constraint
    * (used during RESTART_SETUP to flag urgent=true on players who must rush back into position).
    */
-  isPlayerViolatingR3(player) {
+  isPlayerViolatingR3(player, allPlayers = null) {
     if (this.phase !== MATCH_PHASES.RESTART_SETUP) return false;
     if (player.id === this.takerId) return false;
 
@@ -359,6 +442,14 @@ export class MatchRulesEngine {
       // Defending team outside 9.15 m center circle
       if (player.teamId !== this.restartTeam) {
         if (Math.hypot(player.x, player.z) < KICKOFF_CIRCLE_RADIUS - 0.25) return true;
+      }
+      // Same-team minimum 5 m spacing check
+      if (Array.isArray(allPlayers)) {
+        const minPair = KICKOFF_MIN_TEAMMATE_DIST - 0.25;
+        for (const other of allPlayers) {
+          if (!other || other.id === player.id || other.teamId !== player.teamId) continue;
+          if (Math.hypot(player.x - other.x, player.z - other.z) < minPair) return true;
+        }
       }
       return false;
     }
@@ -401,11 +492,22 @@ export class MatchRulesEngine {
     }
 
     if (this.restartType === RESTART_TYPES.KICKOFF) {
-      for (const p of players) {
-        if (p.id === this.takerId) continue;
-        if (p.teamSide * p.x > 0.20) return false;
-        if (p.teamId !== this.restartTeam) {
-          if (Math.hypot(p.x, p.z) < KICKOFF_CIRCLE_RADIUS - 0.25) return false;
+      const minPair = KICKOFF_MIN_TEAMMATE_DIST - 0.25;
+      for (let i = 0; i < players.length; i++) {
+        const p = players[i];
+        if (p.id !== this.takerId) {
+          if (p.teamSide * p.x > 0.20) return false;
+          if (p.teamId !== this.restartTeam) {
+            if (Math.hypot(p.x, p.z) < KICKOFF_CIRCLE_RADIUS - 0.25) return false;
+          }
+        }
+        // Same-team minimum 5 m spacing on kickoff (relaxed after 12 s cap above)
+        if (this._setupElapsedSec < 12.0) {
+          for (let j = i + 1; j < players.length; j++) {
+            const q = players[j];
+            if (q.teamId !== p.teamId) continue;
+            if (Math.hypot(p.x - q.x, p.z - q.z) < minPair) return false;
+          }
         }
       }
     } else if (this.restartType === RESTART_TYPES.PENALTY) {

@@ -18,7 +18,7 @@ import {
 } from '../app/collisions.js';
 import { OffballAgent, OffballAgentPlanner, OffballAgentMover, buildMoverObstaclesNorm, predictBallAtGoalPlane } from '../app/offball-agent.js';
 import { CpuGamer, computeCpuGamerActuatorFreqHz, evaluateCpuSlideTackleScore, computeHoldRepeatPassPenalty } from '../app/cpu-gamer.js';
-import { MatchRulesEngine, MATCH_PHASES, RESTART_TYPES, projectTargetForR4 } from '../app/match-rules.js';
+import { MatchRulesEngine, MATCH_PHASES, RESTART_TYPES, projectTargetForR4, separateKickoffTeamTargets } from '../app/match-rules.js';
 import {
   computePlayerTurnRate,
   getActiveMaxTurnRate,
@@ -5111,6 +5111,32 @@ const halfW = 34.0;
   offCtrl.update(0.02, { moveX: -1.0, moveZ: 0, hasMove: true, sprint: true, hasFacingDir: false, idlePose: 'refereeStanding' });
   assert.equal(revMockCtrl.transition?.toPose, 'refereeStanding', 'Sprinting official reversing 180° must brake to RS instead of curving into the pitch');
 
+  // (a3) OfficialController must NOT fire PT pointing in the wrong direction when facing opposite to signal dir!
+  const ptWrongCtrl = new DynamicPoseController('walking');
+  const ptWrongMannequin = {
+    facing: -Math.PI * 0.5, // facing -X (left)
+    agility: 4,
+    poseController: ptWrongCtrl
+  };
+  const ptCtrl = new OfficialController(ptWrongMannequin);
+  // Signal direction is +X (+pi/2), opposite to current facing (-pi/2) -> PT must be withheld!
+  const consumedWrong = ptCtrl.update(0.02, {
+    moveX: -0.5, moveZ: 0, hasMove: true, sprint: false,
+    facingDirX: 1, facingDirZ: 0, hasFacingDir: true, idlePose: 'refereePointing'
+  }, { variant: 'point' });
+  assert.equal(consumedWrong, false, 'PT must NOT fire while official is facing opposite to the intended restart direction');
+  assert.notEqual(ptWrongCtrl.transition?.customCurve, 'officialPoint');
+
+  // Once aligned with +X (+pi/2), PT fires cleanly!
+  ptWrongCtrl.reset('walking');
+  ptWrongMannequin.facing = Math.PI * 0.5;
+  const consumedRight = ptCtrl.update(0.02, {
+    moveX: 0.5, moveZ: 0, hasMove: true, sprint: false,
+    facingDirX: 1, facingDirZ: 0, hasFacingDir: true, idlePose: 'refereePointing'
+  }, { variant: 'point' });
+  assert.equal(consumedRight, true, 'PT must fire once official facing aligns with the intended restart direction');
+  assert.equal(ptWrongCtrl.transition?.customCurve, 'officialPoint');
+
   // (b) Restart targets stay within 10 m (FREE_KICK) and 20 m (THROW_IN) of restart spot
   const fkTarget = findRefereeRestartTarget(25, 18, 10.0, 'far', 105, 68);
   const fkDist = Math.hypot(fkTarget.x - 25, fkTarget.z - 18);
@@ -5119,25 +5145,25 @@ const halfW = 34.0;
   const tiDist = Math.hypot(tiTarget.x - (-30), tiTarget.z - (-33.9));
   assert.ok(tiDist <= 20.05 && tiDist >= 5.0, `THROW_IN target must lie within 20 m of spot (got ${tiDist.toFixed(2)} m)`);
 
-  // (c) RefereePlanner: arc switching, 40 m sprint threshold, facing ball, NO gesture, RPL/RPR on THROW_IN
+  // (c) RefereePlanner: arc switching, 25 m sprint threshold, facing ball, NO gesture, RPL/RPR on THROW_IN
   const refP = new RefereePlanner();
   refP.reset(105, 68);
   let dec = refP.observeAndPlan({
     selfPos: { x: -5, z: -11 },
-    ballPos: { x: 20, z: 0 },
+    ballPos: { x: 10, z: -2 },
     matchPhase: MATCH_PHASES.LIVE
   }, { fieldLength: 105, fieldWidth: 68 });
   assert.equal(dec.state.code, 'F');
   assert.equal(dec.activeArc, 'far');
-  assert.equal(dec.urgent, false, 'Referee must NOT sprint when ball is only ~27 m away (< 40 m)');
+  assert.equal(dec.urgent, false, 'Referee must NOT sprint when ball is only ~17.5 m away (< 25 m)');
   assert.ok(dec.facingDirWorld && dec.facingDirWorld.x > 0.7, 'Referee FOLLOW must face toward the ball');
 
   dec = refP.observeAndPlan({
-    selfPos: { x: -25, z: 10 },
-    ballPos: { x: 30, z: -15 },
+    selfPos: { x: -15, z: 10 },
+    ballPos: { x: 15, z: -5 },
     matchPhase: MATCH_PHASES.LIVE
   }, { fieldLength: 105, fieldWidth: 68 });
-  assert.equal(dec.urgent, true, 'Referee must sprint only when ball is >= 40 m away');
+  assert.equal(dec.urgent, true, 'Referee must sprint when ball is >= 25 m away');
 
   refP.requestWaveNo();
   assert.equal(refP.consumeGesture()?.variant, 'waveNo');
@@ -5250,6 +5276,35 @@ const halfW = 34.0;
   assert.equal(mrDelay.phase, MATCH_PHASES.RESTART_SETUP);
   assert.equal(mrDelay.checkR3Satisfied(r3Players, { atTarget: false }), false);
   assert.equal(mrDelay.checkR3Satisfied(r3Players, { atTarget: true }), true);
+
+  // (e2) Kickoff minimum 5 m same-team spacing (both R4 separateKickoffTeamTargets and R3 gate)
+  const mrKoSep = new MatchRulesEngine(fieldOpts);
+  const koSetupPlayers = [
+    { id: 'A_TK', teamId: 'A', teamSide:  1, isGk: false, x:  0.0, z: 0.0, hasBall: true,  currentPose: 'standingBall', isTransitioning: false },
+    { id: 'A_TM', teamId: 'A', teamSide:  1, isGk: false, x: -1.5, z: 1.0, hasBall: false, currentPose: 'standing',     isTransitioning: false }, // 1.8 m from A_TK (< 5 m)!
+    { id: 'B_1',  teamId: 'B', teamSide: -1, isGk: false, x: 12.0, z: 0.0, hasBall: false, currentPose: 'standing',     isTransitioning: false }
+  ];
+  mrKoSep.startKickoff('A', koSetupPlayers);
+  mrKoSep.takerId = 'A_TK';
+  assert.equal(mrKoSep.checkR3Satisfied(koSetupPlayers), false, 'Kickoff R3 must reject teammates closer than 5 m');
+  koSetupPlayers[1].x = -6.0; koSetupPlayers[1].z = 1.0;
+  assert.equal(mrKoSep.checkR3Satisfied(koSetupPlayers), true, 'Kickoff R3 must pass once teammates are >= 5 m apart');
+
+  const koCtx = mrKoSep.getRestartContext();
+  const clusteredEntries = [
+    { id: 'A_TK', rawTarget: { x: 0, z: 0 },   playerMeta: { id: 'A_TK', teamId: 'A', teamSide: 1, isGk: false, isTaker: true } },
+    { id: 'A_F1', rawTarget: { x: 5, z: -1 },  playerMeta: { id: 'A_F1', teamId: 'A', teamSide: 1, isGk: false, isTaker: false } },
+    { id: 'A_F2', rawTarget: { x: 5, z: 1 },   playerMeta: { id: 'A_F2', teamId: 'A', teamSide: 1, isGk: false, isTaker: false } },
+    { id: 'A_M1', rawTarget: { x: 1, z: 0.5 }, playerMeta: { id: 'A_M1', teamId: 'A', teamSide: 1, isGk: false, isTaker: false } }
+  ];
+  const sepMap = separateKickoffTeamTargets(clusteredEntries, koCtx, 5.0);
+  const sepList = clusteredEntries.map((e) => sepMap.get(e.id));
+  for (let i = 0; i < sepList.length; i++) {
+    for (let j = i + 1; j < sepList.length; j++) {
+      const d = Math.hypot(sepList[i].x - sepList[j].x, sepList[i].z - sepList[j].z);
+      assert.ok(d >= 5.0, `Separated kickoff targets must be >= 5.0 m apart (pair ${i},${j} got ${d.toFixed(2)} m)`);
+    }
+  }
 
   // (f) assignTeamPlayersToFormation: best skill sum per role, foot-side match, taller closer to center on tie
   const mockRoster = [

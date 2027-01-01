@@ -1,12 +1,95 @@
 import { Config } from '../config.js';
 import { getFormation, listFormations, assignTeamPlayersToFormation } from '../formations.js';
 import { resolveTeamKitToMannequinKit } from '../kit.js';
+import { renderCrestHtml } from '../crest.js';
 import { TacticsTab } from './tactics-tab.js';
 import {
   createControlSection,
   styleToggleButton,
   buildHumanControlsWidget
 } from '../ui-helpers.js';
+
+const FIFA_COUNTRY_ABBR = {
+  AR: 'ARG', FR: 'FRA', ES: 'ESP', GB: 'ENG', BR: 'BRA',
+  PT: 'POR', NL: 'NED', BE: 'BEL', IT: 'ITA', DE: 'GER',
+  HR: 'CRO', MA: 'MAR', CO: 'COL', UY: 'URU', MX: 'MEX',
+  US: 'USA', JP: 'JPN', SN: 'SEN', CH: 'SUI', IR: 'IRN',
+  DK: 'DEN', KR: 'KOR', AT: 'AUT', EC: 'ECU', SE: 'SWE'
+};
+
+const CLUB_PREFIX_STOPWORDS = new Set([
+  'FC', 'AC', 'SC', 'CF', 'CD', 'CA', 'AS', 'US', 'SS', 'RC', 'SD', 'UD',
+  'FK', 'SK', 'SV', 'VFB', 'VFL', 'TSV', 'DEP', 'DEPORTIVO', 'CLUB',
+  'REAL', 'ATLETICO', 'SPORTING', 'OLYMPIQUE', 'INTER', 'DYNAMO', 'CSKA',
+  'LOKOMOTIV', 'CS', 'CR', 'SE', 'EC', 'AA', 'NK', 'HNK', 'GNK', 'RS', 'WA'
+]);
+
+function computeTeamAbbreviation(team, fallback = 'TEM') {
+  if (!team) return fallback;
+  if (team.type === 'national' && team.country) {
+    const code = String(team.country).toUpperCase();
+    return FIFA_COUNTRY_ABBR[code] || code.slice(0, 3);
+  }
+  const raw = String(team.shortName || team.fullName || team.name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^A-Za-z0-9\s]/g, ' ')
+    .trim();
+  if (!raw) return fallback;
+  const words = raw.split(/\s+/).filter(Boolean);
+  const meaningful = words.filter((w) => !CLUB_PREFIX_STOPWORDS.has(w.toUpperCase()) && !/^\d+$/.test(w));
+  const targetWord = meaningful[0] || words[0] || fallback;
+  if (targetWord.length >= 3) {
+    return targetWord.slice(0, 3).toUpperCase();
+  }
+  const joined = (meaningful.length > 0 ? meaningful : words).join('');
+  return joined.slice(0, 3).toUpperCase().padEnd(3, 'X');
+}
+
+function normalizePlayerStars(player, mannequin) {
+  let sum;
+  if (player && Number.isFinite(player.sum)) {
+    sum = player.sum;
+  } else if (mannequin) {
+    sum =
+      (Number(mannequin.strength) || 3) +
+      (Number(mannequin.technique) || 3) +
+      (Number(mannequin.speed) || 3) +
+      (Number(mannequin.stamina) || 3) +
+      (Number(mannequin.agility) || 3) +
+      (Number(mannequin.intelligence) || 3);
+  } else {
+    sum = 18;
+  }
+  return Math.max(1, Math.min(5, Math.round(1 + 4 * ((sum - 6) / 24))));
+}
+
+function formatHudPlayerName(actor) {
+  const p = actor?.playerData;
+  if (p && (p.lastName || p.firstName)) {
+    const firstInit = p.firstName ? `${String(p.firstName).trim().charAt(0)}. ` : '';
+    const last = String(p.lastName || p.firstName).trim();
+    return `${firstInit}${last}`.toUpperCase();
+  }
+  const num = actor?.mannequin?.shirtNumber;
+  const role = actor?.role?.code || 'PLR';
+  return num ? `#${num} ${role}` : role;
+}
+
+function buildStarsHtml(stars) {
+  const colorClass = stars <= 1
+    ? 'text-rose-400'
+    : stars >= 5
+      ? 'text-emerald-400'
+      : 'text-amber-300';
+  let out = '';
+  for (let i = 1; i <= 5; i++) {
+    out += i <= stars
+      ? `<span class="${colorClass}">★</span>`
+      : '<span class="text-white/25">★</span>';
+  }
+  return out;
+}
 
 let cachedMatchDatasets = null;
 
@@ -93,12 +176,19 @@ export class MatchTab extends TacticsTab {
     this.showBadges = false;
     this.showBallMarker = false;
     this.showCpuActiveRings = true;
+    this.useCustomMatchHud = true;
     this.teamGamerModes = { A: 'cpu', B: 'cpu' };
 
     this.teamsList = [];
     this.selectedTeamIds = { A: null, B: null };
     this.selectedKitSlots = { A: 'kit1', B: 'kit1' };
     this._datasetsLoading = false;
+
+    this.matchHudRoot = null;
+    this.scoreHudEls = null;
+    this.playerHudEls = { A: null, B: null };
+    this._lastScoreCrestKey = '';
+    this._lastPlayerHudKey = { A: '', B: '' };
 
     this.matchSelects = { A: null, B: null };
     this.matchKitButtons = { A: {}, B: {} };
@@ -207,6 +297,7 @@ export class MatchTab extends TacticsTab {
         const role = entry?.role || formation.roles[idx % formation.roles.length];
         const player = entry?.player || null;
         actor.role = role;
+        actor.playerData = player;
 
         if (!player) return;
         const resolvedKit = rawKit
@@ -247,11 +338,182 @@ export class MatchTab extends TacticsTab {
     }
 
     this.applyOfficialKits();
+    this._lastScoreCrestKey = '';
+    this._lastPlayerHudKey.A = '';
+    this._lastPlayerHudKey.B = '';
+    this.onUpdateCustomHud();
+  }
+
+  #buildMatchHudOverlay() {
+    if (this.matchHudRoot) return;
+    const root = document.createElement('div');
+    root.className = 'pointer-events-none absolute inset-0 overflow-hidden select-none z-20 hidden';
+
+    // 1. Minimalist Broadcast Scoreboard — Top-Left (Crest + 3-letter Abbr + Score + Abbr + Crest)
+    const scoreWrap = document.createElement('div');
+    scoreWrap.className = 'match-hud-font absolute top-3 left-3 flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-slate-950/85 backdrop-blur-xs border border-white/20 shadow-lg';
+
+    const barA = document.createElement('span');
+    barA.className = 'w-1.5 h-7 rounded-full bg-sky-400 shrink-0';
+    const crestA = document.createElement('div');
+    crestA.className = 'flex items-center justify-center w-7 h-7 shrink-0';
+    const abbrA = document.createElement('span');
+    abbrA.className = 'text-[26px] leading-none text-white tracking-wider';
+    abbrA.textContent = 'HOM';
+
+    const scoreBox = document.createElement('div');
+    scoreBox.className = 'flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-white/10 border border-white/15';
+    const scoreA = document.createElement('span');
+    scoreA.className = 'text-[30px] leading-none text-amber-300 tabular-nums';
+    scoreA.textContent = '0';
+    const scoreSep = document.createElement('span');
+    scoreSep.className = 'text-[24px] leading-none text-white/50';
+    scoreSep.textContent = '-';
+    const scoreB = document.createElement('span');
+    scoreB.className = 'text-[30px] leading-none text-amber-300 tabular-nums';
+    scoreB.textContent = '0';
+    scoreBox.append(scoreA, scoreSep, scoreB);
+
+    const abbrB = document.createElement('span');
+    abbrB.className = 'text-[26px] leading-none text-white tracking-wider';
+    abbrB.textContent = 'AWY';
+    const crestB = document.createElement('div');
+    crestB.className = 'flex items-center justify-center w-7 h-7 shrink-0';
+    const barB = document.createElement('span');
+    barB.className = 'w-1.5 h-7 rounded-full bg-red-600 shrink-0';
+
+    scoreWrap.append(barA, crestA, abbrA, scoreBox, abbrB, crestB, barB);
+    root.appendChild(scoreWrap);
+    this.scoreHudEls = { wrap: scoreWrap, crestA, abbrA, scoreA, scoreB, abbrB, crestB };
+
+    // 2. Bottom-Left (Home / A) & Bottom-Right (Away / B) Player Cards:
+    //    Row 1: Player Name + Preferred Foot badge (L / R)
+    //    Row 2: Normalized Total Stars [1..5]
+    //    Row 3: Stamina bar (no label, no percentage text)
+    for (const teamId of ['A', 'B']) {
+      const isHome = teamId === 'A';
+      const card = document.createElement('div');
+      card.className = isHome
+        ? 'match-hud-font absolute bottom-3 left-3 w-56 px-3 py-2 rounded-xl bg-slate-950/85 backdrop-blur-xs border border-white/20 border-l-4 border-l-sky-400 shadow-lg flex flex-col gap-1 hidden'
+        : 'match-hud-font absolute bottom-3 right-3 w-56 px-3 py-2 rounded-xl bg-slate-950/85 backdrop-blur-xs border border-white/20 border-r-4 border-r-red-600 shadow-lg flex flex-col gap-1 hidden';
+
+      const row1 = document.createElement('div');
+      row1.className = isHome
+        ? 'flex items-center justify-between gap-2'
+        : 'flex flex-row-reverse items-center justify-between gap-2';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'text-[24px] leading-none text-white truncate tracking-wide';
+      nameEl.textContent = '-';
+
+      const footEl = document.createElement('span');
+      footEl.className = 'px-1.5 py-0.5 rounded bg-white/15 border border-white/20 text-[15px] leading-none text-amber-200 shrink-0';
+      footEl.textContent = 'R';
+
+      row1.append(nameEl, footEl);
+
+      const starsEl = document.createElement('div');
+      starsEl.className = isHome
+        ? 'flex items-center gap-0.5 text-[18px] leading-none'
+        : 'flex items-center justify-end gap-0.5 text-[18px] leading-none';
+
+      const stamTrack = document.createElement('div');
+      stamTrack.className = 'w-full h-2.5 rounded-full bg-white/20 overflow-hidden mt-0.5';
+      const stamFill = document.createElement('div');
+      stamFill.className = 'h-full rounded-full bg-emerald-400';
+      stamFill.style.width = '100%';
+      stamTrack.appendChild(stamFill);
+
+      card.append(row1, starsEl, stamTrack);
+      root.appendChild(card);
+      this.playerHudEls[teamId] = { card, nameEl, footEl, starsEl, stamFill };
+    }
+
+    this.matchHudRoot = root;
+  }
+
+  onUpdateCustomHud() {
+    if (!this.matchHudRoot) return;
+    this.matchHudRoot.classList.toggle('hidden', !this.isActive);
+    if (!this.isActive) return;
+
+    // 1. Update top-left broadcast scoreboard
+    if (this.scoreHudEls) {
+      const teamA = this.getSelectedTeam('A');
+      const teamB = this.getSelectedTeam('B');
+      const crestKey = `${teamA?.id || 'defA'}:${teamB?.id || 'defB'}`;
+      if (crestKey !== this._lastScoreCrestKey) {
+        this._lastScoreCrestKey = crestKey;
+        this.scoreHudEls.abbrA.textContent = computeTeamAbbreviation(teamA, 'BLU');
+        this.scoreHudEls.abbrB.textContent = computeTeamAbbreviation(teamB, 'RED');
+        this.scoreHudEls.crestA.innerHTML = teamA?.crest
+          ? renderCrestHtml(teamA.crest, { size: 28 })
+          : '<span class="w-5 h-5 rounded-full bg-sky-500 border border-white/60 inline-block"></span>';
+        this.scoreHudEls.crestB.innerHTML = teamB?.crest
+          ? renderCrestHtml(teamB.crest, { size: 28 })
+          : '<span class="w-5 h-5 rounded-full bg-red-600 border border-white/60 inline-block"></span>';
+      }
+      this.scoreHudEls.scoreA.textContent = String(this.matchRules?.score?.A ?? 0);
+      this.scoreHudEls.scoreB.textContent = String(this.matchRules?.score?.B ?? 0);
+    }
+
+    // 2. Update bottom-left (Team A) & bottom-right (Team B) active-player cards
+    for (const teamId of ['A', 'B']) {
+      const els = this.playerHudEls[teamId];
+      if (!els) continue;
+      const mode = this.teamGamerModes[teamId];
+      const actor = mode !== 'off' ? this.teamActiveActors[teamId] : null;
+      if (!actor) {
+        els.card.classList.add('hidden');
+        continue;
+      }
+      els.card.classList.remove('hidden');
+
+      const pc = actor.controller;
+      const m = actor.mannequin;
+      const foot = (actor.playerData?.preferredFoot || m?.preferredFoot || 'right') === 'left' ? 'L' : 'R';
+      const stars = normalizePlayerStars(actor.playerData, m);
+      const nameStr = formatHudPlayerName(actor);
+      const metaKey = `${actor.id}:${nameStr}:${foot}:${stars}`;
+      if (metaKey !== this._lastPlayerHudKey[teamId]) {
+        this._lastPlayerHudKey[teamId] = metaKey;
+        els.nameEl.textContent = nameStr;
+        els.footEl.textContent = foot;
+        els.footEl.title = foot === 'L' ? 'Preferred Foot: Left' : 'Preferred Foot: Right';
+        els.starsEl.innerHTML = buildStarsHtml(stars);
+      }
+
+      const stamPct = Math.max(0, Math.min(100, Math.round((pc?.stamina ?? 1) * 100)));
+      els.stamFill.style.width = `${stamPct}%`;
+      els.stamFill.className = pc?.isExhausted
+        ? 'h-full rounded-full bg-rose-500'
+        : (pc?.stamina ?? 1) < 0.35
+          ? 'h-full rounded-full bg-amber-400'
+          : 'h-full rounded-full bg-emerald-400';
+    }
+  }
+
+  mount(container) {
+    super.mount(container);
+    this.#buildMatchHudOverlay();
   }
 
   onActivate() {
     this.#ensureDatasetsLoaded();
+    this.#buildMatchHudOverlay();
+    const viewport = document.getElementById('viewport-container');
+    if (viewport && this.matchHudRoot && !this.matchHudRoot.parentNode) {
+      viewport.appendChild(this.matchHudRoot);
+    }
     super.onActivate();
+    this.onUpdateCustomHud();
+  }
+
+  onDeactivate() {
+    super.onDeactivate();
+    if (this.matchHudRoot) {
+      this.matchHudRoot.classList.add('hidden');
+    }
   }
 
   onAfterReset() {

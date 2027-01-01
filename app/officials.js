@@ -306,10 +306,10 @@ export class RefereePlanner {
       this.targetWorld = { x: this.lockedTarget.x, z: this.lockedTarget.z };
       this.facingDirWorld = faceToBall;
 
-      // Referee sprints ONLY when the ball is very far away (>= 40 m, exit hysteresis < 30 m)
-      if (!this.isSprinting && selfBallDist >= 40.0) {
+      // Referee sprints when the ball is far away (>= 25 m, exit hysteresis <= 18 m)
+      if (!this.isSprinting && selfBallDist >= 25.0) {
         this.isSprinting = true;
-      } else if (this.isSprinting && selfBallDist <= 30.0) {
+      } else if (this.isSprinting && selfBallDist <= 18.0) {
         this.isSprinting = false;
       }
       this.urgent = this.isSprinting;
@@ -321,7 +321,7 @@ export class RefereePlanner {
     // -------------------------------------------------------------------------
     this.isSprinting = false;
     const distToBall = Math.hypot(restartPos.x - sx, restartPos.z - sz);
-    this.urgent = distToBall >= 40.0;
+    this.urgent = distToBall >= 25.0;
 
     if (restartType === RESTART_TYPES.FREE_KICK) {
       this.state = REFEREE_STATES.FREE_KICK;
@@ -902,13 +902,19 @@ export class OfficialController {
     return deg > 0 ? 'L' : 'R';
   }
 
-  #tryTriggerGesture(variant) {
+  #tryTriggerGesture(variant, wantFaceRad = null) {
     const ctrl = this.mannequin.poseController;
     if (!variant || ctrl.isTransitioning()) return false;
     const cur = ctrl.currentPose;
     const selfCfg = Config.transitions[`${cur}->${cur}`];
     if (!selfCfg) return false;
     if (variant === 'point' && (selfCfg.pointVariant || selfCfg.customCurve === 'officialPoint')) {
+      // Never fire a moving horizontal point (PT) while facing the wrong way:
+      // wait until body facing is aligned within ±25° of the intended signal direction!
+      if (wantFaceRad !== null) {
+        const alignErr = Math.abs(wrapOfficialAngleRad(this.mannequin.facing - wantFaceRad));
+        if (alignErr > 0.44) return false;
+      }
       return ctrl.requestPose(cur, { variant: 'point' });
     }
     if (variant === 'waveNo' && (selfCfg.waveNoVariant || selfCfg.customCurve === 'officialWaveNo')) {
@@ -1001,6 +1007,12 @@ export class OfficialController {
     }
 
     // 3. Smooth facing rotation (respected during movement, idle, and PT/NO gestures!)
+    //    During an active officialPoint (PT) with an explicit signal direction (hasFace),
+    //    keep facing locked onto the signaled direction rather than drifting with moveHeading.
+    const wantFaceRad = hasFace ? Math.atan2(command.facingDirX, command.facingDirZ) : null;
+    if (activeCurve === 'officialPoint' && wantFaceRad !== null) {
+      targetFacing = wantFaceRad;
+    }
     const trMaxTurn = tr?.maxTurnRate;
     const poseMaxTurn = Config.poses[cur]?.maxTurnRate;
     const hardCap = Number.isFinite(trMaxTurn) ? trMaxTurn : (Number.isFinite(poseMaxTurn) ? poseMaxTurn : Infinity);
@@ -1015,9 +1027,9 @@ export class OfficialController {
       return false;
     }
 
-    // 4. One-shot gesture trigger if requested & current pose supports it
+    // 4. One-shot gesture trigger if requested & current pose supports it (and aligned for PT)
     if (pendingGesture?.variant && !tr) {
-      if (this.#tryTriggerGesture(pendingGesture.variant)) {
+      if (this.#tryTriggerGesture(pendingGesture.variant, wantFaceRad)) {
         return true; // gesture consumed!
       }
     }
@@ -1049,6 +1061,7 @@ export class RefereeAgent {
     this._plannerAccum = 0;
     this._moverAccum = 0;
     this._pendingGesture = null;
+    this._pendingGestureTtl = 0;
     this.atTarget = true;
   }
 
@@ -1059,6 +1072,7 @@ export class RefereeAgent {
     this._plannerAccum = Infinity;
     this._moverAccum = Infinity;
     this._pendingGesture = null;
+    this._pendingGestureTtl = 0;
     this.atTarget = true;
   }
 
@@ -1079,7 +1093,17 @@ export class RefereeAgent {
       this._plannerAccum %= planPeriod;
       this.planner.observeAndPlan({ ...obs, selfPos }, { fieldLength, fieldWidth, dt: planPeriod });
       const g = this.planner.consumeGesture();
-      if (g) this._pendingGesture = g;
+      if (g) {
+        this._pendingGesture = g;
+        this._pendingGestureTtl = 1.6;
+      }
+    }
+    if (this._pendingGesture) {
+      this._pendingGestureTtl -= safeDt;
+      if (this._pendingGestureTtl <= 0) {
+        this._pendingGesture = null;
+        this._pendingGestureTtl = 0;
+      }
     }
 
     const dec = this.planner.getDecision();

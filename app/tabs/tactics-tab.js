@@ -27,7 +27,8 @@ import {
   MatchRulesEngine,
   MATCH_PHASES,
   RESTART_TYPES,
-  projectTargetForR4
+  projectTargetForR4,
+  separateKickoffTeamTargets
 } from '../match-rules.js';
 import {
   createControlSection,
@@ -194,6 +195,7 @@ export class TacticsTab {
     this.showBadges = true;
     this.showBallMarker = true;
     this.showCpuActiveRings = true;
+    this.useCustomMatchHud = false;
     this.officialsEnabled = true;
     this.teamDisplayNames = { A: 'BLUE', B: 'RED' };
 
@@ -512,6 +514,8 @@ export class TacticsTab {
   }
 
   onAfterReset() {}
+
+  onUpdateCustomHud() {}
 
   unmount() {
     if (this.rootEl && this.rootEl.parentNode) {
@@ -1250,6 +1254,54 @@ export class TacticsTab {
     let laneCount = 0;
     let freeCount = 0;
 
+    // Precompute R3 snapshots and kickoff >= 5 m same-team separated R4 targets when in restart setup/ready
+    const allPlayerSnaps = restartCtx
+      ? this.actors.map((a) => ({
+          id: a.id,
+          teamId: a.teamId,
+          teamSide: a.teamSide,
+          isGk: a.role.line === 'gk',
+          x: a.mannequin.rootPosition.x,
+          z: a.mannequin.rootPosition.z
+        }))
+      : null;
+    let kickoffSeparatedTargets = null;
+    if (restartCtx && restartCtx.restartType === RESTART_TYPES.KICKOFF) {
+      kickoffSeparatedTargets = new Map();
+      for (const tid of ['A', 'B']) {
+        const teamEntries = this.actors
+          .filter((a) => a.teamId === tid)
+          .map((a) => {
+            const isTk = a.id === restartCtx.takerId;
+            const rawTarget = isTk
+              ? { x: restartCtx.restartPos.x, z: restartCtx.restartPos.z }
+              : evaluateRoleWorldTarget({
+                  role: a.role,
+                  teamSide: a.teamSide,
+                  hasTeamPossession: tid === restartCtx.restartTeam,
+                  ballWorldPos: restartCtx.restartPos,
+                  fieldLength: this.fieldLength,
+                  fieldWidth: this.fieldWidth
+                });
+            return {
+              id: a.id,
+              rawTarget,
+              playerMeta: {
+                id: a.id,
+                teamId: a.teamId,
+                teamSide: a.teamSide,
+                isGk: a.role.line === 'gk',
+                isTaker: isTk
+              }
+            };
+          });
+        const sep = separateKickoffTeamTargets(teamEntries, restartCtx, 5.0);
+        for (const [k, v] of sep.entries()) {
+          kickoffSeparatedTargets.set(k, v);
+        }
+      }
+    }
+
     for (const actor of this.actors) {
       const teamMode = this.teamGamerModes[actor.teamId];
       const isTaker = Boolean(restartCtx && actor.id === restartCtx.takerId);
@@ -1360,8 +1412,9 @@ export class TacticsTab {
               z: actor.mannequin.rootPosition.z
             };
             targetPostProcess = (rawTgt) => {
-              const proj = projectTargetForR4(rawTgt, playerMeta, restartCtx);
-              const violatingR3 = this.matchRules.isPlayerViolatingR3(playerSnap);
+              const sepTgt = kickoffSeparatedTargets?.get(actor.id) || null;
+              const proj = sepTgt || projectTargetForR4(rawTgt, playerMeta, restartCtx);
+              const violatingR3 = this.matchRules.isPlayerViolatingR3(playerSnap, allPlayerSnaps);
               return {
                 x: proj.x,
                 z: proj.z,
@@ -3018,7 +3071,7 @@ export class TacticsTab {
       }
 
       // 4. Container visibility & world-to-viewport projections
-      const anyBottom = staminaPos === 'bottom' || powerPos === 'bottom';
+      const anyBottom = !this.useCustomMatchHud && (staminaPos === 'bottom' || powerPos === 'bottom');
       meter.bottomBox.classList.toggle('hidden', !anyBottom);
 
       const anyAbove = staminaPos === 'above' || (powerPos === 'above' && isCharging);
@@ -3053,6 +3106,10 @@ export class TacticsTab {
       } else {
         meter.belowBox.classList.add('hidden');
       }
+    }
+
+    if (this.useCustomMatchHud) {
+      this.onUpdateCustomHud();
     }
   }
 
