@@ -1,7 +1,15 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { TWO_PI, lerp, smoothstep } from './math.js';
-import { Config, REFERENCE_LEG_LENGTH, computeJugglingAnchor } from './config.js';
+import {
+  Config,
+  REFERENCE_LEG_LENGTH,
+  computeJugglingAnchor,
+  computeGkCurledBallLocalPos,
+  computeGkHandBounceBallLocalPos,
+  computeGkRiseKinematics,
+  computeGkDiveHandLocalAtContact
+} from './config.js';
 import { SOUND_EVENTS } from './sound.js';
 import { resolveBallGoalCollisions } from './collisions.js';
 
@@ -295,6 +303,28 @@ export class Ball {
 
     const d = this.owner.dimensions;
     const legScale = d.hipHeight / REFERENCE_LEG_LENGTH;
+
+    if (params.gkCurled) {
+      const info = computeGkCurledBallLocalPos(d, params.lieSign ?? 1, phase);
+      return new THREE.Vector3(info.worldLocal.x, info.worldLocal.y, info.worldLocal.z);
+    }
+
+    if (params.gkHandBounce) {
+      const normPhi = ((phase % TWO_PI) + TWO_PI) % TWO_PI;
+      if (emitSound) {
+        if (this.onSoundEvent && this._prevGkBouncePhase < Math.PI * 0.5 && normPhi >= Math.PI * 0.5) {
+          const rp = this.owner.rootPosition;
+          this.onSoundEvent({
+            type: SOUND_EVENTS.BALL_BOUNCE,
+            energy: 0.28,
+            position: { x: rp.x, y: this.radius, z: rp.z }
+          });
+        }
+        this._prevGkBouncePhase = normPhi;
+      }
+      const hb = computeGkHandBounceBallLocalPos(d, phase);
+      return new THREE.Vector3(hb.x, hb.y, hb.z);
+    }
 
     if (params.juggling) {
       const normPhi = ((phase % TWO_PI) + TWO_PI) % TWO_PI;
@@ -623,6 +653,52 @@ export class Ball {
     this.lastLaunchedTransition = tr;
   }
 
+  /**
+   * Launches a preview parry deflection when a GK parry dive contacts the incoming shot in Poses tab.
+   */
+  #launchGkParryBall(tr, contactLocalPos) {
+    const owner = this.owner;
+    const headingQuat = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(0, 1, 0),
+      owner.facing
+    );
+    const startWorldPos = contactLocalPos.clone().applyQuaternion(headingQuat).add(owner.rootPosition);
+    startWorldPos.y = Math.max(this.radius, startWorldPos.y);
+
+    const p = tr.diveProfile || {};
+    const dirSign = p.dirSign || (owner.preferredFoot === 'left' ? 1 : -1);
+    const fwdX = Math.sin(owner.facing);
+    const fwdZ = Math.cos(owner.facing);
+    const leftX = Math.cos(owner.facing);
+    const leftZ = -Math.sin(owner.facing);
+
+    // Deflect diagonally outward and forward away from goal
+    const defFwd = p.dir === 'C' ? 1.0 : 0.65;
+    const defLat = p.dir === 'C' ? dirSign * 0.45 : dirSign * 0.90;
+    const vx = fwdX * defFwd + leftX * defLat;
+    const vz = fwdZ * defFwd + leftZ * defLat;
+    const norm = Math.hypot(vx, vz) || 1;
+
+    this.releasedFlight = {
+      startWorldPos,
+      forwardDir: new THREE.Vector3(vx / norm, 0, vz / norm),
+      distance: 5.5,
+      peakY: p.height === 'H' ? 0.65 : (p.height === 'M' ? 0.40 : 0.22),
+      arcSpan: 0.92,
+      duration: 0.68,
+      elapsed: 0
+    };
+    this.lastLaunchedTransition = tr;
+
+    if (this.onSoundEvent) {
+      this.onSoundEvent({
+        type: SOUND_EVENTS.BALL_REBOUND,
+        energy: 0.72,
+        position: { x: startWorldPos.x, y: startWorldPos.y, z: startWorldPos.z }
+      });
+    }
+  }
+
   #evaluateReleasedFlightWorldPos(dt) {
     if (!this.releasedFlight) return null;
     const flight = this.releasedFlight;
@@ -741,6 +817,90 @@ export class Ball {
       (tr.customCurve === 'hurdleHop' && tr.toPose !== 'standingBall')
     ) ? tr.livePhase : tr.toPhase;
     const toLocal = this.#evaluatePoseBallLocalPos(tr.toPose, toPhase);
+
+    if (tr.customCurve === 'gkDive') {
+      const d = this.owner.dimensions;
+      const p = tr.diveProfile;
+      if (!p) return toLocal || null;
+      const contactPt = computeGkDiveHandLocalAtContact(d, p);
+      const contactLocal = new THREE.Vector3(contactPt.x, contactPt.y, contactPt.z);
+
+      if (tr.elapsed < p.contactTime) {
+        // Incoming shot arriving straight at the GK's outstretched hands at contactTime
+        const u = Math.max(0, Math.min(1, tr.elapsed / Math.max(0.05, p.contactTime)));
+        const startPos = new THREE.Vector3(
+          contactLocal.x * 0.35,
+          Math.max(this.radius, lerp(this.radius + 0.15, contactLocal.y * 0.72, 0.5)),
+          contactLocal.z + 6.5
+        );
+        const pos = startPos.lerp(contactLocal, u);
+        pos.y = Math.max(this.radius, pos.y + 0.18 * Math.sin(u * Math.PI));
+        return pos;
+      }
+
+      if (p.outcome === 'parry') {
+        if (this.lastLaunchedTransition !== tr) {
+          this.#launchGkParryBall(tr, contactLocal);
+        }
+        return null;
+      }
+
+      // Catch outcome: emit control sound once at hand contact, then pull ball smoothly into GSb/GCLb/GCRb
+      if (this.onSoundEvent && this._lastGkCatchTr !== tr) {
+        this._lastGkCatchTr = tr;
+        const headingQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.owner.facing);
+        const wp = contactLocal.clone().applyQuaternion(headingQuat).add(this.owner.rootPosition);
+        this.onSoundEvent({
+          type: SOUND_EVENTS.BALL_CONTROL,
+          energy: 0.62,
+          isHigh: p.height !== 'L',
+          position: { x: wp.x, y: wp.y, z: wp.z }
+        });
+      }
+
+      if (!toLocal) return contactLocal;
+      const uSettle = smoothstep(Math.max(0, Math.min(1, (tr.elapsed - p.contactTime) / Math.max(0.08, p.landTime - p.contactTime))));
+      const pos = contactLocal.clone().lerp(toLocal, uSettle);
+      // Slight forward clear-arc while pulling into body so ball stays clear of limbs during tuck
+      const clearZ = (p.isGroundSave ? 0.12 : 0.08) * Math.sin(uSettle * Math.PI);
+      pos.z += clearZ;
+      pos.y = Math.max(this.radius, pos.y);
+      return pos;
+    }
+
+    if (tr.customCurve === 'gkDropBallToFeet' && fromLocal && toLocal) {
+      const rawT = tr.duration > 0 ? Math.min(1, tr.elapsed / tr.duration) : 1;
+      const dropStart = 0.24;
+      const hitTurf = 0.72;
+      if (rawT <= dropStart) {
+        const u = smoothstep(rawT / dropStart);
+        return new THREE.Vector3(
+          lerp(fromLocal.x, toLocal.x, u * 0.35),
+          lerp(fromLocal.y, fromLocal.y - 0.14, u),
+          lerp(fromLocal.z, toLocal.z, u * 0.45)
+        );
+      }
+      if (rawT <= hitTurf) {
+        const v = (rawT - dropStart) / (hitTurf - dropStart);
+        const startY = fromLocal.y - 0.14;
+        return new THREE.Vector3(
+          lerp(fromLocal.x, toLocal.x, 0.35 + 0.65 * smoothstep(v)),
+          lerp(startY, this.radius, v * v),
+          lerp(fromLocal.z, toLocal.z, 0.45 + 0.55 * smoothstep(v))
+        );
+      }
+      const w = (rawT - hitTurf) / Math.max(0.001, 1 - hitTurf);
+      return new THREE.Vector3(toLocal.x, this.radius + 0.08 * Math.sin(w * Math.PI), toLocal.z);
+    }
+
+    if (tr.customCurve === 'gkRiseFromCurled' && fromLocal && toLocal) {
+      const rawT = tr.duration > 0 ? Math.min(1, tr.elapsed / tr.duration) : 1;
+      const d = this.owner.dimensions;
+      const lieSign = Config.poses[tr.fromPose]?.lieSign ?? 1;
+      const pref = this.owner.preferredFoot || 'right';
+      const k = computeGkRiseKinematics(d, lieSign, pref, rawT);
+      return new THREE.Vector3(k.ballWorld.x, k.ballWorld.y, k.ballWorld.z);
+    }
 
     if (tr.customCurve === 'hurdleHop' && fromLocal && toLocal) {
       const rawT = tr.duration > 0 ? Math.min(1, tr.elapsed / tr.duration) : 1;
@@ -1063,19 +1223,40 @@ export class Ball {
     }
   }
 
-  #applyWorldTransform(worldPos, dt) {
+  #isBallHeldByGkHands(poseController) {
+    if (!poseController) return false;
+    const tr = poseController.transition;
+    if (tr) {
+      if (tr.customCurve === 'gkRiseFromCurled') return true;
+      if (tr.customCurve === 'gkDive' && tr.diveOutcome === 'catch' && tr.diveProfile && tr.elapsed >= tr.diveProfile.contactTime) {
+        return true;
+      }
+      const fromDribble = Config.ball.dribble[tr.fromPose];
+      const toDribble = Config.ball.dribble[tr.toPose];
+      return !!(
+        (fromDribble?.gkHandBounce || fromDribble?.gkCurled) &&
+        (toDribble?.gkHandBounce || toDribble?.gkCurled)
+      );
+    }
+    const dribble = Config.ball.dribble[poseController.currentPose];
+    return !!(dribble?.gkHandBounce || dribble?.gkCurled);
+  }
+
+  #applyWorldTransform(worldPos, dt, allowRoll = true) {
     this.mesh.visible = true;
     this.body.collisionResponse = true;
 
     if (this.hasPrevPos && dt > 0) {
-      const displacement = worldPos.clone().sub(this.prevWorldPos);
-      displacement.y = 0;
-      const dist = displacement.length();
-      if (dist > 0.0001) {
-        const rollAxis = new THREE.Vector3(displacement.z, 0, -displacement.x).normalize();
-        const rollAngle = dist / this.radius;
-        const deltaRot = new THREE.Quaternion().setFromAxisAngle(rollAxis, rollAngle);
-        this.mesh.quaternion.premultiply(deltaRot);
+      if (allowRoll) {
+        const displacement = worldPos.clone().sub(this.prevWorldPos);
+        displacement.y = 0;
+        const dist = displacement.length();
+        if (dist > 0.0001) {
+          const rollAxis = new THREE.Vector3(displacement.z, 0, -displacement.x).normalize();
+          const rollAngle = dist / this.radius;
+          const deltaRot = new THREE.Quaternion().setFromAxisAngle(rollAxis, rollAngle);
+          this.mesh.quaternion.premultiply(deltaRot);
+        }
       }
 
       this.body.velocity.set(
@@ -1186,6 +1367,7 @@ export class Ball {
       return;
     }
 
-    this.#applyWorldTransform(worldPos, dt);
+    const allowRoll = !this.releasedFlight ? !this.#isBallHeldByGkHands(poseController) : true;
+    this.#applyWorldTransform(worldPos, dt, allowRoll);
   }
 }

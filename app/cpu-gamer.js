@@ -36,7 +36,8 @@ export const CPU_GAMER_ACTUATOR_STATES = {
   SWITCH:      { id: 'SWITCH',      code: 'Sw', label: 'Switch Defender' },
   TACKLE:      { id: 'TACKLE',      code: 'Tk', label: 'Standing Tackle' },
   SLIDE:       { id: 'SLIDE',       code: 'Sl', label: 'Slide Tackle' },
-  CHASE:       { id: 'CHASE',       code: 'Ch', label: 'Chase Ball' }
+  CHASE:       { id: 'CHASE',       code: 'Ch', label: 'Chase Ball' },
+  WAIT:        { id: 'WAIT',        code: 'Wt', label: 'Wait' }
 };
 
 /**
@@ -1960,6 +1961,52 @@ export class CpuGamerActuator {
     // =========================================================================
     this.passTargetId = null;
 
+    // 0. Never chase (Ch), switch-press (Sw), or tackle (Tk/Sl) an opposing goalkeeper holding the
+    //    ball in hands (GCLb / GCRb / GSb / GWb). Stand off respectfully (>= 8.5 m) and wait.
+    if (obs.carrierGkInHands && !obs.teamHasBallControl) {
+      this.state = CPU_GAMER_ACTUATOR_STATES.WAIT.id;
+      this._lastChaseSide = 0;
+      const gkPos = obs.ballCarrierPos || obs.ballPos;
+      if (gkPos) {
+        const dx = active.x - gkPos.x;
+        const dz = active.z - gkPos.z;
+        const dist = Math.hypot(dx, dz);
+        const minStandoff = 8.5;
+        if (dist < minStandoff) {
+          const teamSide = obs.teamSide || 1;
+          let ux = dist > 0.35 ? (dx / dist) : -teamSide;
+          let uz = dist > 0.35 ? (dz / dist) : 0;
+          // Pull slightly toward own goal (-teamSide) so the player backs off cleanly toward midfield
+          ux = ux * 0.7 + (-teamSide) * 0.3;
+          const uLen = Math.max(1e-4, Math.hypot(ux, uz));
+          ux /= uLen;
+          uz /= uLen;
+          const standDist = 9.5;
+          const sx = Math.max(-halfL + 2.0, Math.min(halfL - 2.0, gkPos.x + ux * standDist));
+          const sz = Math.max(-halfW + 2.0, Math.min(halfW - 2.0, gkPos.z + uz * standDist));
+          return {
+            moveTarget: { x: sx, z: sz, urgent: false },
+            moveX: 0,
+            moveZ: 0,
+            moveMag: 0,
+            hasMove: false,
+            sprint: false,
+            switchTap: false,
+            press: null
+          };
+        }
+      }
+      return {
+        moveX: 0,
+        moveZ: 0,
+        moveMag: 0,
+        hasMove: false,
+        sprint: false,
+        switchTap: false,
+        press: null
+      };
+    }
+
     // Locate opposing ball carrier (if any) once for both side-approach Ch and standing tackle Tk
     let oppCarrier = null;
     let oppCarrierDistToBall = Infinity;
@@ -2446,6 +2493,8 @@ export class CpuGamer {
     this._moverAccum = Infinity;
     this._activeMoveTarget = null; // { x, z, urgent } | null
     this._lastActivePlayerId = null;
+    this._wasRestartLocked = false;
+    this._wasCarrierGkInHands = false;
   }
 
   setSkill(skill) {
@@ -2492,6 +2541,7 @@ export class CpuGamer {
     this._activeMoveTarget = null;
     this._lastActivePlayerId = null;
     this._wasRestartLocked = false;
+    this._wasCarrierGkInHands = false;
   }
 
   step(dt, obs) {
@@ -2517,6 +2567,18 @@ export class CpuGamer {
       this._wasRestartLocked = nowRestartLocked;
       this._intentAccum = Infinity;
       this._actuatorAccum = Infinity;
+    }
+
+    // Immediate actuator tick when opposing GK secures/releases the ball in hands so Ch/Tk/Sl aborts immediately
+    const nowCarrierGkInHands = Boolean(obs.carrierGkInHands);
+    if (nowCarrierGkInHands !== this._wasCarrierGkInHands) {
+      this._wasCarrierGkInHands = nowCarrierGkInHands;
+      this._actuatorAccum = Infinity;
+      if (nowCarrierGkInHands && !obs.teamHasBallControl) {
+        this._activeMoveTarget = null;
+        this.mover.reset();
+        this.presser.cancelPress();
+      }
     }
 
     this.intent.tickTimers(dt);

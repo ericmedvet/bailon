@@ -169,6 +169,7 @@ export class Mannequin {
     this.scene = scene;
     this.physicsWorld = physicsWorld;
     this.spawnConfig = spawnConfig;
+    this.isGk = Boolean(spawnConfig.isGk);
     this.preferredFoot = spawnConfig.preferredFoot || 'right';
     this.strength = this.#clampSportRating(
       spawnConfig.strength ?? Config.sport.defaultStrength,
@@ -230,6 +231,7 @@ export class Mannequin {
     this.poseController = new DynamicPoseController(spawnConfig.pose || 'standing', onPoseStateChange);
     this.poseController.setBodyDimensions(this.dimensions);
     this.poseController.setPreferredFoot(this.preferredFoot);
+    this.poseController.setSportRatings?.(this.strength, this.agility);
     this.onSoundEvent = null;
     this.#syncRunSpeedMultiplier();
 
@@ -277,6 +279,7 @@ export class Mannequin {
       Config.sport.maxStrength,
       Config.sport.defaultStrength
     );
+    this.poseController?.setSportRatings?.(this.strength, this.agility);
   }
 
   setTechnique(value) {
@@ -314,6 +317,7 @@ export class Mannequin {
       Config.sport.maxAgility,
       Config.sport.defaultAgility
     );
+    this.poseController?.setSportRatings?.(this.strength, this.agility);
   }
 
   setIntelligence(value) {
@@ -468,6 +472,124 @@ export class Mannequin {
       clearZ,
       clearanceRadius,
       aabb: hasParts ? { minX, maxX, minZ, maxZ } : null
+    };
+  }
+
+  /**
+   * Live Forward-Kinematics 9-capsule collision proxy for goalkeepers:
+   *   1. `torso`:         elliptical capsule pelvis bottom -> head crown (wide laterally, slim front-to-back)
+   *   2. `leftUpperArm`:  left shoulder -> left elbow
+   *   3. `leftForearm`:   left elbow -> left glove tip (+9cm glove reach)
+   *   4. `rightUpperArm`: right shoulder -> right elbow
+   *   5. `rightForearm`:  right elbow -> right glove tip (+9cm glove reach)
+   *   6. `leftThigh`:     left hip -> left knee
+   *   7. `leftShin`:      left knee -> left foot
+   *   8. `rightThigh`:    right hip -> right knee
+   *   9. `rightShin`:     right knee -> right foot
+   * Also returns exact live 3D glove positions (`leftHand`, `rightHand`, `handsMid`) for GK catch scoring.
+   */
+  getGoalkeeperCollisionCapsules() {
+    const d = this.dimensions;
+    const p = this.parts;
+    if (
+      !p?.pelvis || !p?.chest || !p?.head ||
+      !p?.leftUpperArm || !p?.leftForearm || !p?.rightUpperArm || !p?.rightForearm ||
+      !p?.leftThigh || !p?.leftShin || !p?.leftFoot || !p?.rightThigh || !p?.rightShin || !p?.rightFoot
+    ) {
+      return null;
+    }
+
+    const pt = (partName, lx, ly, lz) => {
+      const mesh = p[partName].mesh;
+      const v = new THREE.Vector3(lx, ly, lz).applyQuaternion(mesh.quaternion).add(mesh.position);
+      return { x: v.x, y: v.y, z: v.z };
+    };
+
+    const pelvisBot = pt('pelvis', 0, -d.pelvisHeight * 0.5, 0);
+    const headTop = pt('head', 0, d.headRadius * 0.95, 0);
+
+    // Orthonormal basis for elliptical torso capsule aligned with torso axis (a->b) and chest facing
+    const upV = new THREE.Vector3(
+      headTop.x - pelvisBot.x,
+      headTop.y - pelvisBot.y,
+      headTop.z - pelvisBot.z
+    );
+    const torsoLen = Math.max(0.2, upV.length());
+    upV.divideScalar(torsoLen);
+    const chestFwdRaw = new THREE.Vector3(0, 0, 1).applyQuaternion(p.chest.mesh.quaternion);
+    const rightV = new THREE.Vector3().crossVectors(upV, chestFwdRaw);
+    if (rightV.lengthSq() < 1e-6) {
+      rightV.set(1, 0, 0).applyQuaternion(p.chest.mesh.quaternion);
+    }
+    rightV.normalize();
+    const fwdV = new THREE.Vector3().crossVectors(rightV, upV).normalize();
+
+    const torsoMid = {
+      x: 0.5 * (pelvisBot.x + headTop.x),
+      y: 0.5 * (pelvisBot.y + headTop.y),
+      z: 0.5 * (pelvisBot.z + headTop.z)
+    };
+    const torsoRx = Math.max(d.pelvisWidth * 0.50, d.chestBottomWidth * 0.48, 0.19);
+    const torsoRz = Math.max(d.torsoDepth * 0.58, 0.105);
+
+    const leftShoulder = pt('leftUpperArm', 0, d.upperArmLength * 0.5, 0);
+    const leftElbow = pt('leftUpperArm', 0, -d.upperArmLength * 0.5, 0);
+    const leftHand = pt('leftForearm', 0, -(d.forearmLength * 0.5 + 0.09), 0);
+
+    const rightShoulder = pt('rightUpperArm', 0, d.upperArmLength * 0.5, 0);
+    const rightElbow = pt('rightUpperArm', 0, -d.upperArmLength * 0.5, 0);
+    const rightHand = pt('rightForearm', 0, -(d.forearmLength * 0.5 + 0.09), 0);
+
+    const leftHip = pt('leftThigh', 0, d.thighLength * 0.5, 0);
+    const leftKnee = pt('leftThigh', 0, -d.thighLength * 0.5, 0);
+    const leftFoot = pt('leftFoot', 0, -d.footHeight * 0.35, d.footLength * 0.25);
+
+    const rightHip = pt('rightThigh', 0, d.thighLength * 0.5, 0);
+    const rightKnee = pt('rightThigh', 0, -d.thighLength * 0.5, 0);
+    const rightFoot = pt('rightFoot', 0, -d.footHeight * 0.35, d.footLength * 0.25);
+
+    const uArmR = Math.max(d.upperArmRadius * 1.38, 0.072);
+    const fArmR = Math.max(d.forearmRadius * 1.55, 0.074);
+    const thighR = Math.max(d.thighRadius * 1.22, 0.090);
+    const shinR = Math.max(d.shinRadius * 1.32, 0.076);
+
+    const handsMid = {
+      x: 0.5 * (leftHand.x + rightHand.x),
+      y: 0.5 * (leftHand.y + rightHand.y),
+      z: 0.5 * (leftHand.z + rightHand.z)
+    };
+
+    return {
+      capsules: [
+        {
+          part: 'torso',
+          a: pelvisBot,
+          b: headTop,
+          mid: torsoMid,
+          halfLen: torsoLen * 0.5,
+          elliptical: true,
+          radius: torsoRx,
+          radiusX: torsoRx,
+          radiusZ: torsoRz,
+          rightAxis: { x: rightV.x, y: rightV.y, z: rightV.z },
+          upAxis: { x: upV.x, y: upV.y, z: upV.z },
+          fwdAxis: { x: fwdV.x, y: fwdV.y, z: fwdV.z },
+          isArm: false,
+          isForearm: false,
+          isLeg: false
+        },
+        { part: 'leftUpperArm',  a: leftShoulder,  b: leftElbow,  radius: uArmR,  isArm: true,  isForearm: false, isLeg: false },
+        { part: 'leftForearm',   a: leftElbow,     b: leftHand,   radius: fArmR,  isArm: true,  isForearm: true,  isLeg: false },
+        { part: 'rightUpperArm', a: rightShoulder, b: rightElbow, radius: uArmR,  isArm: true,  isForearm: false, isLeg: false },
+        { part: 'rightForearm',  a: rightElbow,    b: rightHand,  radius: fArmR,  isArm: true,  isForearm: true,  isLeg: false },
+        { part: 'leftThigh',     a: leftHip,       b: leftKnee,   radius: thighR, isArm: false, isForearm: false, isLeg: true },
+        { part: 'leftShin',      a: leftKnee,      b: leftFoot,   radius: shinR,  isArm: false, isForearm: false, isLeg: true },
+        { part: 'rightThigh',    a: rightHip,      b: rightKnee,  radius: thighR, isArm: false, isForearm: false, isLeg: true },
+        { part: 'rightShin',     a: rightKnee,     b: rightFoot,  radius: shinR,  isArm: false, isForearm: false, isLeg: true }
+      ],
+      leftHand,
+      rightHand,
+      handsMid
     };
   }
 
@@ -668,6 +790,7 @@ export class Mannequin {
       Config.sport.defaultIntelligence
     );
     this.poseController.setPreferredFoot(this.preferredFoot);
+    this.poseController.setSportRatings?.(this.strength, this.agility);
     this.#syncRunSpeedMultiplier();
     this.headFeatures = { ...Config.defaultHeadFeatures, ...(this.spawnConfig.headFeatures || {}) };
     this.appearance = this.#createInitialAppearance();

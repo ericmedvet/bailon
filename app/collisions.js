@@ -1,5 +1,11 @@
 import { TWO_PI } from './math.js';
-import { Config, REFERENCE_LEG_LENGTH } from './config.js';
+import {
+  Config,
+  REFERENCE_LEG_LENGTH,
+  GK_DIVE_SPECS,
+  computeGkDiveProfile,
+  computeGkDiveHandLocalAtContact
+} from './config.js';
 
 function wrapAngleRad(angle) {
   let a = angle;
@@ -595,6 +601,15 @@ export class CollisionEngine {
     if (ball.kickIgnoreTimer > 0 && ball.lastKickerId === id) return null;
     if (this.ballCooldowns.has(id)) return null;
 
+    const ctrl = m.poseController;
+    const isGkActive =
+      Boolean(m.isGk) ||
+      ctrl?.transition?.customCurve === 'gkDive' ||
+      Config.poses[ctrl?.currentPose]?.group === 'goalkeeper';
+    if (isGkActive) {
+      return this.#resolveBallWithGoalkeeper(ball, m);
+    }
+
     const proxy = m.getCollisionProxy();
     const bp = ball.freePosition;
     const bv = ball.freeVelocity;
@@ -696,7 +711,6 @@ export class CollisionEngine {
     const ballHeight = cy;
     const isHigh = ballHeight >= m.dimensions.hipHeight;
 
-    const ctrl = m.poseController;
     const currentPose = ctrl.currentPose;
     const targetBallPoseMap = {
       standing: 'standingBall',
@@ -844,6 +858,269 @@ export class CollisionEngine {
       ballHeight: Number(ballHeight.toFixed(2)),
       difficulty: Number(difficulty.toFixed(2)),
       capacity: Number(capacity.toFixed(2))
+    };
+  }
+
+  /**
+   * Goalkeeper 5-cylinder (live FK) ball collision, catch-vs-parry evaluation, physical deflection,
+   * and mid-dive in-place promotion (`parry -> GKS` promoted to `catch -> GSb/GCLb/GCRb`).
+   */
+  #resolveBallWithGoalkeeper(ball, m) {
+    const id = m.spawnConfig?.id || 'GK';
+    const bp = ball.freePosition;
+    const bv = ball.freeVelocity;
+    const p0 = (ball.hasPrevFreePos && ball.prevFreePosition)
+      ? { x: ball.prevFreePosition.x, y: ball.prevFreePosition.y, z: ball.prevFreePosition.z }
+      : { x: bp.x, y: bp.y, z: bp.z };
+    const p1 = { x: bp.x, y: bp.y, z: bp.z };
+
+    const gkData = (typeof m.getGoalkeeperCollisionCapsules === 'function'
+      ? m.getGoalkeeperCollisionCapsules()
+      : null) || buildFallbackGkCapsules(m);
+    if (!gkData || !gkData.capsules || gkData.capsules.length === 0) return null;
+
+    const gkCfg = Config.goalkeeper || {};
+    const quality = Math.max(0.50, Math.min(1.50, Number(gkCfg.quality) || 1.0));
+    const handCatchMargin = (gkCfg.handCatchRadius ?? 0.16) * Math.sqrt(quality);
+
+    // Test swept ball segment (p0 -> p1) against all 9 live FK capsules (elliptical torso + 4 arm + 4 leg).
+    // Track `bestCatchHit` (including forearm/glove catch halo) and `bestPhysHit` (strict physical contact)
+    // SEPARATELY so grazing the catch-only halo on an uncatchable fast shot never masks a real
+    // physical impact against the torso, arms, or legs!
+    let bestCatchHit = null;
+    let bestPhysHit = null;
+    for (const cap of gkData.capsules) {
+      const hasGloveHalo = Boolean(cap.isForearm ?? cap.isArm);
+      if (cap.elliptical) {
+        const ell = testSweptBallEllipticalCapsule(p0, p1, cap, ball.radius);
+        if (!ell) continue;
+        const score = ell.s;
+        if (!bestCatchHit || score < bestCatchHit.scoreT) {
+          bestCatchHit = { cap, contactPoint: ell.pointP, withinPhys: true, scoreT: score };
+        }
+        if (!bestPhysHit || score < bestPhysHit.scoreT) {
+          bestPhysHit = { cap, entry: ell, physDist: null, scoreT: score };
+        }
+        continue;
+      }
+
+      const res = closestPointsSegmentSegment3D(p0, p1, cap.a, cap.b);
+      const physDist = cap.radius + ball.radius;
+      const catchDist = hasGloveHalo ? physDist + handCatchMargin : physDist;
+      const withinPhys = res.dist < physDist;
+      const withinCatch = res.dist < catchDist;
+      if (!withinPhys && !withinCatch) continue;
+
+      if (withinCatch) {
+        const catchScore = res.s - (hasGloveHalo ? 0.04 : (cap.isArm ? 0.02 : 0));
+        if (!bestCatchHit || catchScore < bestCatchHit.scoreT) {
+          bestCatchHit = { cap, contactPoint: res.pointP, withinPhys, scoreT: catchScore };
+        }
+      }
+      if (withinPhys) {
+        const entry = findCapsuleEntryContact(p0, p1, cap.a, cap.b, physDist, res.s);
+        const physScore = entry.s - (cap.isArm ? 0.02 : 0);
+        if (!bestPhysHit || physScore < bestPhysHit.scoreT) {
+          bestPhysHit = { cap, entry, physDist, scoreT: physScore };
+        }
+      }
+    }
+
+    if (!bestCatchHit && !bestPhysHit) return null;
+
+    const vM = typeof m.getHorizontalVelocity === 'function'
+      ? m.getHorizontalVelocity(this._velA)
+      : { x: 0, z: 0 };
+    const relVx = bv.x - vM.x;
+    const relVy = bv.y;
+    const relVz = bv.z - vM.z;
+    const relSpeed = Math.hypot(relVx, relVy, relVz);
+
+    const mFacing = m.facing ?? m.heading ?? 0;
+    const fx = Math.sin(mFacing);
+    const fz = Math.cos(mFacing);
+    const hRelLen = Math.hypot(relVx, relVz);
+    const arrX = hRelLen > 0.15 ? -relVx / hRelLen : fx;
+    const arrZ = hRelLen > 0.15 ? -relVz / hRelLen : fz;
+    const cosAlpha = Math.max(-1, Math.min(1, fx * arrX + fz * arrZ));
+    const arrivalDeg = (Math.acos(cosAlpha) * 180) / Math.PI;
+    const dist3 = (u, v) => Math.hypot(u.x - v.x, u.y - v.y, u.z - v.z);
+
+    const ctrl = m.poseController;
+    const isDiving = ctrl?.transition?.customCurve === 'gkDive';
+    const isDiveParry = isDiving && ctrl.transition.diveOutcome === 'parry';
+    const isCurled = ctrl?.currentPose === 'gkCurledLeftBall' || ctrl?.currentPose === 'gkCurledRightBall';
+    const isGround = ctrl?.currentPose === 'groundBack' || ctrl?.currentPose === 'groundFront';
+    const canCatchState = !isGround && !isCurled && (!ctrl.isTransitioning() || isDiveParry);
+
+    // 1) Evaluate clean CATCH on `bestCatchHit` (if any)
+    if (bestCatchHit && canCatchState) {
+      const cBall = bestCatchHit.contactPoint;
+      const cDistToHands = Math.min(
+        dist3(cBall, gkData.leftHand),
+        dist3(cBall, gkData.rightHand),
+        dist3(cBall, gkData.handsMid)
+      );
+      const evalCatch = computeGkBallControlEvaluation({
+        technique: m.technique ?? 3,
+        agility: m.agility ?? 3,
+        relSpeed,
+        arrivalDeg,
+        distToHands: cDistToHands,
+        hitPart: bestCatchHit.cap.part,
+        isDiving,
+        quality
+      });
+
+      if (evalCatch.controlled) {
+        let promotedDive = false;
+        let targetPose = 'gkStandBall';
+        if (isDiveParry) {
+          promotedDive = ctrl.promoteGkDiveToCatch();
+          targetPose = ctrl.transition?.toPose || 'gkStandBall';
+        } else if (!ctrl.isTransitioning()) {
+          const diveCode = cBall.y < (m.dimensions?.hipHeight ?? 0.8) * 0.65 ? 'CLS' : 'CMS';
+          if (ctrl.requestGkDive(diveCode, 'catch')) {
+            targetPose = ctrl.transition?.toPose || 'gkStandBall';
+          } else if (ctrl.canTransitionTo('standingBall')) {
+            ctrl.requestPose('standingBall', { variant: 'low', startAtContact: true });
+            targetPose = 'standingBall';
+          }
+        }
+
+        const tr = ctrl.transition;
+        const captureDur = tr ? Math.max(0.14, Math.min(0.28, tr.duration - tr.elapsed)) : 0.22;
+        ball.captureByMannequin(m, { x: cBall.x, y: cBall.y, z: cBall.z }, captureDur);
+        return {
+          type: 'ball',
+          isGoalkeeper: true,
+          mannequin: m,
+          controlled: true,
+          promotedDive,
+          hitPart: bestCatchHit.cap.part,
+          distToHands: Number(cDistToHands.toFixed(2)),
+          reason: evalCatch.reason,
+          arrivalDeg: Math.round(arrivalDeg),
+          relSpeed: Number(relSpeed.toFixed(1)),
+          ballHeight: Number(cBall.y.toFixed(2)),
+          difficulty: Number(evalCatch.difficulty.toFixed(2)),
+          capacity: Number(evalCatch.capacity.toFixed(2)),
+          targetPose
+        };
+      }
+    }
+
+    // 2) Physical deflection against the exact entry surface of `bestPhysHit` across all 9 capsules
+    if (!bestPhysHit) return null;
+
+    const { cap, entry, physDist } = bestPhysHit;
+    const hitBall = entry.pointP;
+
+    let nx, ny, nz;
+    let pushOut = 0.018;
+    if (cap.elliptical && entry.normal) {
+      nx = entry.normal.x;
+      ny = entry.normal.y;
+      nz = entry.normal.z;
+      pushOut = Math.max(0.015, (entry.penetration || 0) + 0.015);
+    } else {
+      const hitAxis = entry.pointQ;
+      const dx = hitBall.x - hitAxis.x;
+      const dy = hitBall.y - hitAxis.y;
+      const dz = hitBall.z - hitAxis.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > 1e-4) {
+        nx = dx / dist;
+        ny = dy / dist;
+        nz = dz / dist;
+      } else {
+        const rLen = Math.hypot(relVx, relVy, relVz) || 1;
+        nx = -relVx / rLen;
+        ny = -relVy / rLen;
+        nz = -relVz / rLen;
+      }
+      pushOut = Math.max(0.015, physDist - dist + 0.015);
+    }
+
+    let vRelDotN = relVx * nx + relVy * ny + relVz * nz;
+    // If ball started inside or grazed perpendicularly, ensure normal opposes incoming velocity
+    if (vRelDotN > 0.15 && relSpeed > 0.8) {
+      if (entry.s <= 0.005) return null; // already moving cleanly away from capsule
+      const rLen = Math.hypot(relVx, relVy, relVz) || 1;
+      nx = -relVx / rLen;
+      ny = -relVy / rLen;
+      nz = -relVz / rLen;
+      vRelDotN = -relSpeed;
+    }
+
+    const distToHands = Math.min(
+      dist3(hitBall, gkData.leftHand),
+      dist3(hitBall, gkData.rightHand),
+      dist3(hitBall, gkData.handsMid)
+    );
+    const evalPhys = computeGkBallControlEvaluation({
+      technique: m.technique ?? 3,
+      agility: m.agility ?? 3,
+      relSpeed,
+      arrivalDeg,
+      distToHands,
+      hitPart: cap.part,
+      isDiving,
+      quality
+    });
+
+    bp.x = hitBall.x + nx * pushOut;
+    bp.y = Math.max(ball.radius, hitBall.y + ny * pushOut);
+    bp.z = hitBall.z + nz * pushOut;
+
+    const eArm = gkCfg.parryRestitution ?? 0.54;
+    const e = cap.isArm ? eArm : (cap.isLeg ? 0.44 : 0.36);
+    const tangDamp = cap.isArm ? 0.78 : 0.70;
+    const carry = cap.isArm ? 0.38 : 0.28;
+
+    const vN = Math.min(0, vRelDotN);
+    const tVx = relVx - vN * nx;
+    const tVy = relVy - vN * ny;
+    const tVz = relVz - vN * nz;
+
+    let outVx = tVx * tangDamp - e * vN * nx + vM.x * carry;
+    let outVy = tVy * tangDamp - e * vN * ny;
+    let outVz = tVz * tangDamp - e * vN * nz + vM.z * carry;
+
+    // On arm/glove parries, add a clean reflex push forward/outward away from the goal mouth
+    if (cap.isArm) {
+      const bias = (gkCfg.parryOutwardBias ?? 0.42) * Math.min(18, Math.max(4, relSpeed));
+      const leftX = Math.cos(mFacing);
+      const leftZ = -Math.sin(mFacing);
+      const isLeftArmPart = cap.part === 'leftArm' || cap.part === 'leftUpperArm' || cap.part === 'leftForearm';
+      const diveSign = ctrl?.transition?.diveProfile?.dirSign || (isLeftArmPart ? 1 : -1);
+      outVx += (fx * 0.72 + leftX * diveSign * 0.68) * bias * 0.55;
+      outVz += (fz * 0.72 + leftZ * diveSign * 0.68) * bias * 0.55;
+      outVy += Math.max(0.8, bias * 0.14);
+    } else if (ny > 0.4) {
+      outVy += 0.65;
+    }
+
+    bv.x = outVx;
+    bv.y = outVy;
+    bv.z = outVz;
+
+    this.ballCooldowns.set(id, 0.22);
+
+    return {
+      type: 'ball',
+      isGoalkeeper: true,
+      mannequin: m,
+      controlled: false,
+      promotedDive: false,
+      hitPart: cap.part,
+      distToHands: Number(distToHands.toFixed(2)),
+      reason: canCatchState ? evalPhys.reason : 'Pose cannot catch',
+      arrivalDeg: Math.round(arrivalDeg),
+      relSpeed: Number(relSpeed.toFixed(1)),
+      ballHeight: Number(hitBall.y.toFixed(2)),
+      difficulty: Number(evalPhys.difficulty.toFixed(2)),
+      capacity: Number(evalPhys.capacity.toFixed(2))
     };
   }
 }
@@ -1605,5 +1882,504 @@ export function evaluateCollisionFoul(event, teamIdA, teamIdB) {
     offenderMannequin: offender,
     spot: { x: (pA.x + pB.x) * 0.5, z: (pA.z + pB.z) * 0.5 },
     reason: `both fell (${Math.max(speedA, speedB).toFixed(1)} vs ${Math.min(speedA, speedB).toFixed(1)} m/s)`
+  };
+}
+
+/**
+ * Exact 3D closest points between finite line segments P(s) = p0 + s*(p1-p0) and Q(t) = q0 + t*(q1-q0).
+ * Returns { s, t, dist, pointP, pointQ } with s, t clamped in [0, 1].
+ */
+export function closestPointsSegmentSegment3D(p0, p1, q0, q1) {
+  const ux = p1.x - p0.x, uy = p1.y - p0.y, uz = p1.z - p0.z;
+  const vx = q1.x - q0.x, vy = q1.y - q0.y, vz = q1.z - q0.z;
+  const wx = p0.x - q0.x, wy = p0.y - q0.y, wz = p0.z - q0.z;
+
+  const a = ux * ux + uy * uy + uz * uz;
+  const b = ux * vx + uy * vy + uz * vz;
+  const c = vx * vx + vy * vy + vz * vz;
+  const d = ux * wx + uy * wy + uz * wz;
+  const e = vx * wx + vy * wy + vz * wz;
+  const D = a * c - b * b;
+
+  let sc, sN, sD = D;
+  let tc, tN, tD = D;
+
+  if (D < 1e-8) {
+    sN = 0.0;
+    sD = 1.0;
+    tN = e;
+    tD = c;
+  } else {
+    sN = (b * e - c * d);
+    tN = (a * e - b * d);
+    if (sN < 0.0) {
+      sN = 0.0;
+      tN = e;
+      tD = c;
+    } else if (sN > sD) {
+      sN = sD;
+      tN = e + b;
+      tD = c;
+    }
+  }
+
+  if (tN < 0.0) {
+    tN = 0.0;
+    if (-d < 0.0) {
+      sN = 0.0;
+    } else if (-d > a) {
+      sN = sD;
+    } else {
+      sN = -d;
+      sD = a;
+    }
+  } else if (tN > tD) {
+    tN = tD;
+    if ((-d + b) < 0.0) {
+      sN = 0.0;
+    } else if ((-d + b) > a) {
+      sN = sD;
+    } else {
+      sN = (-d + b);
+      sD = a;
+    }
+  }
+
+  sc = Math.abs(sN) < 1e-8 ? 0.0 : (sD > 1e-8 ? sN / sD : 0.0);
+  tc = Math.abs(tN) < 1e-8 ? 0.0 : (tD > 1e-8 ? tN / tD : 0.0);
+  sc = Math.max(0, Math.min(1, sc));
+  tc = Math.max(0, Math.min(1, tc));
+
+  const pointP = { x: p0.x + sc * ux, y: p0.y + sc * uy, z: p0.z + sc * uz };
+  const pointQ = { x: q0.x + tc * vx, y: q0.y + tc * vy, z: q0.z + tc * vz };
+  const dist = Math.hypot(pointP.x - pointQ.x, pointP.y - pointQ.y, pointP.z - pointQ.z);
+  return { s: sc, t: tc, dist, pointP, pointQ };
+}
+
+/**
+ * Finds the exact first-touch ENTRY point along swept segment p0->p1 where a sphere of combined
+ * radius `R` first enters capsule (q0->q1), guaranteeing a true front-facing outward normal even
+ * when a fast 34-40 m/s shot pierces straight through the capsule axis.
+ */
+function findCapsuleEntryContact(p0, p1, q0, q1, R, sDeep) {
+  const vx = q1.x - q0.x, vy = q1.y - q0.y, vz = q1.z - q0.z;
+  const vLenSq = vx * vx + vy * vy + vz * vz;
+
+  const evalAt = (s) => {
+    const px = p0.x + s * (p1.x - p0.x);
+    const py = p0.y + s * (p1.y - p0.y);
+    const pz = p0.z + s * (p1.z - p0.z);
+    const t = vLenSq > 1e-8
+      ? Math.max(0, Math.min(1, ((px - q0.x) * vx + (py - q0.y) * vy + (pz - q0.z) * vz) / vLenSq))
+      : 0;
+    const qx = q0.x + t * vx;
+    const qy = q0.y + t * vy;
+    const qz = q0.z + t * vz;
+    return {
+      s,
+      t,
+      dist: Math.hypot(px - qx, py - qy, pz - qz),
+      pointP: { x: px, y: py, z: pz },
+      pointQ: { x: qx, y: qy, z: qz }
+    };
+  };
+
+  const at0 = evalAt(0);
+  if (at0.dist < R) return at0;
+
+  let lo = 0;
+  let hi = Math.max(0, Math.min(1, sDeep));
+  for (let i = 0; i < 12; i++) {
+    const mid = 0.5 * (lo + hi);
+    if (evalAt(mid).dist < R) hi = mid;
+    else lo = mid;
+  }
+  return evalAt(hi);
+}
+
+/**
+ * Exact swept-sphere vs. elliptical-cross-section torso capsule test:
+ * Evaluates normalized elliptical distance along segment p0 -> p1 in the torso's orthonormal frame
+ * (`rightAxis` width `radiusX`, `fwdAxis` depth `radiusZ`, `upAxis` half-length `halfLen`), finds the
+ * first-touch entry surface via bisection, and computes the exact outward gradient normal in world space.
+ */
+export function testSweptBallEllipticalCapsule(p0, p1, cap, ballR) {
+  const Rx = (cap.radiusX ?? cap.radius) + ballR;
+  const Rz = (cap.radiusZ ?? cap.radius) + ballR;
+  const Ry = Rz;
+  const hh = cap.halfLen ?? 0.40;
+  const m = cap.mid;
+  const rx = cap.rightAxis, ux = cap.upAxis, fx = cap.fwdAxis;
+
+  const evalAt = (s) => {
+    const px = p0.x + s * (p1.x - p0.x);
+    const py = p0.y + s * (p1.y - p0.y);
+    const pz = p0.z + s * (p1.z - p0.z);
+    const dx = px - m.x, dy = py - m.y, dz = pz - m.z;
+    const lx = dx * rx.x + dy * rx.y + dz * rx.z;
+    const ly = dx * ux.x + dy * ux.y + dz * ux.z;
+    const lz = dx * fx.x + dy * fx.y + dz * fx.z;
+    const capY = ly > hh ? (ly - hh) : (ly < -hh ? (ly + hh) : 0);
+    const q = (lx * lx) / (Rx * Rx) + (capY * capY) / (Ry * Ry) + (lz * lz) / (Rz * Rz);
+    return { s, q, lx, capY, lz, pointP: { x: px, y: py, z: pz } };
+  };
+
+  // Sample 9 points + refine around minimum to guarantee never missing thin Z-axis hits at 40 m/s
+  let best = evalAt(0);
+  for (let i = 1; i <= 8; i++) {
+    const cand = evalAt(i / 8);
+    if (cand.q < best.q) best = cand;
+  }
+  let gLo = Math.max(0, best.s - 0.125);
+  let gHi = Math.min(1, best.s + 0.125);
+  for (let i = 0; i < 8; i++) {
+    const m1 = gLo + (gHi - gLo) / 3;
+    const m2 = gHi - (gHi - gLo) / 3;
+    const e1 = evalAt(m1);
+    const e2 = evalAt(m2);
+    if (e1.q < e2.q) { gHi = m2; if (e1.q < best.q) best = e1; }
+    else { gLo = m1; if (e2.q < best.q) best = e2; }
+  }
+  if (best.q >= 1.0) return null;
+
+  // Find first-touch entry surface along [0, best.s]
+  const at0 = evalAt(0);
+  let hit = at0;
+  if (at0.q >= 1.0) {
+    let lo = 0;
+    let hi = best.s;
+    for (let i = 0; i < 12; i++) {
+      const mid = 0.5 * (lo + hi);
+      if (evalAt(mid).q < 1.0) hi = mid;
+      else lo = mid;
+    }
+    hit = evalAt(hi);
+  }
+
+  // Exact analytical outward gradient normal of the elliptical capsule in local -> world space
+  const glx = hit.lx / (Rx * Rx);
+  const gly = hit.capY / (Ry * Ry);
+  const glz = hit.lz / (Rz * Rz);
+  let wx = glx * rx.x + gly * ux.x + glz * fx.x;
+  let wy = glx * rx.y + gly * ux.y + glz * fx.y;
+  let wz = glx * rx.z + gly * ux.z + glz * fx.z;
+  const nLen = Math.hypot(wx, wy, wz);
+  let normal;
+  if (nLen > 1e-6) {
+    normal = { x: wx / nLen, y: wy / nLen, z: wz / nLen };
+  } else {
+    const vx = p1.x - p0.x, vy = p1.y - p0.y, vz = p1.z - p0.z;
+    const vLen = Math.hypot(vx, vy, vz) || 1;
+    normal = { x: -vx / vLen, y: -vy / vLen, z: -vz / vLen };
+  }
+
+  const penetration = hit.q < 1.0 ? (1 - Math.sqrt(Math.max(0, hit.q))) * Rz : 0;
+  return { s: hit.s, pointP: hit.pointP, normal, penetration };
+}
+
+/**
+ * Fallback 9-capsule GK proxy for headless unit-test mocks that do not build Three.js meshes.
+ */
+export function buildFallbackGkCapsules(m) {
+  const d = m.dimensions || { totalHeight: 1.80, hipHeight: 0.85, shoulderOffset: 0.24, hipOffset: 0.10, upperArmRadius: 0.055, forearmRadius: 0.045, thighRadius: 0.075, shinRadius: 0.055, pelvisWidth: 0.34, chestBottomWidth: 0.38, torsoDepth: 0.20 };
+  const rx = m.rootPosition?.x ?? 0;
+  const rz = m.rootPosition?.z ?? 0;
+  const f = m.facing ?? m.heading ?? 0;
+  const fx = Math.sin(f), fz = Math.cos(f);
+  const lx = Math.cos(f), lz = -Math.sin(f);
+  const hipY = d.hipHeight;
+  const kneeY = hipY * 0.52;
+  const shY = d.totalHeight * 0.78;
+  const elbY = shY - 0.24;
+  const pt = (lat, y, fwd) => ({ x: rx + lx * lat + fx * fwd, y, z: rz + lz * lat + fz * fwd });
+
+  const leftElb = pt(d.shoulderOffset + 0.18, elbY, 0.14);
+  const rightElb = pt(-(d.shoulderOffset + 0.18), elbY, 0.14);
+  const leftHand = pt(d.shoulderOffset + 0.34, elbY - 0.02, 0.36);
+  const rightHand = pt(-(d.shoulderOffset + 0.34), elbY - 0.02, 0.36);
+  const handsMid = {
+    x: 0.5 * (leftHand.x + rightHand.x),
+    y: 0.5 * (leftHand.y + rightHand.y),
+    z: 0.5 * (leftHand.z + rightHand.z)
+  };
+  const torsoA = pt(0, hipY, 0);
+  const torsoB = pt(0, d.totalHeight, 0);
+
+  return {
+    capsules: [
+      {
+        part: 'torso',
+        a: torsoA,
+        b: torsoB,
+        mid: pt(0, 0.5 * (hipY + d.totalHeight), 0),
+        halfLen: 0.5 * (d.totalHeight - hipY),
+        elliptical: true,
+        radius: 0.21,
+        radiusX: 0.21,
+        radiusZ: 0.115,
+        rightAxis: { x: lx, y: 0, z: lz },
+        upAxis: { x: 0, y: 1, z: 0 },
+        fwdAxis: { x: fx, y: 0, z: fz },
+        isArm: false, isForearm: false, isLeg: false
+      },
+      { part: 'leftUpperArm',  a: pt(d.shoulderOffset, shY, 0),  b: leftElb,  radius: 0.075, isArm: true,  isForearm: false, isLeg: false },
+      { part: 'leftForearm',   a: leftElb,                       b: leftHand, radius: 0.075, isArm: true,  isForearm: true,  isLeg: false },
+      { part: 'rightUpperArm', a: pt(-d.shoulderOffset, shY, 0), b: rightElb, radius: 0.075, isArm: true,  isForearm: false, isLeg: false },
+      { part: 'rightForearm',  a: rightElb,                      b: rightHand,radius: 0.075, isArm: true,  isForearm: true,  isLeg: false },
+      { part: 'leftThigh',     a: pt(d.hipOffset, hipY, 0),      b: pt(d.hipOffset, kneeY, 0.10), radius: 0.090, isArm: false, isForearm: false, isLeg: true },
+      { part: 'leftShin',      a: pt(d.hipOffset, kneeY, 0.10),  b: pt(d.hipOffset, 0.05, 0),     radius: 0.076, isArm: false, isForearm: false, isLeg: true },
+      { part: 'rightThigh',    a: pt(-d.hipOffset, hipY, 0),     b: pt(-d.hipOffset, kneeY, 0.10),radius: 0.090, isArm: false, isForearm: false, isLeg: true },
+      { part: 'rightShin',     a: pt(-d.hipOffset, kneeY, 0.10), b: pt(-d.hipOffset, 0.05, 0),    radius: 0.076, isArm: false, isForearm: false, isLeg: true }
+    ],
+    leftHand,
+    rightHand,
+    handsMid
+  };
+}
+
+/**
+ * Deterministic goalkeeper ball-control vs. parry evaluation depending on:
+ *   - `technique` (1..5★) & `agility` (1..5★),
+ *   - relative ball speed (`relSpeed`),
+ *   - arrival frontality (`arrivalDeg`),
+ *   - 3D distance from contact point to live GK hands (`distToHands`),
+ *   - hit body cylinder (`leftArm`/`rightArm` vs `torso` vs `leftLeg`/`rightLeg`),
+ *   - global `goalkeeper.quality`.
+ */
+export function computeGkBallControlEvaluation({
+  technique = 3,
+  agility = 3,
+  relSpeed = 15,
+  arrivalDeg = 0,
+  distToHands = 0,
+  hitPart = 'leftArm',
+  isDiving = false,
+  quality = Config.goalkeeper?.quality ?? 1.0
+}) {
+  const gkCfg = Config.goalkeeper || {};
+  const maxCatchSpeed = (gkCfg.catchMaxSpeed ?? 32.0) * Math.max(0.65, Math.min(1.35, quality));
+
+  // Shots hitting the goalkeeper's legs/feet never get caught with hands (physical leg save / parry)
+  if (
+    hitPart === 'leftLeg' || hitPart === 'rightLeg' ||
+    hitPart === 'leftThigh' || hitPart === 'leftShin' ||
+    hitPart === 'rightThigh' || hitPart === 'rightShin'
+  ) {
+    return {
+      controlled: false,
+      capacity: 0,
+      difficulty: 1,
+      reason: `Leg deflection (${hitPart})`
+    };
+  }
+
+  if (relSpeed > maxCatchSpeed) {
+    return {
+      controlled: false,
+      capacity: 0,
+      difficulty: 1,
+      reason: `Shot too fast to catch (${relSpeed.toFixed(1)} > ${maxCatchSpeed.toFixed(0)} m/s)`
+    };
+  }
+
+  const techU = (Math.max(1, Math.min(5, Number(technique) || 3)) - 1) / 4;
+  const agiU = (Math.max(1, Math.min(5, Number(agility) || 3)) - 1) / 4;
+  const skill = 0.55 * techU + 0.45 * agiU;
+  const capacity = Math.max(0.20, Math.min(1.08, (0.44 + 0.46 * skill) * Math.max(0.65, Math.min(1.35, quality))));
+
+  // Difficulty components in [0, 1]
+  const spdNorm = Math.max(0, Math.min(1, (relSpeed - 9.0) / Math.max(8.0, maxCatchSpeed - 9.0)));
+  const angNorm = Math.max(0, Math.min(1, (arrivalDeg - 45) / 115));
+  const handDistNorm = Math.max(0, Math.min(1, (distToHands - 0.16) / 0.55));
+  const torsoPenalty = hitPart === 'torso' ? 0.14 : 0.0;
+  const divePenalty = isDiving ? 0.08 : 0.0;
+
+  const difficulty = Math.max(
+    0,
+    Math.min(1.25, 0.42 * spdNorm + 0.22 * angNorm + 0.36 * handDistNorm + torsoPenalty + divePenalty)
+  );
+
+  const controlled = difficulty <= capacity;
+  const reason = controlled
+    ? `GK Catch (${hitPart}, dHand=${distToHands.toFixed(2)}m, ${difficulty.toFixed(2)}<=${capacity.toFixed(2)})`
+    : `GK Parry (${hitPart}, dHand=${distToHands.toFixed(2)}m, ${difficulty.toFixed(2)}>${capacity.toFixed(2)})`;
+
+  return { controlled, capacity, difficulty, reason };
+}
+
+/**
+ * Selects the optimal dive code among the 27 GK dives (`{L,C,R} x {H,M,L} x {S,M,L}`) to intercept
+ * an incoming shot arriving at `interceptPoint` (world `{x, y, z}`) after `flightTime` seconds.
+ * Shared between GoalkeeperTab (Phase 2) and OffballAgent GK AI (Phase 3).
+ */
+export function selectBestGkDiveForShot({
+  gkPos,
+  gkFacing,
+  interceptPoint,
+  flightTime = 0.40,
+  strength = 3,
+  agility = 3,
+  bodyDimensions,
+  preferredFoot = 'right'
+}) {
+  const fx = Math.sin(gkFacing);
+  const fz = Math.cos(gkFacing);
+  const lx = Math.cos(gkFacing);
+  const lz = -Math.sin(gkFacing);
+
+  const relX = interceptPoint.x - gkPos.x;
+  const relZ = interceptPoint.z - gkPos.z;
+  const localX = relX * lx + relZ * lz; // + left, - right
+  const localZ = relX * fx + relZ * fz; // + forward toward shooter
+  const localY = Math.max(Config.ball.radius, interceptPoint.y);
+
+  let bestCode = 'CMS';
+  let bestScore = Infinity;
+  let bestProfile = null;
+
+  for (const code of Object.keys(GK_DIVE_SPECS)) {
+    const profile = computeGkDiveProfile(code, strength, agility, bodyDimensions, 'parry', preferredFoot);
+
+    // Filter out wrong-side dives when shot is clearly to the opposite side
+    if (localX > 0.42 && profile.dir === 'R') continue;
+    if (localX < -0.42 && profile.dir === 'L') continue;
+    if (Math.abs(localX) > 1.05 && profile.dir === 'C') continue;
+
+    // Exact GK root displacement achieved at contactTime (matching #evaluateGkDive velocity pulse)
+    const moveDur = profile.isStandingSave ? Math.max(0.18, profile.landTime * 0.85) : Math.max(0.24, profile.landTime * 0.94);
+    const uC = Math.max(0, Math.min(1, profile.contactTime / moveDur));
+    const sAtContact = profile.travelDist * uC * uC * (6 - 8 * uC + 3 * uC * uC);
+
+    const handLocal = computeGkDiveHandLocalAtContact(bodyDimensions, profile);
+    const reachX = (profile.dirSign !== 0 ? profile.dirSign * sAtContact : 0) + handLocal.x;
+    const reachY = handLocal.y;
+    const reachZ = (profile.dirSign === 0 ? sAtContact : 0) + handLocal.z;
+
+    const errX = Math.abs(reachX - localX);
+    const errY = Math.abs(reachY - localY);
+    const errZ = Math.abs(reachZ - Math.max(0, localZ)) * 0.25;
+    const latePenalty = Math.max(0, profile.contactTime - Math.max(0.12, flightTime)) * 1.6;
+
+    // Mild preference for staying on feet (standing save) when reach error is comparable
+    const groundBias = profile.isGroundSave ? 0.08 : 0.0;
+
+    const score = Math.hypot(errX * 1.15, errY * 1.05, errZ) + latePenalty + groundBias;
+    if (score < bestScore) {
+      bestScore = score;
+      bestCode = code;
+      bestProfile = profile;
+    }
+  }
+
+  return { code: bestCode, score: bestScore, profile: bestProfile, localTarget: { x: localX, y: localY, z: localZ } };
+}
+
+/**
+ * Deterministic 2-axis resolution for a goalkeeper's 6-yard rush/smother dive (`GKC` — `CLS`/`CLM`/`CLL`)
+ * colliding with a ball-carrying player (opponent OR teammate!):
+ *   - Axis 1 (Ball outcome): `steal` (GK cleanly claims ball into hands), `dislodge` (ball knocked loose
+ *     without GK control), or `miss` (carrier retains ball), driven by GK Agility+Technique vs carrier
+ *     Technique, glove-to-ball distance, frontality, and global `goalkeeper.quality`.
+ *   - Axis 2 (Physical fall): `groundBack` / `groundFront` / `null` + knockback from impact momentum & Strength.
+ *   - Foul (`isFoul`): ONLY possible when `isOpponent === true` (never foul on a teammate!); triggers a foul
+ *     (penalty inside the box) when the GK misses the ball and collides with/trips the opponent or makes a
+ *     late non-steal contact from behind/side causing a fall.
+ */
+export function resolveGkSmotherContact({
+  gk,
+  target,
+  targetHasBall = true,
+  isOpponent = true,
+  ballWorldPos = null,
+  quality = Config.goalkeeper?.quality ?? 1.0
+}) {
+  if (!gk || !target) return null;
+
+  const gkFacing = gk.facing ?? gk.heading ?? 0;
+  const gFx = Math.sin(gkFacing);
+  const gFz = Math.cos(gkFacing);
+
+  // Extended diving gloves point ahead of the rushing GK
+  const handsWorld = {
+    x: gk.x + gFx * 0.85,
+    z: gk.z + gFz * 0.85
+  };
+
+  const bx = ballWorldPos?.x ?? target.x;
+  const bz = ballWorldPos?.z ?? target.z;
+  const distToBall = Math.hypot(handsWorld.x - bx, handsWorld.z - bz);
+  const distToBody = Math.hypot(handsWorld.x - target.x, handsWorld.z - target.z);
+  const reachRadius = 1.48 * Math.sqrt(Math.max(0.65, Math.min(1.40, quality)));
+
+  if (distToBall > reachRadius && distToBody > 1.05) return null;
+
+  // Approach angle relative to target's facing (0 deg = frontal, 180 deg = from behind)
+  const tFacing = target.facing ?? target.heading ?? 0;
+  const tFx = Math.sin(tFacing);
+  const tFz = Math.cos(tFacing);
+  const toGkX = gk.x - target.x;
+  const toGkZ = gk.z - target.z;
+  const toGkLen = Math.hypot(toGkX, toGkZ);
+  const cosApproach = toGkLen > 1e-4
+    ? Math.max(-1, Math.min(1, (toGkX / toGkLen) * tFx + (toGkZ / toGkLen) * tFz))
+    : 1;
+  const approachDeg = (Math.acos(cosApproach) * 180) / Math.PI;
+
+  // Axis 1: Ball outcome score Q in [0..1+]
+  const gkAgi = Math.max(1, Math.min(5, Number(gk.agility) || 3));
+  const gkTech = Math.max(1, Math.min(5, Number(gk.technique) || 3));
+  const tTech = Math.max(1, Math.min(5, Number(target.technique) || 3));
+  const gkSkill = 0.55 * gkAgi + 0.45 * gkTech;
+  const skillTerm = (gkSkill - tTech) * 0.085;
+  const proximityTerm = Math.max(0, 1 - distToBall / Math.max(0.5, reachRadius)) * 0.48;
+  const frontalTerm = (1 - approachDeg / 180) * 0.16;
+  const score = Math.max(0, (0.28 + proximityTerm + frontalTerm + skillTerm) * Math.max(0.65, Math.min(1.35, quality)));
+
+  let outcome = 'miss';
+  if (targetHasBall && distToBall <= reachRadius) {
+    if (score >= 0.56) {
+      outcome = 'steal';
+    } else if (score >= 0.28) {
+      outcome = 'dislodge';
+    }
+  }
+
+  // Axis 2: Physical fall & knockback
+  const gVx = gk.vx ?? (gFx * (gk.speed || 3.6));
+  const gVz = gk.vz ?? (gFz * (gk.speed || 3.6));
+  const tVx = target.vx ?? (tFx * (target.speed || 0));
+  const tVz = target.vz ?? (tFz * (target.speed || 0));
+  const relSpeed = Math.hypot(gVx - tVx, gVz - tVz);
+  const wGk = getStrengthWeight(gk.strength ?? 3);
+  const wT = getStrengthWeight(target.strength ?? 3);
+  const impactScore = relSpeed * (wGk / Math.max(0.6, wT));
+
+  const kbLen = Math.hypot(gFx, gFz) || 1;
+  const knockbackDir = { x: gFx / kbLen, z: gFz / kbLen };
+
+  let fallPose = null;
+  if (distToBody <= 1.05 && impactScore >= 3.2) {
+    // Swept low dive trips victim backward if hit from behind, forward if hit head-on
+    fallPose = approachDeg >= 115 ? 'groundBack' : 'groundFront';
+  }
+
+  // Independent Foul check: ONLY when colliding with an OPPONENT (never a teammate!)
+  const isFoul = Boolean(
+    isOpponent && (
+      (outcome === 'miss' && (fallPose !== null || distToBody <= 0.72)) ||
+      (outcome === 'dislodge' && fallPose !== null && approachDeg > 110)
+    )
+  );
+
+  return {
+    outcome,
+    score,
+    fallPose,
+    isFoul,
+    approachDeg: Math.round(approachDeg),
+    distToBall: Number(distToBall.toFixed(2)),
+    distToBody: Number(distToBody.toFixed(2)),
+    handsWorld,
+    knockbackDir
   };
 }

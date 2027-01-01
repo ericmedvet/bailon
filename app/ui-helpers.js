@@ -253,8 +253,9 @@ export function buildIntelligenceStarsRow(getIntelligence, setIntelligence, { la
   });
 }
 
-export function buildSportCharacteristicsSection(mannequin) {
+export function buildSportCharacteristicsSection(mannequin, { onChange = null } = {}) {
   const section = createControlSection('Sport Characteristics');
+  const notify = () => { if (typeof onChange === 'function') onChange(); };
   const footRow = document.createElement('div');
   footRow.className = 'flex items-center justify-between gap-2';
 
@@ -268,27 +269,27 @@ export function buildSportCharacteristicsSection(mannequin) {
   const buttons = {};
   const strengthControl = buildStrengthStarsRow(
     () => mannequin.strength,
-    (val) => mannequin.setStrength(val)
+    (val) => { mannequin.setStrength(val); notify(); }
   );
   const techniqueControl = buildTechniqueStarsRow(
     () => mannequin.technique,
-    (val) => mannequin.setTechnique(val)
+    (val) => { mannequin.setTechnique(val); notify(); }
   );
   const speedControl = buildSpeedStarsRow(
     () => mannequin.speed,
-    (val) => mannequin.setSpeed(val)
+    (val) => { mannequin.setSpeed(val); notify(); }
   );
   const staminaControl = buildStaminaStarsRow(
     () => mannequin.stamina,
-    (val) => mannequin.setStamina(val)
+    (val) => { mannequin.setStamina(val); notify(); }
   );
   const agilityControl = buildAgilityStarsRow(
     () => mannequin.agility,
-    (val) => mannequin.setAgility(val)
+    (val) => { mannequin.setAgility(val); notify(); }
   );
   const intelligenceControl = buildIntelligenceStarsRow(
     () => mannequin.intelligence,
-    (val) => mannequin.setIntelligence(val)
+    (val) => { mannequin.setIntelligence(val); notify(); }
   );
 
   const sync = () => {
@@ -314,6 +315,7 @@ export function buildSportCharacteristicsSection(mannequin) {
     fBtn.addEventListener('click', () => {
       mannequin.setPreferredFoot(opt.value);
       sync();
+      notify();
     });
     footGroup.appendChild(fBtn);
     buttons[opt.value] = fBtn;

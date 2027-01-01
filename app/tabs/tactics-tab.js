@@ -7,6 +7,7 @@ import {
   CollisionEngine,
   resolveStandingTackleContact,
   resolveSlideTackleContact,
+  resolveGkSmotherContact,
   evaluateCollisionFoul,
   resolveMannequinGoalCollisions
 } from '../collisions.js';
@@ -920,6 +921,23 @@ export class TacticsTab {
       ? this.ballCarrierActor.mannequin.rootPosition
       : null;
 
+    // True only when the current ball carrier is a GK holding the ball in their HANDS
+    // (ground curled GCLb/GCRb, rising to GSb, hand-bouncing GSb/GWb, or releasing a kick from hands;
+    // FALSE when the GK controls the ball at their feet in Sb/Wb/Jb/Rb or drops it to Sb).
+    let carrierGkInHands = false;
+    if (this.ballCarrierActor && this.ballCarrierActor.role.line === 'gk') {
+      const ctrl = this.ballCarrierActor.mannequin.poseController;
+      const tr = ctrl.transition;
+      const isHandPose = (p) =>
+        p === 'gkCurledLeftBall' ||
+        p === 'gkCurledRightBall' ||
+        p === 'gkStandBall' ||
+        p === 'gkWalkBall';
+      carrierGkInHands = tr
+        ? (isHandPose(tr.toPose) || (isHandPose(tr.fromPose) && tr.toPose !== 'standingBall'))
+        : isHandPose(ctrl.currentPose);
+    }
+
     const ballOrCarrierVelWorld = this.tacticsBall?.mode === 'free'
       ? { x: this.tacticsBall.freeVelocity.x, z: this.tacticsBall.freeVelocity.z }
       : this.ballCarrierActor
@@ -970,6 +988,7 @@ export class TacticsTab {
           ballCarrierPos: ballCarrierWorldPos
             ? { x: ballCarrierWorldPos.x, z: ballCarrierWorldPos.z }
             : null,
+          carrierGkInHands,
           activePlayer: {
             id: activeActor.id,
             x: activeActor.mannequin.rootPosition.x,
@@ -1228,6 +1247,7 @@ export class TacticsTab {
           ballWorldPos: { x: effectiveBallPos.x, y: restartCtx ? Config.ball.radius : liveBallY, z: effectiveBallPos.z },
           ballVelWorld: restartCtx ? { x: 0, y: 0, z: 0 } : ballVelWorld,
           ballCarrierWorldPos: effectiveCarrierPos,
+          carrierGkInHands: restartCtx ? false : carrierGkInHands,
           fixedTargetWorld,
           fixedTargetUrgent,
           ignoreObstacles,
@@ -1242,6 +1262,11 @@ export class TacticsTab {
           teammatesWorld: teamSnapshots[actor.teamId],
           opponentsWorld: teamSnapshots[oppTeamId],
           intelligence: actor.mannequin.intelligence,
+          strength: actor.mannequin.strength,
+          agility: actor.mannequin.agility,
+          bodyDimensions: actor.mannequin.dimensions,
+          preferredFoot: actor.mannequin.preferredFoot,
+          isDiving: actor.mannequin.poseController.transition?.customCurve === 'gkDive',
           fieldLength: this.fieldLength,
           fieldWidth: this.fieldWidth
         });
@@ -1257,6 +1282,15 @@ export class TacticsTab {
         if (actor.agent.stateCode === 'L') laneCount++;
         if (actor.agent.stateCode === 'F') freeCount++;
 
+        if (
+          input.diveCode &&
+          actor.role.line === 'gk' &&
+          actor.mannequin.poseController.transition?.customCurve !== 'gkDive'
+        ) {
+          actor.mannequin.poseController.requestGkDive(input.diveCode, 'parry', {
+            isRushClaim: Boolean(input.diveIsRushClaim)
+          });
+        }
         actor.controller.update(dt, input, false, null);
         actor.mannequin.update(dt);
       }
@@ -1267,10 +1301,11 @@ export class TacticsTab {
       this.#syncActorBadge(actor);
     }
 
-    // 4. Resolve active Standing Tackles (TK) and Slide Tackles (TS) against opposing players before body-body collisions
+    // 4. Resolve active Standing Tackles (TK), Slide Tackles (TS), and GK 6-Yard Smother dives (GKC) before body-body collisions
     if (matchPhase === MATCH_PHASES.LIVE) {
       this.#resolveActiveStandingTackles();
       this.#resolveActiveSlideTackles();
+      this.#resolveActiveGkSmothers();
     }
 
     // 4b. Resolve mannequin-mannequin collisions across active players + vocalizations
@@ -1373,6 +1408,186 @@ export class TacticsTab {
         `Ball: ${carrierLabel} (${this.ballWorldPos.x.toFixed(1)}m, ${this.ballWorldPos.z.toFixed(1)}m)\n` +
         `States: B=${blockCount} C=${closeCount} I=${interceptCount} M=${markCount} R=${receiveCount} D=${deepRunCount} L=${laneCount} F=${freeCount}\n` +
         `Moving: ${movingCount}/22  |  Collisions: ${this.collisionCount}${gamerSuffix}${tackleSuffix}`;
+    }
+  }
+
+  #resolveActiveGkSmothers() {
+    for (const gkActor of this.actors) {
+      if (gkActor.role.line !== 'gk') continue;
+      const gCtrl = gkActor.mannequin.poseController;
+      const tr = gCtrl.transition;
+      if (!tr || tr.customCurve !== 'gkDive' || !tr.isRushClaim || tr.smotherResolved) continue;
+
+      const u = tr.duration > 0 ? (tr.elapsed / tr.duration) : 1;
+      if (u < 0.14 || u > 0.72) continue;
+
+      const gm = gkActor.mannequin;
+      const gSpd = Math.max(3.2, gm.getLocomotionSpeed());
+      const gSnap = {
+        x: gm.rootPosition.x,
+        z: gm.rootPosition.z,
+        facing: gm.facing,
+        heading: gm.heading,
+        speed: gSpd,
+        vx: Math.sin(gm.facing) * gSpd,
+        vz: Math.cos(gm.facing) * gSpd,
+        strength: gm.strength,
+        technique: gm.technique,
+        agility: gm.agility
+      };
+
+      // Check opposing ball carrier first, then any nearby upright opponent (never strip a teammate!)
+      const candidates = this.actors
+        .filter((a) => {
+          if (a === gkActor || a.teamId === gkActor.teamId) return false;
+          const p = a.mannequin.poseController.currentPose;
+          return p !== 'groundBack' && p !== 'groundFront';
+        })
+        .sort((a, b) => (b === this.ballCarrierActor ? 1 : 0) - (a === this.ballCarrierActor ? 1 : 0));
+
+      for (const target of candidates) {
+        const targetHasBall = target === this.ballCarrierActor;
+        if (!targetHasBall && target.teamId === gkActor.teamId) continue;
+
+        const om = target.mannequin;
+        const oSpd = om.getLocomotionSpeed();
+        const isOpponent = target.teamId !== gkActor.teamId;
+        const ballPos = targetHasBall
+          ? (this.tacticsBall?.mesh?.position || this.ballWorldPos)
+          : null;
+
+        const res = resolveGkSmotherContact({
+          gk: gSnap,
+          target: {
+            x: om.rootPosition.x,
+            z: om.rootPosition.z,
+            facing: om.facing,
+            heading: om.heading,
+            speed: oSpd,
+            vx: Math.sin(om.heading) * oSpd,
+            vz: Math.cos(om.heading) * oSpd,
+            strength: om.strength,
+            technique: om.technique
+          },
+          targetHasBall,
+          isOpponent,
+          ballWorldPos: ballPos
+        });
+        if (!res) continue;
+
+        tr.smotherResolved = true;
+        const oCtrl = om.poseController;
+        const targetPrevPose = oCtrl.currentPose;
+        let didFall = false;
+
+        // 1. Physical knockback & optional fall
+        om.applyCollisionImpulse(res.knockbackDir.x * 1.4, res.knockbackDir.z * 1.4, 0);
+        if (res.fallPose) {
+          didFall = true;
+          if (targetHasBall && res.outcome !== 'steal') {
+            this.#releaseCurrentCarrierToFree({ preservePose: true });
+          }
+          if (oCtrl.isTransitioning()) oCtrl.reset('standing');
+          const fallTarget = res.fallPose === 'groundFront' ? 'groundFront' : 'groundBack';
+          if (oCtrl.canTransitionTo(fallTarget)) {
+            oCtrl.requestPose(fallTarget);
+          } else {
+            oCtrl.reset(fallTarget);
+          }
+        }
+
+        // 2. Ball outcome (steal -> GK in-place promotion to GCLb/GCRb/GSb; dislodge -> loose ball pushed away from goal)
+        if (targetHasBall && res.outcome === 'steal') {
+          this.#releaseCurrentCarrierToFree({ preservePose: true });
+          if (!didFall && (targetPrevPose === 'joggingBall' || targetPrevPose === 'runningBall')) {
+            oCtrl.reset(targetPrevPose === 'runningBall' ? 'running' : 'jogging');
+            if (oCtrl.canTransitionTo('walking')) oCtrl.requestPose('walking');
+          } else if (!didFall && Config.poses[oCtrl.currentPose]?.hasBall) {
+            oCtrl.reset('standing');
+          }
+
+          gCtrl.promoteGkDiveToCatch();
+          this.ballCarrierActor = gkActor;
+          this.possessionTeam = gkActor.teamId;
+          this.matchRules.recordTouch(gkActor.teamId);
+          this.passTrajectory = null;
+          if (this.tacticsBall) {
+            const bx = ballPos?.x ?? res.handsWorld.x;
+            const bz = ballPos?.z ?? res.handsWorld.z;
+            const rem = Math.max(0.16, tr.duration - tr.elapsed);
+            this.tacticsBall.captureByMannequin(gm, { x: bx, y: 0.22, z: bz }, rem);
+          }
+          const gMode = this.teamGamerModes[gkActor.teamId];
+          if (gMode === 'cpu' || gMode === 'human') {
+            this.#setTeamActiveActor(gkActor.teamId, gkActor);
+          }
+          this.soundEngine?.emit({
+            type: SOUND_EVENTS.BALL_CONTROL,
+            energy: 0.55,
+            isHigh: false,
+            position: { x: res.handsWorld.x, y: 0.25, z: res.handsWorld.z }
+          });
+          this.#syncBallRingColor();
+        } else if (targetHasBall && res.outcome === 'dislodge') {
+          const bx = ballPos?.x ?? om.rootPosition.x;
+          const bz = ballPos?.z ?? om.rootPosition.z;
+          this.#releaseCurrentCarrierToFree({ preservePose: true });
+          if (!didFall && Config.poses[oCtrl.currentPose]?.hasBall) {
+            oCtrl.reset('walking');
+          }
+          this.matchRules.recordTouch(gkActor.teamId);
+          // Push loose ball out away from own goal along GK's rush vector
+          const pushSpd = 7.2;
+          if (this.tacticsBall) {
+            this.tacticsBall.launchFree(
+              { x: bx, y: this.tacticsBall.radius + 0.08, z: bz },
+              { x: res.knockbackDir.x * pushSpd, y: 1.4, z: res.knockbackDir.z * pushSpd },
+              { bounceAtBounds: !this.matchRulesEnabled, hasGoals: true, fieldLength: this.fieldLength, fieldWidth: this.fieldWidth }
+            );
+            this.tacticsBall.lastKickerId = gm.spawnConfig?.id || null;
+            this.tacticsBall.kickIgnoreTimer = 0.28;
+          }
+          this.soundEngine?.emit({
+            type: SOUND_EVENTS.BALL_REBOUND,
+            energy: 0.58,
+            position: { x: bx, y: 0.22, z: bz }
+          });
+        }
+
+        // 3. Foul check (strictly ONLY if target is an opponent -> PENALTY inside the box!)
+        const tag = res.isFoul ? 'FOUL' : res.outcome.toUpperCase();
+        this.lastTackleSummary = `${gkActor.teamId} GK (GKC) -> ${tag}${isOpponent ? '' : ' [TM]'} (Q=${res.score.toFixed(2)})`;
+        if (res.isFoul && isOpponent && this.matchRulesEnabled) {
+          const ev = this.matchRules.triggerFoul(
+            { x: om.rootPosition.x, z: om.rootPosition.z },
+            target.teamId
+          );
+          if (ev?.whistle) {
+            this.soundEngine?.emit({
+              type: SOUND_EVENTS.WHISTLE,
+              kind: ev.whistle.kind,
+              reason: ev.whistle.reason
+            });
+          }
+          if (!didFall) {
+            const isVictimGrounded = oCtrl.currentPose === 'groundBack' || oCtrl.currentPose === 'groundFront';
+            if (!isVictimGrounded) {
+              if (target === this.ballCarrierActor) {
+                this.#releaseCurrentCarrierToFree({ preservePose: true });
+              }
+              const stumbleFrom = Config.transitions[`${targetPrevPose}->standing`]?.stumbleVariant
+                ? targetPrevPose
+                : 'standing';
+              oCtrl.reset(stumbleFrom);
+              oCtrl.requestPose('standing', { variant: 'stumble', stumbleSide: om.preferredFoot });
+            }
+          }
+        }
+
+        this.#syncActorBadge(gkActor);
+        this.#syncActorBadge(target);
+        break;
+      }
     }
   }
 
@@ -2032,6 +2247,7 @@ export class TacticsTab {
         const mannequin = new Mannequin(this.sceneRenderer.scene, this.physicsWorld, {
           id: actorId,
           name: `${team.teamId}-${role.code}`,
+          isGk: role.line === 'gk',
           shirtNumber: roleIdx + 1,
           x: 0,
           z: 0,

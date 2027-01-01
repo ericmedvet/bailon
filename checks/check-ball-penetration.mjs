@@ -1,4 +1,13 @@
-import { Config, computeBodyDimensions, computeJugglingAnchor, REFERENCE_LEG_LENGTH } from '../app/config.js';
+import {
+  Config,
+  computeBodyDimensions,
+  computeJugglingAnchor,
+  computeGkCurledBallLocalPos,
+  computeGkHandBounceBallLocalPos,
+  computeGkRiseKinematics,
+  computeGkDiveHandLocalAtContact,
+  REFERENCE_LEG_LENGTH
+} from '../app/config.js';
 import { DynamicPoseController } from '../app/poses.js';
 import { TWO_PI, lerp, smoothstep } from '../app/math.js';
 
@@ -163,6 +172,14 @@ function evalPoseBallLocal(poseName, phase, d, prefFoot = 'right') {
   if (params.static) {
     return [footX, r, footZ + r + params.gap];
   }
+  if (params.gkCurled) {
+    const info = computeGkCurledBallLocalPos(d, params.lieSign ?? 1, phase);
+    return [info.worldLocal.x, info.worldLocal.y, info.worldLocal.z];
+  }
+  if (params.gkHandBounce) {
+    const hb = computeGkHandBounceBallLocalPos(d, phase);
+    return [hb.x, hb.y, hb.z];
+  }
   if (params.juggling) {
     const u = ((phase % TWO_PI) + TWO_PI) % TWO_PI / TWO_PI;
     const parabola = 4 * u * (1 - u);
@@ -245,6 +262,54 @@ function evalTransitionBallLocal(tr, d, prefFoot = 'right') {
     (tr.customCurve === 'hurdleHop' && tr.toPose !== 'standingBall')
   ) ? tr.livePhase : tr.toPhase;
   const toLocal = evalPoseBallLocal(tr.toPose, toPhase, d, prefFoot);
+
+  if (tr.customCurve === 'gkDive') {
+    const p = tr.diveProfile;
+    if (!p) return toLocal || null;
+    const cp = computeGkDiveHandLocalAtContact(d, p);
+    if (tr.elapsed < p.contactTime) {
+      const u = Math.max(0, Math.min(1, tr.elapsed / Math.max(0.05, p.contactTime)));
+      const sx = cp.x * 0.35;
+      const sy = Math.max(r, lerp(r + 0.15, cp.y * 0.72, 0.5));
+      const sz = cp.z + 6.5;
+      return [
+        lerp(sx, cp.x, u),
+        Math.max(r, lerp(sy, cp.y, u) + 0.18 * Math.sin(u * Math.PI)),
+        lerp(sz, cp.z, u)
+      ];
+    }
+    if (p.outcome === 'parry') return null;
+    if (!toLocal) return [cp.x, cp.y, cp.z];
+    const uSettle = smoothstep(Math.max(0, Math.min(1, (tr.elapsed - p.contactTime) / Math.max(0.08, p.landTime - p.contactTime))));
+    const clearZ = (p.isGroundSave ? 0.12 : 0.08) * Math.sin(uSettle * Math.PI);
+    return [
+      lerp(cp.x, toLocal[0], uSettle),
+      Math.max(r, lerp(cp.y, toLocal[1], uSettle)),
+      lerp(cp.z, toLocal[2], uSettle) + clearZ
+    ];
+  }
+
+  if (tr.customCurve === 'gkDropBallToFeet' && fromLocal && toLocal) {
+    const rawT = tr.duration > 0 ? Math.min(1, tr.elapsed / tr.duration) : 1;
+    const dropStart = 0.24, hitTurf = 0.72;
+    if (rawT <= dropStart) {
+      const u = smoothstep(rawT / dropStart);
+      return [lerp(fromLocal[0], toLocal[0], u * 0.35), lerp(fromLocal[1], fromLocal[1] - 0.14, u), lerp(fromLocal[2], toLocal[2], u * 0.45)];
+    }
+    if (rawT <= hitTurf) {
+      const v = (rawT - dropStart) / (hitTurf - dropStart);
+      return [lerp(fromLocal[0], toLocal[0], 0.35 + 0.65 * smoothstep(v)), lerp(fromLocal[1] - 0.14, r, v * v), lerp(fromLocal[2], toLocal[2], 0.45 + 0.55 * smoothstep(v))];
+    }
+    const w = (rawT - hitTurf) / Math.max(0.001, 1 - hitTurf);
+    return [toLocal[0], r + 0.08 * Math.sin(w * Math.PI), toLocal[2]];
+  }
+
+  if (tr.customCurve === 'gkRiseFromCurled' && fromLocal && toLocal) {
+    const rawT = tr.duration > 0 ? Math.min(1, tr.elapsed / tr.duration) : 1;
+    const lieSign = Config.poses[tr.fromPose]?.lieSign ?? 1;
+    const k = computeGkRiseKinematics(d, lieSign, prefFoot, rawT);
+    return [k.ballWorld.x, k.ballWorld.y, k.ballWorld.z];
+  }
 
   if (tr.customCurve === 'hurdleHop' && fromLocal && toLocal) {
     const rawT = tr.duration > 0 ? Math.min(1, tr.elapsed / tr.duration) : 1;

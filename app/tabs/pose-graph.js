@@ -1,31 +1,52 @@
-import { Config } from '../config.js';
+import { Config, GK_DIVE_SOURCES, getGkDiveTargetPose, computeGkDiveProfile } from '../config.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const POSE_GRAPH_VIEWBOX = { width: 424, height: 436 };
 const POSE_GRAPH_NODE_RADIUS = 13;
 
-const POSE_GRAPH_NODE_POSITIONS = {
-  standingWide:         { x: 26,  y: 20 },
-  standingKneeling:     { x: 144, y: 20 },
-  groundFront:          { x: 26,  y: 74 },
-  groundBack:           { x: 26,  y: 242 },
-  standing:             { x: 200, y: 74 },
-  walking:              { x: 200, y: 162 },
-  walkingLeft:          { x: 96,  y: 126 },
-  walkingBack:          { x: 76,  y: 170 },
-  walkingRight:         { x: 124, y: 206 },
-  jogging:              { x: 200, y: 288 },
-  joggingLeft:          { x: 96,  y: 256 },
-  joggingBack:          { x: 76,  y: 300 },
-  joggingRight:         { x: 124, y: 336 },
-  running:              { x: 200, y: 382 },
-  runningCall:          { x: 112, y: 406 },
-  standingControlBall:  { x: 286, y: 20 },
-  standingJugglingBall: { x: 364, y: 20 },
-  standingBall:         { x: 352, y: 74 },
-  walkingBall:          { x: 352, y: 162 },
-  joggingBall:          { x: 352, y: 288 },
-  runningBall:          { x: 352, y: 382 }
+const POSE_GRAPH_TABS = [
+  { id: 'player',     label: 'Player' },
+  { id: 'goalkeeper', label: 'Goalkeeper' }
+];
+
+const POSE_GRAPH_NODE_POSITIONS_BY_TAB = {
+  player: {
+    standingWide:         { x: 26,  y: 20 },
+    standingKneeling:     { x: 144, y: 20 },
+    groundFront:          { x: 26,  y: 74 },
+    groundBack:           { x: 26,  y: 242 },
+    standing:             { x: 200, y: 74 },
+    walking:              { x: 200, y: 162 },
+    walkingLeft:          { x: 96,  y: 126 },
+    walkingBack:          { x: 76,  y: 170 },
+    walkingRight:         { x: 124, y: 206 },
+    jogging:              { x: 200, y: 288 },
+    joggingLeft:          { x: 96,  y: 256 },
+    joggingBack:          { x: 76,  y: 300 },
+    joggingRight:         { x: 124, y: 336 },
+    running:              { x: 200, y: 382 },
+    runningCall:          { x: 112, y: 406 },
+    standingControlBall:  { x: 286, y: 20 },
+    standingJugglingBall: { x: 364, y: 20 },
+    standingBall:         { x: 352, y: 74 },
+    walkingBall:          { x: 352, y: 162 },
+    joggingBall:          { x: 352, y: 288 },
+    runningBall:          { x: 352, y: 382 }
+  },
+  goalkeeper: {
+    standing:             { x: 42,  y: 66 },
+    walking:              { x: 42,  y: 186 },
+    gkForward:            { x: 178, y: 36 },
+    gkLeft:               { x: 108, y: 126 },
+    gkStanding:           { x: 178, y: 126 },
+    gkRight:              { x: 248, y: 126 },
+    gkBack:               { x: 178, y: 214 },
+    gkCurledLeftBall:     { x: 108, y: 334 },
+    gkCurledRightBall:    { x: 224, y: 334 },
+    gkStandBall:          { x: 326, y: 254 },
+    gkWalkBall:           { x: 380, y: 150 },
+    standingBall:         { x: 364, y: 366 }
+  }
 };
 
 function createSvgElement(tag, attrs = {}) {
@@ -166,37 +187,220 @@ function evalCubicBezier(p0, c1, c2, p1, t) {
  * showing one label per variant only when a transition has 2+ variants.
  */
 export class PoseGraphView {
-  constructor(mannequin, { onSelectPose }) {
+  constructor(mannequin, { onSelectPose, onTriggerGkDive = null }) {
     this.mannequin = mannequin;
     this.onSelectPose = onSelectPose;
+    this.onTriggerGkDive = onTriggerGkDive;
+    this.activeTab = 'player';
+    this.tabButtons = {};
+
+    // Compact 27-dive tester state (shown under Goalkeeper graph)
+    this.diveDir = 'L';
+    this.diveHeight = 'M';
+    this.diveReach = 'M';
+    this.diveOutcome = 'catch';
+    this.diveButtons = { dir: {}, height: {}, reach: {}, outcome: {} };
+    this.diveInfoEl = null;
+    this.diveTriggerBtn = null;
 
     this.rootEl = document.createElement('div');
-    this.rootEl.className = 'pt-0.5';
+    this.rootEl.className = 'pt-0.5 space-y-1.5';
 
-    this.nodePositions = this.#computeNodePositions();
+    this.tabBarEl = this.#buildTabBar();
+    this.svgContainerEl = document.createElement('div');
+    this.divePanelEl = this.#buildGkDivePanel();
+    this.rootEl.appendChild(this.tabBarEl);
+    this.rootEl.appendChild(this.svgContainerEl);
+    this.rootEl.appendChild(this.divePanelEl);
+
+    this.nodePositions = {};
     this.nodeElements = new Map();
     this.edgeElements = new Map();
 
-    this.#buildSvg();
+    this.#rebuildGraph();
+    this.#updateDivePanelVisibility();
+  }
+
+  #buildTabBar() {
+    const bar = document.createElement('div');
+    bar.className = 'flex items-center gap-1';
+    for (const tab of POSE_GRAPH_TABS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = tab.label;
+      btn.addEventListener('click', () => {
+        if (this.activeTab === tab.id) return;
+        this.activeTab = tab.id;
+        this.#updateTabStyles();
+        this.#rebuildGraph();
+        this.#updateDivePanelVisibility();
+        if (this.mannequin?.poseController) {
+          this.update(this.mannequin.poseController.getStateSummary());
+        }
+      });
+      bar.appendChild(btn);
+      this.tabButtons[tab.id] = btn;
+    }
+    this.#updateTabStyles();
+    return bar;
+  }
+
+  #updateTabStyles() {
+    for (const tab of POSE_GRAPH_TABS) {
+      const btn = this.tabButtons[tab.id];
+      if (!btn) continue;
+      const active = tab.id === this.activeTab;
+      btn.className = active
+        ? 'px-2.5 py-0.5 text-[11px] font-semibold rounded bg-slate-800 text-white transition-colors'
+        : 'px-2.5 py-0.5 text-[11px] font-medium rounded bg-slate-100 text-slate-600 hover:bg-slate-200 transition-colors';
+    }
+  }
+
+  #buildGkDivePanel() {
+    const panel = document.createElement('div');
+    panel.className = 'rounded-md border border-slate-200/80 bg-slate-50/90 p-2 space-y-1.5';
+
+    const header = document.createElement('div');
+    header.className = 'flex items-center justify-between';
+    const title = document.createElement('span');
+    title.className = 'text-[10px] font-semibold uppercase tracking-wide text-slate-500';
+    title.textContent = 'Diving Saves (27)';
+    this.diveInfoEl = document.createElement('span');
+    this.diveInfoEl.className = 'text-[10px] font-mono text-slate-500';
+    header.appendChild(title);
+    header.appendChild(this.diveInfoEl);
+    panel.appendChild(header);
+
+    const grid = document.createElement('div');
+    grid.className = 'grid grid-cols-2 gap-x-2 gap-y-1';
+
+    const makeRow = (label, groupKey, options, getter, setter) => {
+      const row = document.createElement('div');
+      row.className = 'flex items-center justify-between gap-1';
+      const lbl = document.createElement('span');
+      lbl.className = 'text-[10px] text-slate-500 font-medium';
+      lbl.textContent = label;
+      const grp = document.createElement('div');
+      grp.className = 'flex items-center gap-0.5';
+      for (const opt of options) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = opt.label;
+        b.title = opt.title;
+        b.addEventListener('click', () => {
+          setter(opt.value);
+          this.syncDivePanel();
+        });
+        grp.appendChild(b);
+        this.diveButtons[groupKey][opt.value] = b;
+      }
+      row.appendChild(lbl);
+      row.appendChild(grp);
+      return row;
+    };
+
+    grid.appendChild(makeRow('Dir', 'dir', [
+      { value: 'L', label: 'L', title: 'Left lateral dive' },
+      { value: 'C', label: 'C', title: 'Center forward dive' },
+      { value: 'R', label: 'R', title: 'Right lateral dive' }
+    ], () => this.diveDir, (v) => { this.diveDir = v; }));
+
+    grid.appendChild(makeRow('Height', 'height', [
+      { value: 'H', label: 'H', title: 'High dive' },
+      { value: 'M', label: 'M', title: 'Medium height dive' },
+      { value: 'L', label: 'L', title: 'Low ground dive' }
+    ], () => this.diveHeight, (v) => { this.diveHeight = v; }));
+
+    grid.appendChild(makeRow('Reach', 'reach', [
+      { value: 'S', label: 'S', title: 'Short reach' },
+      { value: 'M', label: 'M', title: 'Medium reach' },
+      { value: 'L', label: 'L', title: 'Long reach' }
+    ], () => this.diveReach, (v) => { this.diveReach = v; }));
+
+    grid.appendChild(makeRow('Outcome', 'outcome', [
+      { value: 'catch', label: 'Catch', title: 'Block & retain ball (-> GSb / GCLb / GCRb)' },
+      { value: 'parry', label: 'Parry', title: 'Deflect / no catch (-> GKS)' }
+    ], () => this.diveOutcome, (v) => { this.diveOutcome = v; }));
+
+    panel.appendChild(grid);
+
+    this.diveTriggerBtn = document.createElement('button');
+    this.diveTriggerBtn.type = 'button';
+    this.diveTriggerBtn.className = 'w-full py-1 px-2 text-[11px] font-semibold rounded bg-rose-600 hover:bg-rose-700 text-white transition-colors';
+    this.diveTriggerBtn.addEventListener('click', () => {
+      const code = `${this.diveDir}${this.diveHeight}${this.diveReach}`;
+      if (this.onTriggerGkDive) {
+        this.onTriggerGkDive(code, this.diveOutcome);
+      } else if (this.mannequin?.poseController) {
+        const pc = this.mannequin.poseController;
+        if (!GK_DIVE_SOURCES.includes(pc.currentPose)) {
+          pc.reset('gkStanding');
+        }
+        pc.requestGkDive(code, this.diveOutcome);
+      }
+    });
+    panel.appendChild(this.diveTriggerBtn);
+
+    this.syncDivePanel();
+    return panel;
+  }
+
+  #updateDivePanelVisibility() {
+    if (!this.divePanelEl) return;
+    this.divePanelEl.style.display = this.activeTab === 'goalkeeper' ? '' : 'none';
+    if (this.activeTab === 'goalkeeper') {
+      this.syncDivePanel();
+    }
+  }
+
+  syncDivePanel() {
+    if (!this.divePanelEl || !this.mannequin) return;
+    const styleBtn = (btn, active) => {
+      btn.className = active
+        ? 'px-1.5 py-0.5 text-[10px] font-semibold rounded bg-slate-800 text-white transition-colors'
+        : 'px-1.5 py-0.5 text-[10px] font-medium rounded bg-white text-slate-600 border border-slate-200 hover:bg-slate-100 transition-colors';
+    };
+    for (const [k, b] of Object.entries(this.diveButtons.dir)) styleBtn(b, k === this.diveDir);
+    for (const [k, b] of Object.entries(this.diveButtons.height)) styleBtn(b, k === this.diveHeight);
+    for (const [k, b] of Object.entries(this.diveButtons.reach)) styleBtn(b, k === this.diveReach);
+    for (const [k, b] of Object.entries(this.diveButtons.outcome)) styleBtn(b, k === this.diveOutcome);
+
+    const code = `${this.diveDir}${this.diveHeight}${this.diveReach}`;
+    const targetPose = getGkDiveTargetPose(code, this.diveOutcome, this.mannequin.preferredFoot);
+    const targetLabel = Config.poses[targetPose]?.label || targetPose;
+    const profile = computeGkDiveProfile(
+      code,
+      this.mannequin.strength,
+      this.mannequin.agility,
+      this.mannequin.dimensions,
+      this.diveOutcome,
+      this.mannequin.preferredFoot
+    );
+    if (this.diveInfoEl) {
+      this.diveInfoEl.textContent = `${profile.travelDist.toFixed(2)}m · ${Math.round(profile.contactTime * 1000)}ms`;
+    }
+    if (this.diveTriggerBtn) {
+      this.diveTriggerBtn.textContent = `Dive ${code} → ${targetLabel}`;
+    }
   }
 
   #computeNodePositions() {
+    const tabMap = POSE_GRAPH_NODE_POSITIONS_BY_TAB[this.activeTab] || POSE_GRAPH_NODE_POSITIONS_BY_TAB.player;
     const positions = {};
-    const poseKeys = Object.keys(Config.poses);
-    let extraIdx = 0;
-
-    for (const key of poseKeys) {
-      if (POSE_GRAPH_NODE_POSITIONS[key]) {
-        positions[key] = { ...POSE_GRAPH_NODE_POSITIONS[key] };
-      } else {
-        positions[key] = {
-          x: 34 + (extraIdx % 5) * 54,
-          y: POSE_GRAPH_VIEWBOX.height - 18 - Math.floor(extraIdx / 5) * 32
-        };
-        extraIdx++;
+    for (const [key, pos] of Object.entries(tabMap)) {
+      if (Config.poses[key]) {
+        positions[key] = { ...pos };
       }
     }
     return positions;
+  }
+
+  #rebuildGraph() {
+    this.svgContainerEl.innerHTML = '';
+    this.nodeElements.clear();
+    this.edgeElements.clear();
+    this.nodePositions = this.#computeNodePositions();
+    this.#buildSvg();
   }
 
   #buildSvg() {
@@ -240,7 +444,7 @@ export class PoseGraphView {
     this.#buildEdges();
     this.#buildNodes();
 
-    this.rootEl.appendChild(svg);
+    this.svgContainerEl.appendChild(svg);
   }
 
   #computeEdgeGeometry(fromKey, toKey, hasReverse) {
@@ -449,6 +653,7 @@ export class PoseGraphView {
     const entries = Object.entries(Config.transitions);
 
     for (const [key, transitionConfig] of entries) {
+      if (transitionConfig?.hideInGraph) continue;
       const [fromKey, toKey] = key.split('->');
       if (!this.nodePositions[fromKey] || !this.nodePositions[toKey]) continue;
 
@@ -580,7 +785,7 @@ export class PoseGraphView {
         y: '0.5',
         'text-anchor': 'middle',
         'dominant-baseline': 'central',
-        'font-size': poseCfg.label.length >= 3 ? '7.5' : '9',
+        'font-size': poseCfg.label.length >= 4 ? '6.5' : poseCfg.label.length >= 3 ? '7.5' : '9',
         'font-weight': '700',
         fill: '#334155'
       });

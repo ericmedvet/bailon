@@ -1,6 +1,7 @@
 import { TWO_PI } from './math.js';
 import { Config } from './config.js';
 import { computeBallReceiveTarget, isReceiveTargetContested } from './player.js';
+import { selectBestGkDiveForShot } from './collisions.js';
 import {
   getFormation,
   worldToTeamNormalized,
@@ -12,16 +13,146 @@ import {
  * Canonical finite-state machine states for offball-agent-planner.
  */
 export const OFFBALL_PLANNER_STATES = {
-  TARGET:    { id: 'TARGET',    code: 'T', label: 'Target' },
-  BLOCK:     { id: 'BLOCK',     code: 'B', label: 'Block Opponent' },
-  INTERCEPT: { id: 'INTERCEPT', code: 'I', label: 'Intercept Ball' },
-  CLOSE:     { id: 'CLOSE',     code: 'C', label: 'Close Carrier' },
-  MARK:      { id: 'MARK',      code: 'M', label: 'Mark Opponent' },
-  RECEIVE:   { id: 'RECEIVE',   code: 'R', label: 'Receive Ball' },
-  DEEP_RUN:  { id: 'DEEP_RUN',  code: 'D', label: 'Deep Run' },
-  LANE:      { id: 'LANE',      code: 'L', label: 'Passing Lane' },
-  FREE:      { id: 'FREE',      code: 'F', label: 'Get Free' }
+  TARGET:    { id: 'TARGET',    code: 'T',   label: 'Target' },
+  BLOCK:     { id: 'BLOCK',     code: 'B',   label: 'Block Opponent' },
+  INTERCEPT: { id: 'INTERCEPT', code: 'I',   label: 'Intercept Ball' },
+  CLOSE:     { id: 'CLOSE',     code: 'C',   label: 'Close Carrier' },
+  MARK:      { id: 'MARK',      code: 'M',   label: 'Mark Opponent' },
+  RECEIVE:   { id: 'RECEIVE',   code: 'R',   label: 'Receive Ball' },
+  DEEP_RUN:  { id: 'DEEP_RUN',  code: 'D',   label: 'Deep Run' },
+  LANE:      { id: 'LANE',      code: 'L',   label: 'Passing Lane' },
+  FREE:      { id: 'FREE',      code: 'F',   label: 'Get Free' },
+  GK_GUARD:  { id: 'GK_GUARD',  code: 'GKG', label: 'GK Guard Goal' },
+  GK_SWEEP:  { id: 'GK_SWEEP',  code: 'GKW', label: 'GK Box Sweep' },
+  GK_CLAIM:  { id: 'GK_CLAIM',  code: 'GKC', label: 'GK 6-Yard Claim' },
+  GK_DIVE:   { id: 'GK_DIVE',   code: 'GKD', label: 'GK Dive Save' }
 };
+
+/**
+ * Predicts whether a free 3D ball is heading toward a team's own goal (`goalX = -teamSide * halfL`)
+ * and returns the exact 3D crossing point at `gkPlaneX`, remaining `flightTime`, and speed at crossing.
+ * Integrates exact drag, gravity, and turf bounce physics matching `Ball.#stepFreePhysics`.
+ */
+export function predictBallAtGoalPlane({
+  ballWorldPos,
+  ballVelWorld,
+  teamSide = 1,
+  fieldLength = Config.fullField.length,
+  fieldWidth = Config.fullField.width,
+  gkPlaneX = null
+}) {
+  if (!ballWorldPos || !ballVelWorld) return null;
+  const halfL = fieldLength * 0.5;
+  const ownGoalX = -teamSide * halfL;
+  const planeX = Number.isFinite(gkPlaneX) ? gkPlaneX : (-teamSide * (halfL - 0.90));
+  const towardGoalSign = -teamSide; // +1 if defending +X goal, -1 if defending -X goal
+
+  const velToward = (ballVelWorld.x || 0) * towardGoalSign;
+  if (velToward < 4.0) return null;
+
+  const distToGoal = (ownGoalX - ballWorldPos.x) * towardGoalSign;
+  if (distToGoal < 0.25 || distToGoal > 46.0) return null;
+
+  const fp = Config.ball?.freePhysics || {};
+  const g = Math.abs(Config.physics?.gravity ?? 9.81);
+  const airDrag = Math.max(0, fp.airDrag ?? 0.40);
+  const rollFric = Math.max(0.2, fp.rollingFriction ?? 8.0);
+  const rest = Math.max(0, Math.min(0.95, fp.groundRestitution ?? 0.62));
+  const bounceFric = Math.max(0.2, Math.min(1.0, fp.groundBounceFriction ?? 0.84));
+  const stopVy = fp.bounceStopVy ?? 0.38;
+  const r = Config.ball?.radius ?? 0.11;
+
+  let x = ballWorldPos.x;
+  let y = Math.max(r, Number.isFinite(ballWorldPos.y) ? ballWorldPos.y : r);
+  let z = ballWorldPos.z;
+  let vx = ballVelWorld.x || 0;
+  let vy = ballVelWorld.y || 0;
+  let vz = ballVelWorld.z || 0;
+
+  const dt = 0.02;
+  const dragStep = Math.exp(-airDrag * dt);
+  const halfGoalW = (Config.goals?.width ?? 7.32) * 0.5;
+  const goalH = Config.goals?.height ?? 2.44;
+
+  let interceptAtPlane = null;
+  let goalCrossing = null;
+
+  for (let i = 1; i <= 105; i++) {
+    const px = x, py = y, pz = z;
+    const isAirborne = y > r + 0.015 || Math.abs(vy) > 0.05;
+    if (isAirborne) {
+      vx *= dragStep;
+      vy *= dragStep;
+      vz *= dragStep;
+      vy -= g * dt;
+    } else {
+      const sp = Math.hypot(vx, vz);
+      if (sp > 1e-4) {
+        const nextSp = Math.max(0, sp - rollFric * dt);
+        const s = nextSp / sp;
+        vx *= s;
+        vz *= s;
+      }
+      vy = 0;
+    }
+
+    x += vx * dt;
+    y += vy * dt;
+    z += vz * dt;
+
+    if (y < r) {
+      y = r;
+      if (Math.abs(vy) > stopVy) {
+        vy = -vy * rest;
+        vx *= bounceFric;
+        vz *= bounceFric;
+      } else {
+        vy = 0;
+      }
+    }
+
+    const prevDistPlane = (planeX - px) * towardGoalSign;
+    const currDistPlane = (planeX - x) * towardGoalSign;
+    if (!interceptAtPlane && prevDistPlane >= 0 && currDistPlane <= 0) {
+      const frac = Math.max(0, Math.min(1, prevDistPlane / Math.max(1e-5, prevDistPlane - currDistPlane)));
+      interceptAtPlane = {
+        x: planeX,
+        y: Math.max(r, py + (y - py) * frac),
+        z: pz + (z - pz) * frac,
+        flightTime: (i - 1 + frac) * dt,
+        speedAtPlane: Math.hypot(vx, vy, vz)
+      };
+    }
+
+    const prevDistGoal = (ownGoalX - px) * towardGoalSign;
+    const currDistGoal = (ownGoalX - x) * towardGoalSign;
+    if (prevDistGoal >= 0 && currDistGoal <= 0) {
+      const frac = Math.max(0, Math.min(1, prevDistGoal / Math.max(1e-5, prevDistGoal - currDistGoal)));
+      goalCrossing = {
+        x: ownGoalX,
+        y: Math.max(r, py + (y - py) * frac),
+        z: pz + (z - pz) * frac,
+        t: (i - 1 + frac) * dt
+      };
+      break;
+    }
+
+    if (vx * towardGoalSign < 0.8 || Math.abs(z) > fieldWidth * 0.5 + 3.0) break;
+  }
+
+  if (!interceptAtPlane) return null;
+  const checkPt = goalCrossing || interceptAtPlane;
+  const onTarget = Math.abs(checkPt.z) <= halfGoalW + 1.8 && checkPt.y <= goalH + 1.0;
+  if (!onTarget) return null;
+
+  return {
+    interceptPoint: { x: interceptAtPlane.x, y: interceptAtPlane.y, z: interceptAtPlane.z },
+    flightTime: interceptAtPlane.flightTime,
+    speedAtPlane: interceptAtPlane.speedAtPlane,
+    goalCrossing,
+    onTarget: true
+  };
+}
 
 function wrapOffballAngle(angle) {
   let a = angle;
@@ -860,6 +991,7 @@ export class OffballAgentPlanner {
       ballVelNorm = { u: 0, v: 0, y: 0 },
       hasTeamPossession = false,
       ballCarrierNorm = null,
+      carrierGkInHands = false,
       formationId,
       roleCode,
       isGk = false,
@@ -894,15 +1026,159 @@ export class OffballAgentPlanner {
     };
 
     if (isGk) {
-      this.state = OFFBALL_PLANNER_STATES.TARGET.id;
       this.markedOpponentId = null;
       this.lastLaneAngle = null;
       this.#clearDeepRun(false, oCfg);
+
+      const ballU = ballNorm.u * halfL;
+      const ballV = ballNorm.v * halfW;
+      const ownGoalU = -halfL;
+      const distBallToGoal = Math.hypot(ballU - ownGoalU, ballV);
+      const ballSpeed2D = Math.hypot(ballVelNorm?.u || 0, ballVelNorm?.v || 0);
+
+      // 0) Teammate back-pass reception (R): when free ball's last touch was our own team
+      //    and it is heading into / resting in own penalty area with GK as the intended receiver,
+      //    enter clean Receive (R) state instead of rushing/smothering!
+      if (hasTeamPossession && !ballCarrierNorm && !inSetPiece && !isDisabled('R') && resolvedSelfNorm) {
+        const selfU = resolvedSelfNorm.u * halfL;
+        const selfV = resolvedSelfNorm.v * halfW;
+        const distSelfBall = Math.hypot(selfU - ballU, selfV - ballV);
+        const movingToGoal = (ballVelNorm?.u || 0) < -1.2;
+        const inOwnBox = ballU <= ownGoalU + 16.5 && Math.abs(ballV) <= 20.16;
+        let closerOutfieldTm = false;
+        for (const tm of teammates) {
+          if (tm.id === selfId || tm.isGk) continue;
+          const dTm = Math.hypot(tm.posNorm.u * halfL - ballU, tm.posNorm.v * halfW - ballV);
+          if (dTm < distSelfBall - 1.2) {
+            closerOutfieldTm = true;
+            break;
+          }
+        }
+        if ((inOwnBox || (movingToGoal && distBallToGoal <= 28.0)) && !closerOutfieldTm) {
+          const recv = computeBallReceiveTarget({
+            playerPos: { x: selfU, z: selfV },
+            ballPos: { x: ballU, y: ballPosY, z: ballV },
+            ballVel: { x: ballVelNorm?.u || 0, y: ballVelNorm?.y || 0, z: ballVelNorm?.v || 0 },
+            playerHeight: selfHeight,
+            fieldLength,
+            fieldWidth
+          });
+          const meetNorm = {
+            u: clampNormCoord((recv?.x ?? ballU) / halfL),
+            v: clampNormCoord((recv?.z ?? ballV) / halfW)
+          };
+          const contested = isReceiveTargetContested({
+            meetPos: { x: meetNorm.u * halfL, z: meetNorm.v * halfW },
+            playerPos: { x: selfU, z: selfV },
+            ballPos: { x: ballU, z: ballV },
+            ballSpeed: ballSpeed2D,
+            opponents: (opponents || []).map((o) => ({
+              x: o.posNorm.u * halfL,
+              z: o.posNorm.v * halfW,
+              sprintSpeed: o.sprintSpeed || 6.5
+            }))
+          });
+          this.state = OFFBALL_PLANNER_STATES.RECEIVE.id;
+          return {
+            targetNorm: meetNorm,
+            urgent: Boolean(contested),
+            facingDirNorm: contested ? null : faceBallDir,
+            poseHint: null,
+            gkReady: false
+          };
+        }
+      }
+
+      // 1) GK 6-Yard Claim (GKC): ball inside own 6-yard box (5.5m x 18.32m) ONLY when opponent-held or
+      //    loose out-of-possession (NEVER when a teammate controls the ball or passed it back!).
+      const inOwnSixYardBox =
+        ballU <= ownGoalU + 5.5 &&
+        Math.abs(ballV) <= 9.16;
+      if (!hasTeamPossession && inOwnSixYardBox && !inSetPiece && !isDisabled('I')) {
+        this.state = OFFBALL_PLANNER_STATES.GK_CLAIM.id;
+        return {
+          targetNorm: {
+            u: clampNormCoord(ballNorm.u),
+            v: clampNormCoord(ballNorm.v)
+          },
+          urgent: true,
+          facingDirNorm: faceBallDir,
+          poseHint: null,
+          gkReady: false
+        };
+      }
+
+      // 2) GK Box Sweep (GKW): slow uncontested free ball inside own penalty box when GK is closest teammate
+      const inOwnPenaltyBox =
+        ballU <= ownGoalU + 16.5 &&
+        Math.abs(ballV) <= 20.16;
+      if (
+        !hasTeamPossession &&
+        !ballCarrierNorm &&
+        !inSetPiece &&
+        !isDisabled('I') &&
+        inOwnPenaltyBox &&
+        ballSpeed2D < 4.5 &&
+        resolvedSelfNorm
+      ) {
+        const selfDistBall = Math.hypot(resolvedSelfNorm.u * halfL - ballU, resolvedSelfNorm.v * halfW - ballV);
+        let closerTeammate = false;
+        for (const tm of teammates) {
+          if (tm.id === selfId || tm.isGk) continue;
+          const dTm = Math.hypot(tm.posNorm.u * halfL - ballU, tm.posNorm.v * halfW - ballV);
+          if (dTm < selfDistBall - 0.8) {
+            closerTeammate = true;
+            break;
+          }
+        }
+        if (!closerTeammate && selfDistBall > 0.45) {
+          this.state = OFFBALL_PLANNER_STATES.GK_SWEEP.id;
+          return {
+            targetNorm: {
+              u: clampNormCoord(ballNorm.u),
+              v: clampNormCoord(ballNorm.v)
+            },
+            urgent: true,
+            facingDirNorm: faceBallDir,
+            poseHint: null,
+            gkReady: false
+          };
+        }
+      }
+
+      // 2) GK Guard Goal (GKG): active goal-bisector positioning in GK ready stance when defending near own goal
+      if (!hasTeamPossession && (distBallToGoal <= 40.0 || inSetPiece)) {
+        const rayU = ballU - ownGoalU;
+        const rayV = ballV;
+        const rayLen = Math.max(1e-4, Math.hypot(rayU, rayV));
+        // Step off the goal line along the ball-to-goal bisector to narrow the shooting angle
+        const stepOut = inSetPiece
+          ? 0.90
+          : Math.max(1.05, Math.min(4.2, distBallToGoal * 0.14));
+        const guardU = ownGoalU + Math.min(4.6, Math.max(0.85, (rayU / rayLen) * stepOut));
+        const guardV = Math.max(-3.15, Math.min(3.15, (rayV / rayLen) * stepOut));
+
+        this.state = OFFBALL_PLANNER_STATES.GK_GUARD.id;
+        return {
+          targetNorm: {
+            u: clampNormCoord(guardU / halfL),
+            v: clampNormCoord(guardV / halfW)
+          },
+          urgent: false,
+          facingDirNorm: faceBallDir,
+          poseHint: null,
+          gkReady: true
+        };
+      }
+
+      // 3) Fallback GK base state T when team has possession or ball is far upfield
+      this.state = OFFBALL_PLANNER_STATES.TARGET.id;
       return {
         targetNorm: evaluateRoleNormalizedTarget(role, Boolean(hasTeamPossession), ballNorm),
         urgent: false,
         facingDirNorm: faceBallDir,
-        poseHint: null
+        poseHint: null,
+        gkReady: false
       };
     }
 
@@ -1028,10 +1304,11 @@ export class OffballAgentPlanner {
 
     // -------------------------------------------------------------------------
     // Priority 1a: State B (Block opponent ball carrier, urgent = true) when ballCarrierNorm != null
+    //   NEVER charge into an opposing goalkeeper holding the ball in hands (GCLb/GCRb/GSb/GWb)!
     // -------------------------------------------------------------------------
     let blockExcludedIds = null;
     if (ballCarrierNorm !== null) {
-      if (!isDisabled('B')) {
+      if (!carrierGkInHands && !isDisabled('B')) {
         const cu = ballCarrierNorm.u * halfL;
         const cv = ballCarrierNorm.v * halfW;
         const ranked = outfieldTeammates
@@ -1068,8 +1345,9 @@ export class OffballAgentPlanner {
 
       // -----------------------------------------------------------------------
       // Priority 1c: State C (Close / Step-Up on own-half advancing carrier, urgent = false)
+      //   Disabled when the opposing goalkeeper holds the ball in hands.
       // -----------------------------------------------------------------------
-      if (!isDisabled('C')) {
+      if (!carrierGkInHands && !isDisabled('C')) {
         const closePlan = this.#evaluateClose(
           selfId,
           outfieldTeammates,
@@ -1186,7 +1464,29 @@ export class OffballAgentPlanner {
     // -------------------------------------------------------------------------
     this.state = OFFBALL_PLANNER_STATES.TARGET.id;
     this.markedOpponentId = null;
-    const defTargetNorm = evaluateRoleNormalizedTarget(role, false, ballNorm);
+    let defTargetNorm = evaluateRoleNormalizedTarget(role, false, ballNorm);
+    // Keep a respectful standoff (>= 6.5 m) away from an opposing GK holding the ball in hands
+    if (carrierGkInHands && ballCarrierNorm !== null) {
+      const tu = defTargetNorm.u * halfL;
+      const tv = defTargetNorm.v * halfW;
+      const cu = ballCarrierNorm.u * halfL;
+      const cv = ballCarrierNorm.v * halfW;
+      const du = tu - cu;
+      const dv = tv - cv;
+      const d = Math.hypot(du, dv);
+      const minClear = 6.5;
+      if (d < minClear) {
+        let dirU = d > 0.25 ? (du / d) : -1;
+        let dirV = d > 0.25 ? (dv / d) : 0;
+        // Bias retreat toward own goal (-u) so attackers never back into the endline
+        dirU = dirU * 0.65 - 0.35;
+        const dLen = Math.max(1e-4, Math.hypot(dirU, dirV));
+        defTargetNorm = {
+          u: clampNormCoord((cu + (dirU / dLen) * minClear) / halfL),
+          v: clampNormCoord((cv + (dirV / dLen) * minClear) / halfW)
+        };
+      }
+    }
     return {
       targetNorm: defTargetNorm,
       urgent: false,
@@ -1652,15 +1952,21 @@ export class OffballAgent {
     this.targetUrgent = false;
     this.targetFacingDirNorm = null;
     this.targetPoseHint = null;
+    this.targetGkReady = false;
+    this.gkDiveTimer = 0;
+    this.gkReactionAccum = 0;
+    this.gkShotThreatActive = false;
     this.targetWorld = { x: 0, z: 0 };
     this.heldAction = { dirNorm: null, sprint: false, facingDirNorm: null };
 
     this._plannerAccum = 0;
     this._moverAccum = 0;
     this._initialized = false;
+    this._lastCarrierGkInHands = false;
   }
 
   get stateCode() {
+    if (this.gkDiveTimer > 0) return OFFBALL_PLANNER_STATES.GK_DIVE.code;
     return this.planner.stateCode;
   }
 
@@ -1678,6 +1984,11 @@ export class OffballAgent {
     this.targetUrgent = false;
     this.targetFacingDirNorm = null;
     this.targetPoseHint = null;
+    this.targetGkReady = false;
+    this.gkDiveTimer = 0;
+    this.gkReactionAccum = 0;
+    this.gkShotThreatActive = false;
+    this._lastCarrierGkInHands = false;
     this.heldAction = { dirNorm: null, sprint: false, facingDirNorm: null };
 
     // Lightly stagger initial phase so all 22 agents do not tick planner/mover on the exact same frame
@@ -1711,6 +2022,7 @@ export class OffballAgent {
     ballWorldPos = null,
     ballVelWorld = { x: 0, z: 0 },
     ballCarrierWorldPos = null,
+    carrierGkInHands = false,
     fixedTargetWorld = null,
     fixedTargetUrgent = false,
     ignoreObstacles = false,
@@ -1726,6 +2038,11 @@ export class OffballAgent {
     teammatesWorld = [],
     opponentsWorld = [],
     intelligence = Config.sport?.defaultIntelligence ?? 3,
+    strength = Config.sport?.defaultStrength ?? 3,
+    agility = Config.sport?.defaultAgility ?? 3,
+    bodyDimensions = null,
+    preferredFoot = 'right',
+    isDiving = false,
     fieldLength = Config.fullField.length,
     fieldWidth = Config.fullField.width,
     goalSides = [-1, 1]
@@ -1740,12 +2057,155 @@ export class OffballAgent {
     this.planner.tickTimers(safeDt);
     this._plannerAccum += safeDt;
     this._moverAccum += safeDt;
+    const nowCarrierGkInHands = Boolean(carrierGkInHands);
+    if (nowCarrierGkInHands !== this._lastCarrierGkInHands) {
+      this._lastCarrierGkInHands = nowCarrierGkInHands;
+      // Trigger immediate replan when opposing GK catches/releases ball in hands so B/C exits with zero lag
+      if (!isGk) {
+        this._plannerAccum = Infinity;
+      }
+    }
+    if (this.gkDiveTimer > 0) {
+      this.gkDiveTimer = Math.max(0, this.gkDiveTimer - safeDt);
+    }
+
+    // 0. Dedicated GK reactive 3D shot interception & exact dive timing (high-frequency)
+    let diveCode = null;
+    let diveIsRushClaim = false;
+    let gkShotSlideTargetWorld = null;
+    if (
+      isGk &&
+      !isDiving &&
+      !ballCarrierWorldPos &&
+      !fixedTargetWorld &&
+      !(disabledStates && typeof disabledStates.has === 'function' && disabledStates.has('I'))
+    ) {
+      const halfL = fieldLength * 0.5;
+      const ownGoalX = -teamSide * halfL;
+      const distFromGoal = (worldPos.x - ownGoalX) * teamSide;
+      const clampedDepth = Math.max(0.65, Math.min(5.2, distFromGoal));
+      const gkPlaneX = ownGoalX + teamSide * clampedDepth;
+
+      const shotPred = predictBallAtGoalPlane({
+        ballWorldPos,
+        ballVelWorld,
+        teamSide,
+        fieldLength,
+        fieldWidth,
+        gkPlaneX
+      });
+      // Do not panic-dive on gentle teammate back-passes (let GK receive cleanly in R);
+      // only dive on own-team free balls if it is a blistering >= 18 m/s own-goal threat!
+      const isLiveShotThreat = Boolean(
+        shotPred && (!hasTeamPossession || shotPred.speedAtPlane >= 18.0)
+      );
+
+      if (isLiveShotThreat) {
+        const quality = Math.max(0.50, Math.min(1.50, Number(Config.goalkeeper?.quality) || 1.0));
+        const agiU = (Math.max(1, Math.min(5, Number(agility) || 3)) - 1) / 4;
+        const intU = (Math.max(1, Math.min(5, Number(intelligence) || 3)) - 1) / 4;
+        const reactionDelay = Math.max(0.03, (0.11 - 0.06 * (0.6 * agiU + 0.4 * intU)) / Math.sqrt(quality));
+
+        if (!this.gkShotThreatActive) {
+          this.gkShotThreatActive = true;
+          this.gkReactionAccum = 0;
+        }
+        this.gkReactionAccum += safeDt;
+
+        const dGk = bodyDimensions || {
+          totalHeight: selfHeight || 1.80,
+          hipHeight: (selfHeight || 1.80) * 0.46,
+          torsoDepth: 0.21,
+          pelvisHeight: 0.14,
+          chestHeight: 0.34,
+          upperArmLength: 0.30,
+          forearmLength: 0.28,
+          thighLength: 0.40,
+          shinLength: 0.38,
+          footHeight: 0.06,
+          shoulderOffset: 0.24,
+          pelvisWidth: 0.34,
+          hipOffset: 0.10,
+          thighRadius: 0.075,
+          upperArmRadius: 0.055,
+          forearmRadius: 0.045
+        };
+        const effFacing = typeof worldFacing === 'number' ? worldFacing : worldHeading;
+        const sel = selectBestGkDiveForShot({
+          gkPos: { x: worldPos.x, z: worldPos.z },
+          gkFacing: effFacing,
+          interceptPoint: shotPred.interceptPoint,
+          flightTime: shotPred.flightTime,
+          strength,
+          agility,
+          bodyDimensions: dGk,
+          preferredFoot
+        });
+
+        // Exact dive timing: wait & slide laterally in GKL/GKR if the shot is still far/slow
+        // (prevents jumping too early on slow high lobs!), then trigger right as flightTime <= contactTime + 0.08s
+        if (
+          this.gkReactionAccum >= reactionDelay &&
+          sel.profile &&
+          shotPred.flightTime <= sel.profile.contactTime + 0.08 &&
+          shotPred.flightTime >= 0.02 &&
+          sel.score < 2.45
+        ) {
+          diveCode = sel.code;
+          this.gkDiveTimer = sel.profile.duration;
+        } else {
+          const halfGoalW = (Config.goals?.width ?? 7.32) * 0.5;
+          gkShotSlideTargetWorld = {
+            x: gkPlaneX,
+            z: Math.max(-(halfGoalW - 0.15), Math.min(halfGoalW - 0.15, shotPred.interceptPoint.z))
+          };
+        }
+      } else {
+        this.gkShotThreatActive = false;
+        this.gkReactionAccum = 0;
+      }
+    } else if (isGk && !isDiving) {
+      this.gkShotThreatActive = false;
+      this.gkReactionAccum = 0;
+    }
+
+    // 0b. GK 6-Yard Claim (GKC) low frontal rush dive (CLS / CLM / CLL) onto opponent-held or
+    //     contested free ball in 6-yard box (NEVER when own team holds possession or passed back!)
+    if (
+      isGk &&
+      !isDiving &&
+      !diveCode &&
+      !fixedTargetWorld &&
+      !hasTeamPossession &&
+      ballWorldPos &&
+      !(disabledStates && typeof disabledStates.has === 'function' && disabledStates.has('I'))
+    ) {
+      const halfL = fieldLength * 0.5;
+      const ownGoalX = -teamSide * halfL;
+      const ballDepthFromOwnGoal = (ballWorldPos.x - ownGoalX) * teamSide;
+      const inOwnSixYard = ballDepthFromOwnGoal >= -0.2 && ballDepthFromOwnGoal <= 5.5 && Math.abs(ballWorldPos.z) <= 9.16;
+      if (inOwnSixYard) {
+        const dxB = ballWorldPos.x - worldPos.x;
+        const dzB = ballWorldPos.z - worldPos.z;
+        const distB = Math.hypot(dxB, dzB);
+        const effFacing = typeof worldFacing === 'number' ? worldFacing : worldHeading;
+        const angleToBall = distB > 1e-4 ? Math.abs(wrapOffballAngle(Math.atan2(dxB, dzB) - effFacing)) : 0;
+        const quality = Math.max(0.50, Math.min(1.50, Number(Config.goalkeeper?.quality) || 1.0));
+        const maxRushDiveDist = 3.1 * Math.sqrt(quality);
+        if (distB >= 0.25 && distB <= maxRushDiveDist && angleToBall <= (58 * Math.PI) / 180) {
+          diveCode = distB < 1.05 ? 'CLS' : (distB < 1.95 ? 'CLM' : 'CLL');
+          diveIsRushClaim = true;
+          this.gkDiveTimer = 1.05;
+        }
+      }
+    }
 
     // 1. Planner tick (lower frequency f_plan(I); ZOH holds targetNorm between ticks)
     if (fixedTargetWorld) {
       this.planner.state = OFFBALL_PLANNER_STATES.TARGET.id;
       this.targetUrgent = Boolean(fixedTargetUrgent);
       this.targetPoseHint = null;
+      this.targetGkReady = false;
       this.targetWorld.x = fixedTargetWorld.x;
       this.targetWorld.z = fixedTargetWorld.z;
       this.targetNorm = worldToTeamNormalized(fixedTargetWorld, teamSide, fieldLength, fieldWidth, false);
@@ -1800,6 +2260,7 @@ export class OffballAgent {
           ballVelNorm,
           hasTeamPossession,
           ballCarrierNorm,
+          carrierGkInHands: nowCarrierGkInHands,
           formationId,
           roleCode,
           isGk,
@@ -1815,9 +2276,19 @@ export class OffballAgent {
       this.targetUrgent = Boolean(plan.urgent);
       this.targetFacingDirNorm = plan.facingDirNorm || null;
       this.targetPoseHint = plan.poseHint || null;
+      this.targetGkReady = Boolean(plan.gkReady);
       const tw = teamNormalizedToWorld(this.targetNorm, teamSide, fieldLength, fieldWidth);
       this.targetWorld.x = tw.x;
       this.targetWorld.z = tw.z;
+    }
+
+    // If GK is tracking an incoming slow/distant shot before dive timing triggers, slide smoothly onto its Z line
+    if (gkShotSlideTargetWorld) {
+      this.targetWorld.x = gkShotSlideTargetWorld.x;
+      this.targetWorld.z = gkShotSlideTargetWorld.z;
+      this.targetNorm = worldToTeamNormalized(this.targetWorld, teamSide, fieldLength, fieldWidth);
+      this.targetUrgent = false;
+      this.targetGkReady = true;
     }
 
     // Optional Match Rules R4 target projection (planner keeps running normally; target is projected into R4)
@@ -1887,6 +2358,11 @@ export class OffballAgent {
     const hasFacing = Boolean(this.heldAction.facingDirNorm);
     const facingX = hasFacing ? teamSide * this.heldAction.facingDirNorm.u : 0;
     const facingZ = hasFacing ? teamSide * this.heldAction.facingDirNorm.v : 0;
+    const distToTargetWorld = Math.hypot(
+      this.targetWorld.x - worldPos.x,
+      this.targetWorld.z - worldPos.z
+    );
+    const gkReady = Boolean(isGk && this.targetGkReady && !effectiveUrgent && distToTargetWorld <= 4.5);
 
     if (!this.heldAction.dirNorm) {
       return {
@@ -1900,7 +2376,10 @@ export class OffballAgent {
         pass: false,
         shoot: false,
         sprint: false,
-        poseHint: null
+        poseHint: null,
+        gkReady,
+        diveCode,
+        diveIsRushClaim
       };
     }
 
@@ -1915,7 +2394,10 @@ export class OffballAgent {
       pass: false,
       shoot: false,
       sprint: Boolean(this.heldAction.sprint),
-      poseHint: this.targetPoseHint
+      poseHint: this.targetPoseHint,
+      gkReady,
+      diveCode,
+      diveIsRushClaim
     };
   }
 }

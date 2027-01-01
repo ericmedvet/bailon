@@ -401,6 +401,110 @@ function buildOmniLocomotionTransitions() {
   return out;
 }
 
+export const GK_DIVE_SOURCES = [
+  'gkStanding', 'gkLeft', 'gkRight', 'gkForward', 'gkBack',
+  'standing',
+  'walking', 'walkingLeft', 'walkingRight', 'walkingBack',
+  'jogging', 'joggingLeft', 'joggingRight', 'joggingBack'
+];
+
+export const GK_DIVE_SPECS = (() => {
+  const dirs = ['L', 'C', 'R'];
+  const heights = ['H', 'M', 'L'];
+  const reaches = ['S', 'M', 'L'];
+  const specs = {};
+  for (const dir of dirs) {
+    for (const height of heights) {
+      for (const reach of reaches) {
+        const code = `${dir}${height}${reach}`;
+        // Standing saves (-> GSb on catch):
+        //   - L/R: High-Short (LHS/RHS) and Medium-Short (LMS/RMS)
+        //   - C:   High-Short/Med (CHS/CHM), Medium-Short/Med (CMS/CMM), Low-Short (CLS)
+        const isStandingSave =
+          dir === 'C'
+            ? (reach === 'S' || (reach === 'M' && height !== 'L'))
+            : (reach === 'S' && height !== 'L');
+        specs[code] = {
+          code,
+          dir,
+          height,
+          reach,
+          isStandingSave,
+          isGroundSave: !isStandingSave
+        };
+      }
+    }
+  }
+  return specs;
+})();
+
+export function getGkDiveTargetPose(diveCode, outcome = 'catch', preferredFoot = 'right') {
+  if (outcome === 'parry') return 'gkStanding';
+  const spec = GK_DIVE_SPECS[diveCode];
+  if (!spec) return 'gkStandBall';
+  if (spec.isStandingSave) return 'gkStandBall';
+  if (spec.dir === 'L') return 'gkCurledLeftBall';
+  if (spec.dir === 'R') return 'gkCurledRightBall';
+  return preferredFoot === 'left' ? 'gkCurledLeftBall' : 'gkCurledRightBall';
+}
+
+function buildGoalkeeperTransitions() {
+  const gkMoves = ['gkLeft', 'gkRight', 'gkForward', 'gkBack'];
+  const out = {
+    'standing->gkStanding': { duration: 0.30, arcDip: 0.02, diveParrySupported: true },
+    'gkStanding->standing': { duration: 0.30, arcDip: 0.015 },
+    'walking->gkStanding':  { duration: 0.34, arcDip: 0.025, diveParrySupported: true },
+    'gkStanding->walking':  { duration: 0.34, arcDip: 0.0, customCurve: 'launchStandToMove' },
+    'gkStanding->jogging':  { duration: 0.32, arcDip: 0.0, customCurve: 'launchStandToMove', hideInGraph: true },
+    'gkStanding->running':  { duration: 0.36, arcDip: 0.0, customCurve: 'launchStandToMove', hideInGraph: true },
+    'gkStanding->gkStanding': { duration: 0.80, arcDip: 0.0, customCurve: 'gkDive', diveOutcome: 'parry', defaultDiveCode: 'CMS', maxTurnRate: 0.0, hideInGraph: true },
+    'gkCurledLeftBall->gkStandBall':  { duration: 1.65, arcDip: 0.0, customCurve: 'gkRiseFromCurled', maxTurnRate: 0.0 },
+    'gkCurledRightBall->gkStandBall': { duration: 1.65, arcDip: 0.0, customCurve: 'gkRiseFromCurled', maxTurnRate: 0.0 },
+    'gkStandBall->gkWalkBall':  { duration: 0.34, arcDip: 0.0, customCurve: 'launchStandToMove' },
+    'gkWalkBall->gkStandBall':  { duration: 0.38, arcDip: 0.02 },
+    'gkStandBall->standingBall': { duration: 0.52, arcDip: 0.0, customCurve: 'gkDropBallToFeet' },
+    'gkStandBall->standing':    RELEASE_BALL_TRANSITION,
+    'gkWalkBall->walking':      RELEASE_BALL_TRANSITION
+  };
+
+  for (const gm of gkMoves) {
+    out[`gkStanding->${gm}`] = { duration: 0.26, arcDip: 0.0, customCurve: 'launchStandToOmni' };
+    out[`${gm}->gkStanding`] = { duration: 0.28, arcDip: 0.015, diveParrySupported: true };
+    out[`${gm}->standing`] = { duration: 0.32, arcDip: 0.015 };
+    out[`${gm}->walking`] = { duration: 0.28, arcDip: 0.0, customCurve: 'shiftOmniGait' };
+    out[`${gm}->jogging`] = { duration: 0.28, arcDip: 0.0, customCurve: 'shiftOmniGait', hideInGraph: true };
+    out[`${gm}->running`] = { duration: 0.32, arcDip: 0.0, customCurve: 'shiftOmniGait', hideInGraph: true };
+    out[`walking->${gm}`] = { duration: 0.28, arcDip: 0.0, customCurve: 'shiftOmniGait' };
+  }
+  for (const a of gkMoves) {
+    for (const b of gkMoves) {
+      if (a !== b) out[`${a}->${b}`] = { duration: 0.24, arcDip: 0.0, customCurve: 'shiftOmniGait' };
+    }
+  }
+
+  // All 14 dive sources -> Catch targets (GSb / GCLb / GCRb) and Parry target (GKS)
+  for (const src of GK_DIVE_SOURCES) {
+    out[`${src}->gkStandBall`] = {
+      duration: 0.78, arcDip: 0.0, customCurve: 'gkDive', diveOutcome: 'catch',
+      defaultDiveCode: 'CMS', maxTurnRate: 0.0, hideInGraph: true
+    };
+    out[`${src}->gkCurledLeftBall`] = {
+      duration: 1.05, arcDip: 0.0, customCurve: 'gkDive', diveOutcome: 'catch',
+      defaultDiveCode: 'LMM', maxTurnRate: 0.0, hideInGraph: true
+    };
+    out[`${src}->gkCurledRightBall`] = {
+      duration: 1.05, arcDip: 0.0, customCurve: 'gkDive', diveOutcome: 'catch',
+      defaultDiveCode: 'RMM', maxTurnRate: 0.0, hideInGraph: true
+    };
+    if (!out[`${src}->gkStanding`]) {
+      out[`${src}->gkStanding`] = {
+        duration: 0.34, arcDip: 0.02, diveParrySupported: true, hideInGraph: true
+      };
+    }
+  }
+  return out;
+}
+
 /**
  * Global simulation, field, ball, physique, pose, and transition configuration.
  */
@@ -471,6 +575,7 @@ export const Config = {
     staminaRecoverJogRate: 0.0,      // 0%/s while jogging (neither drains nor recovers at default)
     staminaExhaustedThreshold: 0.18, // Must recover to 18% after emptying before sprinting again
     turnRateStandMax: 18.0,               // rad/s at 5★ Agility, standing without ball (S)
+    turnRateGkMax: 13.25,                 // rad/s at 5★ Agility, GK ready stances (GKS/GKL/GKR/GKF/GKB) — midway between W & S
     turnRateWalkMax: 8.5,                 // rad/s at 5★ Agility, walking without ball (W)
     turnRateJogMax: 5.0,                  // rad/s at 5★ Agility, jogging without ball (J)
     turnRateRunMax: 2.1,                  // rad/s at 5★ Agility, sprinting without ball (R)
@@ -562,6 +667,17 @@ export const Config = {
     fallImpactThreshold: 3.1,      // Lower momentum score threshold than TK (low leg sweep trips opponents more readily)
     pokeSpeedBase: 3.4,            // Gentle forward ball poke speed along slide heading (m/s) so tackler finds ball nearby
     pokeSpeedSlideBonus: 0.35      // Extra ball poke speed factor from tackler's slide momentum
+  },
+  goalkeeper: {
+    quality: 1.0,                  // Master GK quality multiplier scaling both dive reach and dive speed
+    strengthReachMinFactor: 0.84,  // Quantized dive reach factor at 1★ Strength
+    strengthReachMaxFactor: 1.16,  // Quantized dive reach factor at 5★ Strength
+    agilitySpeedMinFactor: 0.84,   // Quantized dive execution speed factor at 1★ Agility
+    agilitySpeedMaxFactor: 1.18,   // Quantized dive execution speed factor at 5★ Agility
+    handCatchRadius: 0.16,         // Extra glove catch reach margin (m) around hands/forearms
+    catchMaxSpeed: 32.0,           // Max relative shot speed (m/s) cleanly catchable by GK (faster shots always parry)
+    parryRestitution: 0.54,        // Elastic bounce restitution for arm/hand parry deflections
+    parryOutwardBias: 0.42         // Outward/away-from-goal reflex deflection impulse on arm parries
   },
   offballAgent: {
     plannerFreqMaxHz: 5.0,        // Offball-agent-planner cadence (Hz) at 5★ Intelligence
@@ -744,7 +860,11 @@ export const Config = {
         pushSplit: 0.20,     // Crisp forward kick phase before long elastic return
         pushSharpness: 4.0,  // Sharp initial burst followed by rapid deceleration
         returnSharpness: 1.15
-      }
+      },
+      gkCurledLeftBall:  { gkCurled: true, lieSign:  1 },
+      gkCurledRightBall: { gkCurled: true, lieSign: -1 },
+      gkStandBall:       { gkHandBounce: true },
+      gkWalkBall:        { gkHandBounce: true }
     }
   },
   // Categorical physique presets (XS/S/M/L/XL for totalHeight; S/M/L for the other 3 parameters)
@@ -1293,6 +1413,189 @@ export const Config = {
       armGroundDropRoll: 0.10,
       headBasePitch: -0.34,
       headNodAmplitude: 0.04
+    },
+    gkStanding: {
+      type: 'periodic',
+      label: 'GKS',
+      title: 'GK Ready Standing',
+      group: 'goalkeeper',
+      translationalSpeed: 0.0,
+      cycleFrequency: 1.15,
+      hipStanceSpread: 0.40,
+      hipBaseFlexion: 0.88,
+      kneeFlexion: 1.34,
+      kneeOscillationAmplitude: 0.10,
+      pelvisLean: 0.28,
+      chestLean: 0.26,
+      chestPitchAmplitude: 0.05,
+      chestYawAmplitude: 0.06,
+      shoulderAbduction: 1.00,
+      shoulderBasePitch: -0.84,
+      shoulderCounterYaw: 0.08,
+      elbowFlexion: 1.18,
+      headPitchCompensation: -0.50
+    },
+    gkLeft: {
+      type: 'periodic',
+      label: 'GKL',
+      title: 'GK Ready Left',
+      group: 'goalkeeper',
+      headingOffset: Math.PI * 0.5,
+      translationalSpeed: 0.0,
+      lateralSpeed: 2.2,
+      stepFrequency: 2.05,
+      hipSpreadMin: 0.16,
+      hipSpreadMax: 0.58,
+      hipBaseFlexion: 0.80,
+      hipSwingExtra: 0.18,
+      kneeStanceFlexion: 1.12,
+      kneeSwingExtra: 0.34,
+      hopAmplitude: 0.04,
+      pelvisLean: 0.26,
+      chestLean: 0.24,
+      chestYawAmplitude: 0.05,
+      shoulderAbduction: 0.98,
+      shoulderBasePitch: -0.82,
+      shoulderSwingAmplitude: 0.07,
+      elbowBaseFlexion: 1.16,
+      headPitchCompensation: -0.46
+    },
+    gkRight: {
+      type: 'periodic',
+      label: 'GKR',
+      title: 'GK Ready Right',
+      group: 'goalkeeper',
+      headingOffset: -Math.PI * 0.5,
+      translationalSpeed: 0.0,
+      lateralSpeed: -2.2,
+      stepFrequency: 2.05,
+      hipSpreadMin: 0.16,
+      hipSpreadMax: 0.58,
+      hipBaseFlexion: 0.80,
+      hipSwingExtra: 0.18,
+      kneeStanceFlexion: 1.12,
+      kneeSwingExtra: 0.34,
+      hopAmplitude: 0.04,
+      pelvisLean: 0.26,
+      chestLean: 0.24,
+      chestYawAmplitude: 0.05,
+      shoulderAbduction: 0.98,
+      shoulderBasePitch: -0.82,
+      shoulderSwingAmplitude: 0.07,
+      elbowBaseFlexion: 1.16,
+      headPitchCompensation: -0.46
+    },
+    gkForward: {
+      type: 'periodic',
+      label: 'GKF',
+      title: 'GK Ready Forward',
+      group: 'goalkeeper',
+      crouchStance: true,
+      headingOffset: 0.0,
+      translationalSpeed: 1.85,
+      stepFrequency: 1.20,
+      thighSwingAmplitude: 0.38,
+      thighForwardBias: 0.72,
+      kneeBaseFlexion: 0.76,
+      kneeSwingFlexion: 0.62,
+      kneeStanceFlexion: 0.38,
+      anklePushOffAmplitude: 0.18,
+      pelvisBobAmplitude: 0.03,
+      pelvisLean: 0.26,
+      pelvisSwayAmplitude: 0.025,
+      pelvisYawAmplitude: 0.05,
+      chestLean: 0.24,
+      chestYawAmplitude: 0.05,
+      shoulderBasePitch: -0.82,
+      shoulderSwingAmplitude: 0.08,
+      shoulderAbduction: 0.98,
+      elbowBaseFlexion: 1.16,
+      elbowSwingAmplitude: 0.07,
+      headPitchCompensation: -0.46
+    },
+    gkBack: {
+      type: 'periodic',
+      label: 'GKB',
+      title: 'GK Ready Back',
+      group: 'goalkeeper',
+      crouchStance: true,
+      headingOffset: Math.PI,
+      translationalSpeed: -1.55,
+      lateralSpeed: 0.0,
+      stepFrequency: 1.15,
+      thighSwingAmplitude: 0.34,
+      thighForwardBias: 0.68,
+      kneeBaseFlexion: 0.72,
+      kneeSwingFlexion: 0.56,
+      kneeStanceFlexion: 0.36,
+      anklePushOffAmplitude: 0.16,
+      pelvisBobAmplitude: 0.028,
+      pelvisLean: 0.25,
+      pelvisSwayAmplitude: 0.024,
+      pelvisYawAmplitude: 0.045,
+      chestLean: 0.24,
+      chestYawAmplitude: 0.05,
+      shoulderBasePitch: -0.82,
+      shoulderSwingAmplitude: 0.08,
+      shoulderAbduction: 0.98,
+      elbowBaseFlexion: 1.16,
+      elbowSwingAmplitude: 0.07,
+      headPitchCompensation: -0.45
+    },
+    gkCurledLeftBall: {
+      type: 'periodic',
+      label: 'GCLb',
+      title: 'GK Curled Left with Ball',
+      group: 'goalkeeper',
+      hasBall: true,
+      translationalSpeed: 0.0,
+      maxTurnRate: 0.0,
+      cycleFrequency: 0.72,
+      lieSign: 1
+    },
+    gkCurledRightBall: {
+      type: 'periodic',
+      label: 'GCRb',
+      title: 'GK Curled Right with Ball',
+      group: 'goalkeeper',
+      hasBall: true,
+      translationalSpeed: 0.0,
+      maxTurnRate: 0.0,
+      cycleFrequency: 0.72,
+      lieSign: -1
+    },
+    gkStandBall: {
+      type: 'periodic',
+      label: 'GSb',
+      title: 'GK Standing Hand-Bounce',
+      group: 'goalkeeper',
+      hasBall: true,
+      translationalSpeed: 0.0,
+      cycleFrequency: 1.05,
+      hipStanceSpread: 0.24,
+      hipBaseFlexion: 0.28,
+      kneeFlexion: 0.54,
+      pelvisLean: 0.10,
+      chestLean: 0.14
+    },
+    gkWalkBall: {
+      type: 'periodic',
+      label: 'GWb',
+      title: 'GK Walking Hand-Bounce',
+      group: 'goalkeeper',
+      hasBall: true,
+      translationalSpeed: 1.45,
+      stepFrequency: 0.95,
+      thighSwingAmplitude: 0.42,
+      kneeSwingFlexion: 0.80,
+      kneeStanceFlexion: 0.04,
+      anklePushOffAmplitude: 0.20,
+      pelvisBobAmplitude: 0.036,
+      pelvisLean: 0.08,
+      pelvisSwayAmplitude: 0.026,
+      pelvisYawAmplitude: 0.05,
+      chestLean: 0.12,
+      chestYawAmplitude: 0.06
     }
   },
   // Directed transitions between poses (durations in seconds)
@@ -1304,6 +1607,7 @@ export const Config = {
       stumbleVariant: { code: 'ST', label: 'Stumble', duration: 1.10, maxTurnRate: 0.0 }
     },
     ...buildOmniLocomotionTransitions(),
+    ...buildGoalkeeperTransitions(),
     'standing->standingWide': { duration: 0.52, arcDip: 0.0, customCurve: 'stepWideStance' },
     'standingWide->standing': { duration: 0.52, arcDip: 0.0, customCurve: 'stepWideStance' },
     'standing->standingKneeling': { duration: 0.78, arcDip: 0.0, customCurve: 'kneelFromStanding', maxTurnRate: 0.0 },
@@ -1608,4 +1912,621 @@ export function computeJugglingAnchor(d) {
   const tapInstepTopY = tapAnkleY;
 
   return { ankleZ, ballZ, lowSoleY, tapSoleY, tapInstepTopY };
+}
+
+/**
+ * Helper: transforms a chest-local point (cx, cy, cz) into mannequin-local world space
+ * using the exact Three.js Euler('YXZ') hierarchy (pelvis -> spine -> chest).
+ */
+export function gkChestLocalToWorld(d, pelvisY, pelvisPitch, pelvisRoll, chestPitch, cx, cy, cz) {
+  const cp = Math.cos(chestPitch);
+  const sp = Math.sin(chestPitch);
+  const lx = cx;
+  const ly = (d.pelvisHeight * 0.5) + (d.chestHeight * 0.5 + cy) * cp - cz * sp;
+  const lz = (d.chestHeight * 0.5 + cy) * sp + cz * cp;
+
+  // Euler('YXZ') with yaw = 0 is Rx(pelvisPitch) * Rz(pelvisRoll)
+  const cr = Math.cos(pelvisRoll);
+  const sr = Math.sin(pelvisRoll);
+  const rx1 = lx * cr - ly * sr;
+  const ry1 = lx * sr + ly * cr;
+  const rz1 = lz;
+
+  const cpx = Math.cos(pelvisPitch);
+  const spx = Math.sin(pelvisPitch);
+  return {
+    x: rx1,
+    y: pelvisY + ry1 * cpx - rz1 * spx,
+    z: ry1 * spx + rz1 * cpx
+  };
+}
+
+/**
+ * Inverse of gkChestLocalToWorld: converts a mannequin-local world point into chest-local coordinates.
+ */
+export function gkWorldToChestLocal(d, pelvisY, pelvisPitch, pelvisRoll, chestPitch, wx, wy, wz) {
+  const dy = wy - pelvisY;
+  const cpx = Math.cos(pelvisPitch);
+  const spx = Math.sin(pelvisPitch);
+  const rx1 = wx;
+  const ry1 = dy * cpx + wz * spx;
+  const rz1 = -dy * spx + wz * cpx;
+
+  const cr = Math.cos(pelvisRoll);
+  const sr = Math.sin(pelvisRoll);
+  const lx = rx1 * cr + ry1 * sr;
+  const ly = -rx1 * sr + ry1 * cr;
+  const lz = rz1;
+
+  const sy = ly - d.pelvisHeight * 0.5;
+  const cp = Math.cos(chestPitch);
+  const sp = Math.sin(chestPitch);
+  return {
+    x: lx,
+    y: sy * cp + lz * sp - d.chestHeight * 0.5,
+    z: -sy * sp + lz * cp
+  };
+}
+
+/**
+ * Computes the chest-local and mannequin-local ball center for GK curled ground-save poses (GCLb / GCRb),
+ * adapting body roll tilt to shoulder vs. hip width so BOTH bottom shoulder and bottom hip/feet rest
+ * flush on the turf across all 135 physiques (XS-XL, S/M/L shoulders & pelvis).
+ */
+export function computeGkCurledBallLocalPos(d, lieSign = 1, phase = 0) {
+  const ballR = Config.ball.radius;
+  const breath = Math.sin(phase);
+  // Zero pelvis pitch keeps curled legs, forearms, and ball strictly parallel to the turf
+  const pelvisPitch = 0.0;
+  const chestPitch = 0.24 + 0.02 * breath;
+
+  // Physique-adaptive side-lying tilt: wider shoulders tilt torso slightly more upright so BOTH
+  // bottom shoulder and bottom hip/thigh/foot rest flush on the grass (zero floating feet, zero lift).
+  const rHip = Math.max(d.pelvisWidth * 0.5, d.hipOffset + d.thighRadius * 1.15);
+  const rSh = d.shoulderOffset + d.upperArmRadius * 1.25;
+  const spanY = d.pelvisHeight * 0.5 + d.chestHeight * 0.88;
+  const tiltFromFlat = Math.atan2(Math.max(0.03, rSh - rHip + 0.03), Math.max(0.20, spanY));
+  const rollMag = Math.PI * 0.5 - tiltFromFlat;
+  const pelvisRoll = -lieSign * rollMag;
+
+  // Pelvis center rests right above turf so bottom hip, foot, shoulder & forearm all touch y ~ 0..3cm (zero hover)
+  const pelvisY = rHip * Math.sin(rollMag) + 0.08;
+
+  // Ball cradled snugly against chest slightly toward the upper side (-lieSign) so the bottom forearm
+  // rests flush on the turf level with the bottom hip, thigh, and foot (zero ground-lift mismatch)
+  const cx = -lieSign * 0.08;
+  const cy = 0.06 * d.chestHeight;
+  const cz = d.torsoDepth * 0.5 + ballR + 0.082;
+
+  const w = gkChestLocalToWorld(d, pelvisY, pelvisPitch, pelvisRoll, chestPitch, cx, cy, cz);
+  const clampedY = Math.max(ballR, w.y);
+
+  return {
+    chestLocal: { x: cx, y: cy, z: cz },
+    worldLocal: { x: w.x, y: clampedY, z: w.z },
+    pelvisY,
+    pelvisPitch,
+    pelvisRoll,
+    chestPitch,
+    tiltFromFlat
+  };
+}
+
+/**
+ * Shared 3-phase kinematics & exact ball coordinates for GK rise from curled ground save (GCLb/GCRb -> GSb):
+ *  - Phase 1 (0.00..0.34): tuck knees closer and roll onto both knees + forearms on turf over the ball.
+ *  - Phase 2 (0.34..0.66): weak arm clutches ball to chest while strong arm plants on turf and pushes torso
+ *    upright into full kneeling (thigh-to-torso angle flat).
+ *  - Phase 3 (0.66..1.00): raise strong knee to plant strong foot flat on turf (brief SK-like half-kneel at 0.80)
+ *    then push upright over planted strong foot while both arms bring ball into GSb hold.
+ */
+export function computeGkRiseKinematics(d, lieSign = 1, prefFoot = 'right', rawT = 0) {
+  const t = Math.max(0, Math.min(1, rawT));
+  const ss = (x) => {
+    const c = Math.max(0, Math.min(1, x));
+    return c * c * (3 - 2 * c);
+  };
+  const mix = (a, b, u) => a + (b - a) * u;
+
+  const ballR = Config.ball.radius;
+  const startInfo = computeGkCurledBallLocalPos(d, lieSign, 0);
+  const endHb = computeGkHandBounceBallLocalPos(d, Math.PI);
+  const isLeftPref = prefFoot === 'left';
+  const prefSign = isLeftPref ? 1 : -1;
+  const weakSign = -prefSign;
+
+  // Standing GSb reference pelvis height (matching gkStandBall at phase = pi)
+  const gsbPose = Config.poses.gkStandBall || {};
+  const gsbPelvisPitch = gsbPose.pelvisLean ?? 0.10;
+  const gsbChestPitch = gsbPose.chestLean ?? 0.14;
+  const gsbHip = gsbPose.hipBaseFlexion ?? 0.16;
+  const gsbKnee = gsbPose.kneeFlexion ?? 0.24;
+  const gsbSpread = gsbPose.hipStanceSpread ?? 0.18;
+  const gsbThighP = gsbPelvisPitch - gsbHip;
+  const gsbShinP = gsbThighP + gsbKnee;
+  const gsbPelvisY =
+    (d.pelvisHeight * 0.5) * Math.cos(gsbPelvisPitch) +
+    d.thighLength * Math.cos(gsbThighP) * Math.cos(gsbSpread) +
+    d.shinLength * Math.cos(gsbShinP) * Math.cos(gsbSpread) +
+    d.footHeight;
+
+  // Phase boundaries
+  const t1 = 0.34;
+  const t2 = 0.66;
+  const t2b = 0.80;
+
+  const kneeGroundY = d.shinRadius + 0.025;
+  const k1PelvisPitch = 1.26;
+  const k1ChestPitch = 0.22;
+  const k1ThighP = -0.34;
+  const k1PelvisY =
+    kneeGroundY +
+    d.thighLength * Math.cos(k1ThighP) * Math.cos(0.16) +
+    (d.pelvisHeight * 0.5) * Math.cos(k1PelvisPitch);
+
+  const k2PelvisPitch = 0.10;
+  const k2ChestPitch = 0.08;
+  const k2ThighP = 0.02;
+  const k2PelvisY =
+    kneeGroundY +
+    d.thighLength * Math.cos(k2ThighP) * Math.cos(0.16) +
+    (d.pelvisHeight * 0.5) * Math.cos(k2PelvisPitch);
+
+  // SK-like half-kneel at t2b: weak knee on turf, strong foot planted flat ahead with vertical shin
+  const k2bPelvisPitch = 0.18;
+  const k2bChestPitch = 0.16;
+  const k2bWeakThighP = -0.02;
+  const k2bPelvisY =
+    kneeGroundY +
+    d.thighLength * Math.cos(k2bWeakThighP) * Math.cos(0.16) +
+    (d.pelvisHeight * 0.5) * Math.cos(k2bPelvisPitch);
+
+  // Exact strong-leg angles at t2b so planted strong foot sits flush on y = 0 with nearly vertical shin
+  const k2bHipY = k2bPelvisY - (d.pelvisHeight * 0.5) * Math.cos(k2bPelvisPitch);
+  const prefSpreadK2b = 0.20;
+  const k2bPrefShinP = 0.06;
+  const cosPrefThigh = Math.max(
+    -0.85,
+    Math.min(
+      0.85,
+      ((k2bHipY - d.footHeight) / Math.cos(prefSpreadK2b) - d.shinLength * Math.cos(k2bPrefShinP)) /
+        Math.max(0.1, d.thighLength)
+    )
+  );
+  const k2bPrefThighP = -Math.acos(cosPrefThigh);
+
+  let pelvisY, pelvisPitch, pelvisRoll, chestPitch, headPitch;
+  let prefThighP, prefShinP, prefSpread, prefAnkleP, prefFlat;
+  let weakThighP, weakShinP, weakSpread, weakAnkleP, weakFlat;
+  let ballChestX, ballChestY, ballChestZ;
+
+  // Starting leg world pitches in GCLb/GCRb (bottom vs top leg)
+  const isPrefBottom = (lieSign > 0 && isLeftPref) || (lieSign < 0 && !isLeftPref);
+  const startBottomHip = 1.06;
+  const startBottomKnee = 1.52;
+  const startTopHip = 1.28;
+  const startTopKnee = 1.66;
+  const startBottomRoll = -lieSign * Math.min(0.62, startInfo.tiltFromFlat * 0.90);
+  const startTopRoll = -lieSign * Math.min(0.55, startInfo.tiltFromFlat * 0.72 + 0.04);
+
+  const startPrefHip = isPrefBottom ? startBottomHip : startTopHip;
+  const startPrefKnee = isPrefBottom ? startBottomKnee : startTopKnee;
+  const startPrefRoll = isPrefBottom ? startBottomRoll : startTopRoll;
+  const startWeakHip = isPrefBottom ? startTopHip : startBottomHip;
+  const startWeakKnee = isPrefBottom ? startTopKnee : startBottomKnee;
+  const startWeakRoll = isPrefBottom ? startTopRoll : startBottomRoll;
+
+  const startPrefThighP = startInfo.pelvisPitch - startPrefHip;
+  const startPrefShinP = startPrefThighP + startPrefKnee;
+  const startWeakThighP = startInfo.pelvisPitch - startWeakHip;
+  const startWeakShinP = startWeakThighP + startWeakKnee;
+
+  // Chest-local ball anchor when clutched snugly by weak arm against chest
+  const clutchX = weakSign * (d.chestTopWidth * 0.14);
+  const clutchY = 0.05 * d.chestHeight;
+  const clutchZ = d.torsoDepth * 0.5 + ballR + 0.075;
+
+  if (t <= t1) {
+    // Phase 1: early knee tuck (0..0.14) then roll smoothly onto both knees & forearms over ball (0.08..0.34)
+    const uTuck = ss(t / 0.16);
+    const uRoll = ss((t - 0.06) / (t1 - 0.06));
+
+    pelvisRoll = mix(startInfo.pelvisRoll, 0, uRoll);
+    pelvisPitch = mix(startInfo.pelvisPitch, k1PelvisPitch, uRoll);
+    chestPitch = mix(startInfo.chestPitch, k1ChestPitch, uRoll);
+    pelvisY = mix(startInfo.pelvisY, k1PelvisY, uRoll);
+    headPitch = mix(0.24, -0.78, uRoll);
+
+    // Extra early tuck pulls knees closer to torso before rolling onto them
+    const tuckPulse = Math.sin(Math.min(1, t / t1) * Math.PI) * 0.28 * uTuck;
+    prefThighP = mix(startPrefThighP, k1ThighP, uRoll) - tuckPulse;
+    prefShinP = mix(startPrefShinP, k1ThighP + 1.90, uRoll) + tuckPulse * 0.35;
+    prefSpread = mix(startPrefRoll, prefSign * 0.16, uRoll);
+    prefAnkleP = mix(0.12, 0.40, uRoll);
+    prefFlat = 0;
+
+    weakThighP = mix(startWeakThighP, k1ThighP, uRoll) - tuckPulse;
+    weakShinP = mix(startWeakShinP, k1ThighP + 1.90, uRoll) + tuckPulse * 0.35;
+    weakSpread = mix(startWeakRoll, weakSign * 0.16, uRoll);
+    weakAnkleP = mix(0.12, 0.40, uRoll);
+    weakFlat = 0;
+
+    ballChestX = mix(startInfo.chestLocal.x, 0, uRoll);
+    ballChestY = mix(startInfo.chestLocal.y, 0.08 * d.chestHeight, uRoll);
+    ballChestZ = mix(startInfo.chestLocal.z, d.torsoDepth * 0.5 + ballR + 0.115, uRoll);
+  } else if (t <= t2) {
+    // Phase 2: strong arm pushes off turf while torso & thighs straighten upright on both knees
+    const u = ss((t - t1) / (t2 - t1));
+
+    pelvisRoll = 0;
+    pelvisPitch = mix(k1PelvisPitch, k2PelvisPitch, u);
+    chestPitch = mix(k1ChestPitch, k2ChestPitch, u);
+    headPitch = mix(-0.78, -(k2PelvisPitch + k2ChestPitch), u);
+
+    const thP = mix(k1ThighP, k2ThighP, u);
+    const kneeP = mix(1.90, 1.56, u);
+    pelvisY =
+      kneeGroundY +
+      d.thighLength * Math.cos(thP) * Math.cos(0.16) +
+      (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch);
+
+    prefThighP = thP;
+    prefShinP = thP + kneeP;
+    prefSpread = prefSign * 0.16;
+    prefAnkleP = mix(0.40, 0.46, u);
+    prefFlat = 0;
+
+    weakThighP = thP;
+    weakShinP = thP + kneeP;
+    weakSpread = weakSign * 0.16;
+    weakAnkleP = mix(0.40, 0.46, u);
+    weakFlat = 0;
+
+    // Shift ball cleanly into weak-arm chest cradle as strong arm releases to push off turf
+    const uClutch = ss(Math.min(1, (t - t1) / 0.14));
+    ballChestX = mix(0, clutchX, uClutch);
+    ballChestY = mix(0.08 * d.chestHeight, clutchY, uClutch);
+    ballChestZ = mix(d.torsoDepth * 0.5 + ballR + 0.115, clutchZ, uClutch);
+  } else if (t <= t2b) {
+    // Phase 3a: weak knee stays on turf while strong knee lifts & plants strong foot flat ahead (SK-like)
+    const u = ss((t - t2) / (t2b - t2));
+    const stepArc = Math.sin(u * Math.PI);
+
+    pelvisRoll = 0;
+    pelvisPitch = mix(k2PelvisPitch, k2bPelvisPitch, u);
+    chestPitch = mix(k2ChestPitch, k2bChestPitch, u);
+    headPitch = -(pelvisPitch + chestPitch);
+
+    weakThighP = mix(k2ThighP, k2bWeakThighP, u);
+    weakShinP = weakThighP + mix(1.56, 1.58, u);
+    weakSpread = weakSign * 0.16;
+    weakAnkleP = 0.46;
+    weakFlat = 0;
+
+    pelvisY =
+      kneeGroundY +
+      d.thighLength * Math.cos(weakThighP) * Math.cos(0.16) +
+      (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch);
+
+    // Lift strong knee slightly higher mid-step so foot clears the turf cleanly before planting flat
+    prefThighP = mix(k2ThighP, k2bPrefThighP, u) - 0.24 * stepArc;
+    prefShinP = mix(k2ThighP + 1.56, k2bPrefShinP, u) + 0.12 * stepArc;
+    prefSpread = mix(prefSign * 0.16, prefSign * prefSpreadK2b, u);
+    prefAnkleP = mix(0.46, 0.0, u);
+    prefFlat = ss(Math.max(0, (u - 0.55) / 0.45));
+
+    ballChestX = clutchX;
+    ballChestY = clutchY;
+    ballChestZ = clutchZ;
+  } else {
+    // Phase 3b: push smoothly upright off the planted strong foot (SK -> S style) into GSb(pi)
+    const u = ss((t - t2b) / (1 - t2b));
+    const leanBell = Math.sin(u * Math.PI);
+
+    pelvisRoll = 0;
+    pelvisPitch = mix(k2bPelvisPitch, gsbPelvisPitch, u) + 0.08 * leanBell;
+    chestPitch = mix(k2bChestPitch, gsbChestPitch, u) + 0.10 * leanBell;
+    headPitch = -(pelvisPitch + chestPitch);
+
+    prefSpread = mix(prefSign * prefSpreadK2b, prefSign * gsbSpread, u);
+    prefThighP = mix(k2bPrefThighP, gsbThighP, u);
+    prefShinP = mix(k2bPrefShinP, gsbShinP, u);
+    prefAnkleP = 0;
+    prefFlat = 1.0;
+
+    // Exact planted strong-foot ankle drop keeps strong foot glued to turf while rising
+    pelvisY =
+      (d.pelvisHeight * 0.5) * Math.cos(pelvisPitch) +
+      d.thighLength * Math.cos(prefThighP) * Math.cos(Math.abs(prefSpread)) +
+      d.shinLength * Math.cos(prefShinP) * Math.cos(Math.abs(prefSpread)) +
+      d.footHeight;
+
+    // Weak leg lifts off turf and steps cleanly alongside strong foot into GSb
+    const liftArc = Math.sin(u * Math.PI);
+    weakSpread = mix(weakSign * 0.16, weakSign * gsbSpread, u);
+    weakThighP = mix(k2bWeakThighP, gsbThighP, u) - 0.18 * liftArc;
+    const weakKneeP = mix(1.58, gsbKnee, u) + 0.22 * liftArc * (1 - 0.45 * u);
+    weakShinP = weakThighP + weakKneeP;
+    weakAnkleP = mix(0.46, 0.0, u);
+    weakFlat = ss(Math.max(0, (u - 0.52) / 0.48));
+
+    // Move ball smoothly from weak-arm chest cradle into exact GSb(pi) two-handed hold
+    const endChest = gkWorldToChestLocal(
+      d, gsbPelvisY, gsbPelvisPitch, 0, gsbChestPitch,
+      endHb.x, endHb.y, endHb.z
+    );
+    ballChestX = mix(clutchX, endChest.x, u);
+    ballChestY = mix(clutchY, endChest.y, u);
+    ballChestZ = mix(clutchZ, endChest.z, u);
+  }
+
+  // Exact world ball coordinates (guaranteeing >= ballR above turf)
+  const bwRaw = gkChestLocalToWorld(d, pelvisY, pelvisPitch, pelvisRoll, chestPitch, ballChestX, ballChestY, ballChestZ);
+  const bwY = Math.max(ballR + 0.005, bwRaw.y);
+  const ballWorld = { x: bwRaw.x, y: bwY, z: bwRaw.z };
+  const ballChest = bwY > bwRaw.y + 1e-4
+    ? gkWorldToChestLocal(d, pelvisY, pelvisPitch, pelvisRoll, chestPitch, ballWorld.x, ballWorld.y, ballWorld.z)
+    : { x: ballChestX, y: ballChestY, z: ballChestZ };
+
+  const prefAnkleLocalZ =
+    -(d.pelvisHeight * 0.5) * Math.sin(pelvisPitch) -
+    d.thighLength * Math.sin(prefThighP) * Math.cos(Math.abs(prefSpread)) -
+    d.shinLength * Math.sin(prefShinP) * Math.cos(Math.abs(prefSpread));
+
+  return {
+    pelvisY,
+    pelvisPitch,
+    pelvisRoll,
+    chestPitch,
+    headPitch,
+    prefHipPitch: pelvisPitch - prefThighP,
+    prefKneePitch: Math.max(0.05, prefShinP - prefThighP),
+    prefHipRoll: prefSpread,
+    prefAnklePitch: prefAnkleP,
+    prefFlat,
+    prefAnkleLocalZ,
+    weakHipPitch: pelvisPitch - weakThighP,
+    weakKneePitch: Math.max(0.05, weakShinP - weakThighP),
+    weakHipRoll: weakSpread,
+    weakAnklePitch: weakAnkleP,
+    weakFlat,
+    ballWorld,
+    ballChest,
+    t1,
+    t2,
+    t2b
+  };
+}
+
+/**
+ * Computes the mannequin-local ball position & hand bounce height for GK hand-bounce poses (GSb / GWb).
+ * Ball bounces cleanly onto turf at phi = pi/2 and is cradled in both hands across [pi, 2*pi).
+ */
+export function computeGkHandBounceBallLocalPos(d, phase = 0) {
+  const ballR = Config.ball.radius;
+  const legScale = d.hipHeight / REFERENCE_LEG_LENGTH;
+  const twoPi = Math.PI * 2;
+  const normPhi = ((phase % twoPi) + twoPi) % twoPi;
+
+  const holdY = Math.max(d.hipHeight + 0.14 * legScale, d.hipHeight + d.pelvisHeight * 0.52);
+  // Placed cleanly ahead of torso & walking knees across XS-XL physiques
+  const ballZ = d.torsoDepth * 0.5 + ballR + 0.30 * legScale;
+
+  let ballY = holdY;
+  let handY = holdY;
+  if (normPhi < Math.PI) {
+    const u = normPhi / Math.PI;
+    if (u <= 0.5) {
+      const v = u * 2.0; // 0..1 push downward to turf
+      ballY = holdY + (ballR - holdY) * (v * v);
+      // Hands follow smoothly downward during release (0..0.38), then hover ready
+      const pushFollow = Math.sin(Math.min(1, u / 0.45) * Math.PI);
+      handY = holdY - 0.14 * legScale * pushFollow;
+    } else {
+      const v = (u - 0.5) * 2.0; // 0..1 rebound back up into hands
+      const easeUp = 1 - (1 - v) * (1 - v);
+      ballY = ballR + (holdY - ballR) * easeUp;
+      const catchDip = Math.sin(Math.max(0, (u - 0.55) / 0.45) * Math.PI);
+      handY = holdY - 0.08 * legScale * catchDip;
+    }
+  } else {
+    const w = (normPhi - Math.PI) / Math.PI;
+    const cradleDip = 0.03 * legScale * Math.sin(w * Math.PI);
+    ballY = holdY - cradleDip;
+    handY = ballY;
+  }
+
+  return { x: 0, y: ballY, z: ballZ, holdY, handY };
+}
+
+/**
+ * Computes the quantized parametric physical profile of any of the 27 GK diving saves
+ * (`dir ∈ {L,C,R}`, `height ∈ {H,M,L}`, `reach ∈ {S,M,L}`) given Strength (1..5★), Agility (1..5★),
+ * global `Config.goalkeeper.quality`, and body dimensions.
+ * Shared across poses.js (kinematics), ball.js (preview), collisions.js (Phase 2), and GK AI (Phase 3).
+ */
+export function computeGkDiveProfile(
+  diveCode,
+  strength = 3,
+  agility = 3,
+  bodyDimensions = null,
+  outcome = 'catch',
+  preferredFoot = 'right'
+) {
+  const spec = GK_DIVE_SPECS[diveCode] || GK_DIVE_SPECS.CMS;
+  const gkCfg = Config.goalkeeper || {};
+  const d = bodyDimensions || computeBodyDimensions(Config.defaultPhysique);
+
+  const strStar = Math.max(1, Math.min(5, Math.round(Number(strength) || 3)));
+  const agiStar = Math.max(1, Math.min(5, Math.round(Number(agility) || 3)));
+  const strU = (strStar - 1) / 4;
+  const agiU = (agiStar - 1) / 4;
+
+  const quality = Math.max(0.50, Math.min(1.50, Number(gkCfg.quality) || 1.0));
+  const strMin = gkCfg.strengthReachMinFactor ?? 0.84;
+  const strMax = gkCfg.strengthReachMaxFactor ?? 1.16;
+  const agiMin = gkCfg.agilitySpeedMinFactor ?? 0.84;
+  const agiMax = gkCfg.agilitySpeedMaxFactor ?? 1.18;
+
+  const reachScale = Math.max(0.55, Math.min(1.55, (strMin + strU * (strMax - strMin)) * quality));
+  const speedScale = Math.max(0.55, Math.min(1.60, (agiMin + agiU * (agiMax - agiMin)) * quality));
+  const hScale = d.totalHeight / 1.80;
+
+  const dirSign = spec.dir === 'L' ? 1 : (spec.dir === 'R' ? -1 : 0);
+  const prefSign = preferredFoot === 'left' ? 1 : -1;
+  const lieSign = dirSign !== 0 ? dirSign : prefSign;
+  const targetPose = getGkDiveTargetPose(spec.code, outcome, preferredFoot);
+
+  // Base travel distance (m) before strength/quality/height scaling:
+  //   - Lateral L/R: displacement along ±X (pelvis center travel; arms add ~1.15m lateral reach on top!)
+  //   - Center C:    forward displacement along +Z (facing direction)
+  const lateralDistTable = {
+    S: { H: 0.48, M: 0.52, L: 0.68 },
+    M: { H: 1.32, M: 1.42, L: 1.35 },
+    L: { H: 2.28, M: 2.38, L: 2.22 }
+  };
+  const centerDistTable = {
+    S: { H: 0.22, M: 0.20, L: 0.30 },
+    M: { H: 0.92, M: 0.96, L: 1.15 },
+    L: { H: 1.85, M: 1.95, L: 2.10 }
+  };
+  const baseTravel = spec.dir === 'C'
+    ? centerDistTable[spec.reach][spec.height]
+    : lateralDistTable[spec.reach][spec.height];
+  const travelDist = baseTravel * reachScale * hScale;
+
+  // Base time to peak hand extension (s) & touchdown/settle time (s), divided by agility*quality speedScale
+  const contactTimeTable = {
+    S: { H: 0.26, M: 0.22, L: 0.26 },
+    M: { H: 0.36, M: 0.34, L: 0.34 },
+    L: { H: 0.46, M: 0.44, L: 0.44 }
+  };
+  const contactTime = contactTimeTable[spec.reach][spec.height] / speedScale;
+
+  let landTime;
+  let duration;
+  if (spec.isStandingSave) {
+    // Standing saves finish upright in GSb (catch) or GKS (parry) with identical timing
+    landTime = (spec.reach === 'S' ? 0.66 : 0.78) / Math.sqrt(speedScale);
+    duration = landTime;
+  } else {
+    // Ground saves share IDENTICAL contactTime and landTime between catch (-> GCLb/GCRb) and parry (-> GKS)
+    const settleExtra = spec.reach === 'S' ? 0.56 : (spec.reach === 'M' ? 0.64 : 0.72);
+    landTime = contactTime + settleExtra / Math.sqrt(speedScale);
+    duration = outcome === 'parry'
+      ? landTime + 0.68 / Math.sqrt(speedScale) // athletic scramble rise from side into GKS
+      : landTime;
+  }
+
+  // Target pelvis height & world hand height at peak extension
+  const standPelvisY = d.thighLength + d.shinLength + d.footHeight + d.pelvisHeight * 0.5;
+  const curledInfo = computeGkCurledBallLocalPos(d, lieSign, 0);
+  let peakPelvisY;
+  let handTargetY;
+
+  if (spec.isStandingSave) {
+    if (spec.height === 'H') {
+      const hop = (spec.dir === 'C' ? 0.36 : 0.28) * Math.min(1.28, reachScale) * hScale;
+      peakPelvisY = standPelvisY + hop;
+      handTargetY = d.totalHeight + hop + d.upperArmLength * 0.65;
+    } else if (spec.height === 'M') {
+      peakPelvisY = standPelvisY - 0.10 * hScale;
+      handTargetY = d.hipHeight + d.chestHeight * 0.55;
+    } else {
+      // CLS: low bent-knee scoop right above turf
+      peakPelvisY = standPelvisY * 0.56;
+      handTargetY = Config.ball.radius + 0.10;
+    }
+  } else if (spec.dir === 'C') {
+    // Forward dives (CHL, CML, CLM, CLL)
+    if (spec.height === 'H') {
+      peakPelvisY = standPelvisY + 0.20 * Math.min(1.25, reachScale) * hScale;
+      handTargetY = d.totalHeight * 1.10;
+    } else if (spec.height === 'M') {
+      peakPelvisY = standPelvisY * 0.86;
+      handTargetY = d.hipHeight * 1.18;
+    } else {
+      peakPelvisY = Math.max(curledInfo.pelvisY + 0.10, standPelvisY * 0.44);
+      handTargetY = Config.ball.radius + 0.12;
+    }
+  } else {
+    // Lateral ground dives (L/R x M/L reach + LLS/RLS)
+    const reachBoost = spec.reach === 'L' ? 0.14 : (spec.reach === 'M' ? 0.06 : 0.0);
+    if (spec.height === 'H') {
+      peakPelvisY = (standPelvisY + (0.28 + reachBoost) * Math.min(1.25, reachScale) * hScale);
+      handTargetY = Math.min(2.42 * hScale, peakPelvisY + 0.72 * hScale);
+    } else if (spec.height === 'M') {
+      peakPelvisY = standPelvisY * (0.90 + reachBoost * 0.45);
+      handTargetY = peakPelvisY + 0.12 * hScale;
+    } else {
+      peakPelvisY = Math.max(curledInfo.pelvisY + 0.08, standPelvisY * 0.42);
+      handTargetY = Config.ball.radius + 0.11;
+    }
+  }
+
+  return {
+    code: spec.code,
+    dir: spec.dir,
+    height: spec.height,
+    reach: spec.reach,
+    dirSign,
+    lieSign,
+    isStandingSave: spec.isStandingSave,
+    isGroundSave: spec.isGroundSave,
+    outcome,
+    targetPose,
+    strength: strStar,
+    agility: agiStar,
+    quality,
+    reachScale,
+    speedScale,
+    travelDist,
+    contactTime,
+    landTime,
+    duration,
+    contactT: duration > 0 ? contactTime / duration : 0.4,
+    landT: duration > 0 ? landTime / duration : 1.0,
+    peakPelvisY,
+    handTargetY
+  };
+}
+
+/**
+ * Computes the mannequin-local 3D hand-contact ball center at peak extension (`t = contactT`)
+ * for a given GK dive profile (shared by poses.js, ball.js, and check-ball-penetration.mjs).
+ */
+export function computeGkDiveHandLocalAtContact(d, profile) {
+  const ballR = Config.ball.radius;
+  const hScale = d.totalHeight / 1.80;
+  const armReach = d.pelvisHeight * 0.5 + d.chestHeight + d.upperArmLength + d.forearmLength * 0.72;
+
+  if (profile.isStandingSave) {
+    if (profile.dir === 'C') {
+      if (profile.height === 'H') {
+        return { x: 0, y: profile.handTargetY, z: d.torsoDepth * 0.5 + ballR + 0.24 * hScale };
+      }
+      if (profile.height === 'M') {
+        return { x: 0, y: profile.handTargetY, z: d.torsoDepth * 0.5 + ballR + 0.42 * hScale + 0.04 };
+      }
+      // CLS
+      return { x: 0, y: Math.max(ballR + 0.04, profile.handTargetY), z: d.torsoDepth * 0.5 + ballR + 0.38 * hScale };
+    }
+    // LHS / LMS / RHS / RMS
+    const sideX = profile.dirSign * (d.shoulderOffset + 0.44 * hScale);
+    const fwdZ = d.torsoDepth * 0.5 + ballR + 0.28 * hScale;
+    return { x: sideX, y: profile.handTargetY, z: fwdZ };
+  }
+
+  if (profile.dir === 'C') {
+    // Forward dive (CHL, CML, CLM, CLL): hands stretched far ahead along +Z
+    const fwdZ = armReach * 0.88 + ballR + 0.06;
+    return { x: 0, y: Math.max(ballR + 0.05, profile.handTargetY), z: fwdZ };
+  }
+
+  // Lateral ground dive (L/R): hands stretched far outward along dirSign * X
+  const rollAng = profile.height === 'H' ? 1.18 : (profile.height === 'M' ? 1.48 : 1.56);
+  const sideX = profile.dirSign * (armReach * Math.sin(rollAng) * 0.92 + ballR + 0.05);
+  const handY = Math.max(ballR + 0.05, profile.peakPelvisY + armReach * Math.cos(rollAng) * 0.82);
+  const fwdZ = d.torsoDepth * 0.5 + ballR + 0.24 * hScale;
+  return { x: sideX, y: handY, z: fwdZ };
 }

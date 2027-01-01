@@ -9,6 +9,7 @@ import { AestheticsTab } from './tabs/aesthetics-tab.js';
 import { PosesTab } from './tabs/poses-tab.js';
 import { PosesShowTab } from './tabs/poses-show-tab.js';
 import { CollisionsTab } from './tabs/collisions-tab.js';
+import { GoalkeeperTab } from './tabs/goalkeeper-tab.js';
 import { PlayTab } from './tabs/play-tab.js';
 import { TacticsTab } from './tabs/tactics-tab.js';
 import { PlayersTab } from './tabs/players-tab.js';
@@ -83,6 +84,7 @@ export class SimulationApp {
       new PosesTab(context),
       new PosesShowTab(context),
       new CollisionsTab(context),
+      new GoalkeeperTab(context),
       new PlayTab(context),
       new TacticsTab(context),
       new PlayersTab(context),

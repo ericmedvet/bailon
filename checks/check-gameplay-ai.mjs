@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { Config, computeBodyDimensions } from '../app/config.js';
+import { Config, computeBodyDimensions, GK_DIVE_SPECS, GK_DIVE_SOURCES, computeGkDiveProfile } from '../app/config.js';
 import { computeTvAutoFov } from '../app/math.js';
 import { ParamRegistry, CONFIGURABLE_PARAMS } from '../app/params.js';
 import {
@@ -8,9 +8,15 @@ import {
   resolveMannequinGoalCollisions,
   resolveStandingTackleContact,
   resolveSlideTackleContact,
-  evaluateCollisionFoul
+  resolveGkSmotherContact,
+  evaluateCollisionFoul,
+  closestPointsSegmentSegment3D,
+  testSweptBallEllipticalCapsule,
+  buildFallbackGkCapsules,
+  computeGkBallControlEvaluation,
+  selectBestGkDiveForShot
 } from '../app/collisions.js';
-import { OffballAgent, OffballAgentPlanner, OffballAgentMover, buildMoverObstaclesNorm } from '../app/offball-agent.js';
+import { OffballAgent, OffballAgentPlanner, OffballAgentMover, buildMoverObstaclesNorm, predictBallAtGoalPlane } from '../app/offball-agent.js';
 import { CpuGamer, computeCpuGamerActuatorFreqHz, evaluateCpuSlideTackleScore, computeHoldRepeatPassPenalty } from '../app/cpu-gamer.js';
 import { MatchRulesEngine, MATCH_PHASES, RESTART_TYPES, projectTargetForR4 } from '../app/match-rules.js';
 import {
@@ -3636,6 +3642,692 @@ const halfW = 34.0;
   });
   assert.equal(runnerAssist.isLead, true, 'Moving runner must lock onto running-line lead target');
   assert.ok(runnerAssist.heading < Math.PI * 0.5 - 0.15, 'Moving runner along +Z must be aimed clearly ahead into +Z');
+}
+
+// 35. Goalkeeper Phase 1a poses, transitions & cross-group playground jumps
+{
+  const gkPoses = [
+    ['gkStanding', 'GKS', false, 0],
+    ['gkLeft', 'GKL', false, Math.PI * 0.5],
+    ['gkRight', 'GKR', false, -Math.PI * 0.5],
+    ['gkForward', 'GKF', false, 0],
+    ['gkBack', 'GKB', false, Math.PI],
+    ['gkCurledLeftBall', 'GCLb', true, 0],
+    ['gkCurledRightBall', 'GCRb', true, 0],
+    ['gkStandBall', 'GSb', true, 0],
+    ['gkWalkBall', 'GWb', true, 0]
+  ];
+  const dM = computeBodyDimensions({ totalHeight: 'M', hipRatio: 'M', shoulderWidth: 'M', pelvisWidth: 'M' });
+  for (const [poseName, code, hasBall, expectedOffset] of gkPoses) {
+    const cfg = Config.poses[poseName];
+    assert.ok(cfg, `Missing GK pose config: ${poseName}`);
+    assert.equal(cfg.label, code);
+    assert.equal(cfg.group, 'goalkeeper');
+    assert.equal(!!cfg.hasBall, hasBall);
+    assert.ok(Math.abs((cfg.headingOffset || 0) - expectedOffset) < 1e-6, `${poseName} headingOffset mismatch`);
+    const ctrl = new DynamicPoseController(poseName);
+    ctrl.setBodyDimensions(dM);
+    const st = ctrl.update(0.1);
+    assert.ok(Number.isFinite(st.pelvisOffsetY) && Number.isFinite(st.leftElbowPitch), `${poseName} must evaluate finite state`);
+  }
+
+  // Verify key Phase 1a transitions execute and complete cleanly
+  const pairs = [
+    ['standing', 'gkStanding'],
+    ['gkStanding', 'gkLeft'],
+    ['gkLeft', 'gkRight'],
+    ['gkRight', 'gkBack'],
+    ['gkBack', 'gkForward'],
+    ['gkCurledLeftBall', 'gkStandBall'],
+    ['gkCurledRightBall', 'gkStandBall'],
+    ['gkStandBall', 'gkWalkBall'],
+    ['gkWalkBall', 'gkStandBall'],
+    ['gkStandBall', 'standingBall'],
+    ['gkStandBall', 'standing'],
+    ['gkWalkBall', 'walking']
+  ];
+  for (const [from, to] of pairs) {
+    const ctrl = new DynamicPoseController(from);
+    ctrl.setBodyDimensions(dM);
+    assert.equal(ctrl.canTransitionTo(to), true, `Missing GK transition ${from}->${to}`);
+    assert.equal(ctrl.requestPose(to), true, `Failed to start GK transition ${from}->${to}`);
+    for (let i = 0; i < 160 && ctrl.isTransitioning(); i++) {
+      const st = ctrl.update(0.02);
+      assert.ok(Number.isFinite(st.pelvisOffsetY), `Non-finite state during ${from}->${to}`);
+    }
+    assert.equal(ctrl.isTransitioning(), false, `GK transition ${from}->${to} did not finish`);
+    assert.equal(ctrl.currentPose, to, `GK transition ${from}->${to} landed on ${ctrl.currentPose}`);
+  }
+}
+
+// 36. Goalkeeper Phase 1b: 27 parametric dives (catch & parry), strength/agility/quality scaling & GK turn rate
+{
+  const allCodes = Object.keys(GK_DIVE_SPECS);
+  assert.equal(allCodes.length, 27, 'Must define all 27 (3x3x3) GK dive codes');
+  assert.equal(GK_DIVE_SOURCES.length, 14, 'Must support all 14 GK dive source poses');
+
+  // GK ready turn rate (modeIndex 4) sits midway between W (8.5) and S (18.0) -> 13.25 rad/s at 5★
+  const gkTurn5 = computePlayerTurnRate(4, false, 5);
+  const gkTurn1 = computePlayerTurnRate(4, false, 1);
+  assert.ok(Math.abs(gkTurn5 - 13.25) < 1e-6, `GK 5★ turn rate must be 13.25, got ${gkTurn5}`);
+  assert.ok(gkTurn1 < gkTurn5 && gkTurn1 > 7.5, `GK 1★ turn rate must scale with agility, got ${gkTurn1}`);
+
+  const dM = computeBodyDimensions({ totalHeight: 'M', hipRatio: 'M', shoulderWidth: 'M', pelvisWidth: 'M' });
+
+  // Quantized strength reach & agility speed + global goalkeeper.quality scaling
+  const pStr1 = computeGkDiveProfile('LHL', 1, 3, dM, 'catch', 'right');
+  const pStr5 = computeGkDiveProfile('LHL', 5, 3, dM, 'catch', 'right');
+  assert.ok(pStr5.travelDist > pStr1.travelDist * 1.30, '5★ Strength must yield significantly longer dive reach than 1★');
+
+  const pAgi1 = computeGkDiveProfile('LHL', 3, 1, dM, 'catch', 'right');
+  const pAgi5 = computeGkDiveProfile('LHL', 3, 5, dM, 'catch', 'right');
+  assert.ok(pAgi5.contactTime < pAgi1.contactTime * 0.80, '5★ Agility must reach dive peak noticeably faster than 1★');
+
+  const prevQuality = Config.goalkeeper.quality;
+  Config.goalkeeper.quality = 1.25;
+  const pHiQ = computeGkDiveProfile('RMM', 3, 3, dM, 'catch', 'right');
+  Config.goalkeeper.quality = 0.75;
+  const pLoQ = computeGkDiveProfile('RMM', 3, 3, dM, 'catch', 'right');
+  Config.goalkeeper.quality = prevQuality;
+  assert.ok(pHiQ.travelDist > pLoQ.travelDist * 1.50, 'Higher goalkeeper.quality must boost reach');
+  assert.ok(pHiQ.contactTime < pLoQ.contactTime * 0.70, 'Higher goalkeeper.quality must speed up dive peak time');
+
+  // Center ground dive lands on preferredFoot side (left -> GCLb, right -> GCRb)
+  assert.equal(computeGkDiveProfile('CLL', 3, 3, dM, 'catch', 'left').targetPose, 'gkCurledLeftBall');
+  assert.equal(computeGkDiveProfile('CLL', 3, 3, dM, 'catch', 'right').targetPose, 'gkCurledRightBall');
+  assert.equal(computeGkDiveProfile('CLS', 3, 3, dM, 'catch', 'right').targetPose, 'gkStandBall');
+
+  // Every single one of the 27 dives x 2 outcomes (catch & parry) runs to completion with finite states
+  for (const code of allCodes) {
+    for (const outcome of ['catch', 'parry']) {
+      const ctrl = new DynamicPoseController('gkStanding');
+      ctrl.setBodyDimensions(dM);
+      ctrl.setPreferredFoot('right');
+      ctrl.setSportRatings(4, 4);
+      assert.equal(ctrl.requestGkDive(code, outcome), true, `requestGkDive(${code}, ${outcome}) failed`);
+      const expectedTarget = computeGkDiveProfile(code, 4, 4, dM, outcome, 'right').targetPose;
+      for (let i = 0; i < 200 && ctrl.isTransitioning(); i++) {
+        const st = ctrl.update(0.02);
+        assert.ok(Number.isFinite(st.pelvisOffsetY) && Number.isFinite(st.leftShoulderPitch), `Non-finite state in ${code}/${outcome}`);
+      }
+      assert.equal(ctrl.isTransitioning(), false, `Dive ${code}/${outcome} did not complete`);
+      assert.equal(ctrl.currentPose, expectedTarget, `Dive ${code}/${outcome} landed in ${ctrl.currentPose}, expected ${expectedTarget}`);
+    }
+  }
+
+  // In-place parry -> catch promotion preserves elapsed time & lands cleanly in GCLb
+  const promoCtrl = new DynamicPoseController('gkLeft');
+  promoCtrl.setBodyDimensions(dM);
+  promoCtrl.setSportRatings(3, 3);
+  assert.equal(promoCtrl.requestGkDive('LML', 'parry'), true);
+  assert.equal(promoCtrl.transition.toPose, 'gkStanding');
+  promoCtrl.update(0.20);
+  const elapsedBefore = promoCtrl.transition.elapsed;
+  assert.equal(promoCtrl.promoteGkDiveToCatch(), true);
+  assert.equal(promoCtrl.transition.toPose, 'gkCurledLeftBall');
+  assert.equal(promoCtrl.transition.elapsed, elapsedBefore);
+  for (let i = 0; i < 160 && promoCtrl.isTransitioning(); i++) {
+    promoCtrl.update(0.02);
+  }
+  assert.equal(promoCtrl.currentPose, 'gkCurledLeftBall');
+}
+
+// 37. Goalkeeper Phase 2: 5-cylinder live-FK collisions, GK catch vs parry, in-place dive promotion & dive selector
+{
+  // (a) 3D segment-segment distance
+  const seg = closestPointsSegmentSegment3D(
+    { x: 0, y: 1, z: -2 }, { x: 0, y: 1, z: 2 },
+    { x: 0.5, y: 0, z: 0 }, { x: 0.5, y: 2, z: 0 }
+  );
+  assert.ok(Math.abs(seg.dist - 0.5) < 1e-6, `Expected exact 0.5m separation, got ${seg.dist}`);
+
+  // (b) GK control evaluation factors
+  const legHit = computeGkBallControlEvaluation({ technique: 5, agility: 5, relSpeed: 14, arrivalDeg: 0, distToHands: 0.9, hitPart: 'leftLeg' });
+  assert.equal(legHit.controlled, false, 'Leg hit must deflect, never be caught in hands');
+
+  const tooFast = computeGkBallControlEvaluation({ technique: 5, agility: 5, relSpeed: 36, arrivalDeg: 0, distToHands: 0.05, hitPart: 'leftArm' });
+  assert.equal(tooFast.controlled, false, 'Shot above catchMaxSpeed (32 m/s) must parry');
+
+  const cleanHand = computeGkBallControlEvaluation({ technique: 4, agility: 4, relSpeed: 18, arrivalDeg: 10, distToHands: 0.08, hitPart: 'leftArm', isDiving: true });
+  assert.equal(cleanHand.controlled, true, 'Moderate frontal shot directly onto diving hands must be caught');
+
+  const farFromHands = computeGkBallControlEvaluation({ technique: 2, agility: 2, relSpeed: 24, arrivalDeg: 50, distToHands: 0.65, hitPart: 'torso', isDiving: true });
+  assert.equal(farFromHands.controlled, false, 'Fast oblique torso hit far from hands on 2★ GK must parry');
+
+  // (c) CollisionEngine 5-cylinder GK resolution + mid-dive in-place promotion (parry -> catch)
+  const ce = new CollisionEngine();
+  const dM = computeBodyDimensions({ totalHeight: 'M', hipRatio: 'M', shoulderWidth: 'M', pelvisWidth: 'M' });
+  const gkCtrl = new DynamicPoseController('gkStanding');
+  gkCtrl.setBodyDimensions(dM);
+  gkCtrl.setSportRatings(4, 4);
+  gkCtrl.requestGkDive('LMM', 'parry');
+  gkCtrl.update(0.25);
+
+  let captured = false;
+  const gkMock = {
+    visible: true,
+    isGk: true,
+    spawnConfig: { id: 'GK_P2' },
+    dimensions: dM,
+    technique: 4,
+    agility: 4,
+    strength: 4,
+    facing: -Math.PI * 0.5,
+    heading: -Math.PI * 0.5,
+    rootPosition: { x: 25.0, y: 0, z: 0 },
+    poseController: gkCtrl,
+    getHorizontalVelocity: () => ({ x: 0, z: 0 }),
+    getGoalkeeperCollisionCapsules: () => ({
+      capsules: [
+        { part: 'torso',    a: { x: 25, y: 0.8, z: 1.0 }, b: { x: 25, y: 1.1, z: 1.8 }, radius: 0.20, isArm: false, isLeg: false },
+        { part: 'leftArm',  a: { x: 25, y: 1.0, z: 1.7 }, b: { x: 25, y: 1.1, z: 2.3 }, radius: 0.09, isArm: true,  isLeg: false },
+        { part: 'rightArm', a: { x: 25, y: 1.1, z: 1.7 }, b: { x: 25, y: 1.2, z: 2.3 }, radius: 0.09, isArm: true,  isLeg: false },
+        { part: 'leftLeg',  a: { x: 25, y: 0.8, z: 1.0 }, b: { x: 25, y: 0.5, z: 0.2 }, radius: 0.09, isArm: false, isLeg: true },
+        { part: 'rightLeg', a: { x: 25, y: 0.9, z: 1.0 }, b: { x: 25, y: 0.6, z: 0.2 }, radius: 0.09, isArm: false, isLeg: true }
+      ],
+      leftHand: { x: 25, y: 1.1, z: 2.3 },
+      rightHand: { x: 25, y: 1.2, z: 2.3 },
+      handsMid: { x: 25, y: 1.15, z: 2.3 }
+    })
+  };
+  const catchBall = {
+    enabled: true,
+    mode: 'free',
+    radius: 0.11,
+    hasPrevFreePos: true,
+    prevFreePosition: { x: 24.4, y: 1.15, z: 2.25 },
+    freePosition: { x: 25.1, y: 1.15, z: 2.25 },
+    freeVelocity: { x: 18.0, y: 0, z: 0 },
+    kickIgnoreTimer: 0,
+    lastKickerId: null,
+    captureByMannequin() { captured = true; this.mode = 'in-control'; }
+  };
+  const evCatch = ce.resolveBallMannequinCollisions(catchBall, [gkMock], 0.016);
+  assert.equal(evCatch.length, 1);
+  assert.equal(evCatch[0].isGoalkeeper, true);
+  assert.equal(evCatch[0].controlled, true, 'Catchable shot onto diving gloves must be caught');
+  assert.equal(evCatch[0].promotedDive, true, 'Parry dive must promote in-place to catch twin');
+  assert.equal(gkCtrl.transition.toPose, 'gkCurledLeftBall', 'LMM parry dive must promote to GCLb');
+  assert.equal(captured, true);
+
+  // Fast rocket shot hitting leg cylinder must deflect physically (not caught)
+  const ce2 = new CollisionEngine();
+  const legBall = {
+    enabled: true,
+    mode: 'free',
+    radius: 0.11,
+    hasPrevFreePos: true,
+    prevFreePosition: { x: 24.3, y: 0.65, z: 0.6 },
+    freePosition: { x: 25.2, y: 0.65, z: 0.6 },
+    freeVelocity: { x: 34.0, y: 0, z: 0 },
+    kickIgnoreTimer: 0,
+    lastKickerId: null,
+    captureByMannequin() { throw new Error('Should not catch leg deflection'); }
+  };
+  const evLeg = ce2.resolveBallMannequinCollisions(legBall, [gkMock], 0.016);
+  assert.equal(evLeg.length, 1);
+  assert.equal(evLeg[0].controlled, false, 'Shot hitting leg cylinder must deflect');
+  assert.equal(evLeg[0].hitPart, 'leftLeg');
+  assert.ok(legBall.freeVelocity.x < 10, `Deflected ball must bounce backward/slow sharply, got vx=${legBall.freeVelocity.x}`);
+
+  // Regression: 34 m/s shot straight at GK chest (2cm off-center) grazing arm catch halo in front
+  // must NEVER tunnel through the torso — must rebound cleanly back toward shooter (vx < -5 m/s)!
+  const ceChest = new CollisionEngine();
+  const standingGkMock = {
+    visible: true,
+    isGk: true,
+    spawnConfig: { id: 'GK_CHEST' },
+    dimensions: dM,
+    technique: 3,
+    agility: 3,
+    strength: 3,
+    facing: -Math.PI * 0.5,
+    heading: -Math.PI * 0.5,
+    rootPosition: { x: 25.4, y: 0, z: 0 },
+    poseController: new DynamicPoseController('gkStanding'),
+    getHorizontalVelocity: () => ({ x: 0, z: 0 }),
+    getGoalkeeperCollisionCapsules: () => ({
+      capsules: [
+        { part: 'torso',    a: { x: 25.4, y: 0.75, z: 0 },    b: { x: 25.4, y: 1.60, z: 0 },    radius: 0.21, isArm: false, isLeg: false },
+        { part: 'leftArm',  a: { x: 25.3, y: 1.35, z: 0.26 }, b: { x: 25.0, y: 1.15, z: 0.30 }, radius: 0.08, isArm: true,  isLeg: false },
+        { part: 'rightArm', a: { x: 25.3, y: 1.35, z: -0.26 }, b: { x: 25.0, y: 1.15, z: -0.30 }, radius: 0.08, isArm: true, isLeg: false },
+        { part: 'leftLeg',  a: { x: 25.4, y: 0.75, z: 0.12 }, b: { x: 25.4, y: 0.04, z: 0.16 }, radius: 0.09, isArm: false, isLeg: true },
+        { part: 'rightLeg', a: { x: 25.4, y: 0.75, z: -0.12 }, b: { x: 25.4, y: 0.04, z: -0.16 }, radius: 0.09, isArm: false, isLeg: true }
+      ],
+      leftHand: { x: 25.0, y: 1.15, z: 0.30 },
+      rightHand: { x: 25.0, y: 1.15, z: -0.30 },
+      handsMid: { x: 25.0, y: 1.15, z: 0.0 }
+    })
+  };
+  const chestShot = {
+    enabled: true,
+    mode: 'free',
+    radius: 0.11,
+    hasPrevFreePos: true,
+    prevFreePosition: { x: 24.85, y: 1.15, z: 0.02 },
+    freePosition: { x: 25.55, y: 1.15, z: 0.02 },
+    freeVelocity: { x: 34.0, y: 0, z: 0 },
+    kickIgnoreTimer: 0,
+    lastKickerId: null,
+    captureByMannequin() { throw new Error('34 m/s shot > 32 m/s must parry, not catch'); }
+  };
+  const evChest = ceChest.resolveBallMannequinCollisions(chestShot, [standingGkMock], 0.016);
+  assert.equal(evChest.length, 1, '34 m/s shot straight at GK chest must collide');
+  assert.equal(evChest[0].controlled, false, '34 m/s shot must parry off chest');
+  assert.equal(evChest[0].hitPart, 'torso', 'Must hit torso physically even after grazing arm catch halo');
+  assert.ok(chestShot.freeVelocity.x < -5.0, `Chest rebound must bounce backward (vx < -5), got vx=${chestShot.freeVelocity.x}`);
+  assert.ok(chestShot.freePosition.x < 25.15, `Ball must be pushed cleanly in front of chest, got x=${chestShot.freePosition.x}`);
+
+  // (d) selectBestGkDiveForShot selects correct side & height across corners
+  const topLeft = selectBestGkDiveForShot({
+    gkPos: { x: 25.4, z: 0 }, gkFacing: -Math.PI * 0.5,
+    interceptPoint: { x: 25.4, y: 2.15, z: 3.1 }, flightTime: 0.45,
+    strength: 3, agility: 3, bodyDimensions: dM, preferredFoot: 'right'
+  });
+  // Facing -X (+left is +Z!): z = +3.1 is GK's LEFT side!
+  assert.equal(topLeft.code[0], 'L', `z=+3.1 facing -X is GK LEFT, got ${topLeft.code}`);
+  assert.equal(topLeft.code[1], 'H', `y=2.15 must pick High dive, got ${topLeft.code}`);
+
+  const lowRight = selectBestGkDiveForShot({
+    gkPos: { x: 25.4, z: 0 }, gkFacing: -Math.PI * 0.5,
+    interceptPoint: { x: 25.4, y: 0.25, z: -2.8 }, flightTime: 0.45,
+    strength: 3, agility: 3, bodyDimensions: dM, preferredFoot: 'right'
+  });
+  assert.equal(lowRight.code[0], 'R', `z=-2.8 facing -X is GK RIGHT, got ${lowRight.code}`);
+  // (e) Elliptical torso capsule: wider laterally (radiusX=0.22) than front-to-back (radiusZ=0.11)
+  const ellTorso = {
+    mid: { x: 25.4, y: 1.2, z: 0 },
+    halfLen: 0.42,
+    elliptical: true,
+    radius: 0.22,
+    radiusX: 0.22,
+    radiusZ: 0.11,
+    rightAxis: { x: 0, y: 0, z: 1 },
+    upAxis: { x: 0, y: 1, z: 0 },
+    fwdAxis: { x: -1, y: 0, z: 0 }
+  };
+  // Shot grazing z=0.25 (within radiusX + 0.11 = 0.33) hits; shot grazing x=25.12 (0.28m in front > radiusZ+0.11=0.22) misses!
+  const sideHit = testSweptBallEllipticalCapsule(
+    { x: 24.8, y: 1.2, z: 0.25 }, { x: 25.8, y: 1.2, z: 0.25 }, ellTorso, 0.11
+  );
+  assert.ok(sideHit !== null && sideHit.normal.x < -0.2, 'Elliptical torso must catch lateral hit at z=0.25');
+  const frontMiss = testSweptBallEllipticalCapsule(
+    { x: 25.12, y: 1.2, z: -1.0 }, { x: 25.12, y: 1.2, z: 1.0 }, ellTorso, 0.11
+  );
+  assert.equal(frontMiss, null, 'Slim front depth (radiusZ=0.11) must not trigger false contact 0.28m in front of chest');
+
+  // Fallback GK proxy has all 9 capsules (1 elliptical torso + 4 arm + 4 leg)
+  const fb9 = buildFallbackGkCapsules(standingGkMock);
+  assert.equal(fb9.capsules.length, 9, 'Fallback GK proxy must expose 9 capsules');
+  assert.equal(fb9.capsules[0].elliptical, true, 'Torso capsule must be elliptical');
+}
+
+// 38. Goalkeeper Phase 3: OffballAgent GK mode (GKG bisector, GKW sweep, 3D shot intercept & timed GKD dive, GSb rise & distribution)
+{
+  const dM = computeBodyDimensions({ totalHeight: 'M', hipRatio: 'M', shoulderWidth: 'M', pelvisWidth: 'M' });
+
+  // (a) predictBallAtGoalPlane predicts exact 3D crossing for shots toward own goal & ignores shots away/wide
+  const shotOn = predictBallAtGoalPlane({
+    ballWorldPos: { x: -34.0, y: 0.2, z: 0.0 },
+    ballVelWorld: { x: -28.0, y: 5.5, z: 3.2 },
+    teamSide: 1, fieldLength: 105, fieldWidth: 68, gkPlaneX: -51.6
+  });
+  assert.ok(shotOn !== null && shotOn.onTarget, 'Shot heading toward Team A (-X) goal must be detected');
+  assert.ok(shotOn.flightTime > 0.45 && shotOn.flightTime < 0.95, `Unexpected flightTime=${shotOn.flightTime}`);
+  assert.ok(shotOn.interceptPoint.z > 1.5, 'Angled shot must predict positive Z intercept');
+
+  const shotAway = predictBallAtGoalPlane({
+    ballWorldPos: { x: -34.0, y: 0.2, z: 0.0 },
+    ballVelWorld: { x: 28.0, y: 5.5, z: 0.0 },
+    teamSide: 1, fieldLength: 105, fieldWidth: 68, gkPlaneX: -51.6
+  });
+  assert.equal(shotAway, null, 'Shot traveling away from own goal must return null');
+
+  // (b) OffballAgentPlanner GK modes: GKG (bisector guard + gkReady=true) and GKW (penalty-box loose-ball sweep)
+  const gkPlanner = new OffballAgentPlanner();
+  const fieldOpts = { fieldLength: 105, fieldWidth: 68 };
+  const guardPlan = gkPlanner.observeAndPlan({
+    ballNorm: { u: -0.60, v: 0.25 },
+    ballVelNorm: { u: 0, v: 0 },
+    hasTeamPossession: false,
+    ballCarrierNorm: { u: -0.60, v: 0.25 },
+    formationId: '4-4-2', roleCode: 'GK', isGk: true, selfId: 'A_GK',
+    selfNorm: { u: -0.96, v: 0.0 },
+    teammates: [{ id: 'A_GK', posNorm: { u: -0.96, v: 0.0 }, isGk: true }],
+    opponents: []
+  }, fieldOpts);
+  assert.equal(gkPlanner.stateCode, 'GKG', 'Defending GK near own goal must enter GKG');
+  assert.equal(guardPlan.gkReady, true, 'GKG must request crouched GK ready stance');
+  assert.ok(guardPlan.targetNorm.v > 0, 'Bisector guard must shift toward positive-v ball side');
+
+  const sweepPlan = gkPlanner.observeAndPlan({
+    ballNorm: { u: -0.82, v: 0.05 },
+    ballVelNorm: { u: -1.0, v: 0 },
+    hasTeamPossession: false,
+    ballCarrierNorm: null,
+    formationId: '4-4-2', roleCode: 'GK', isGk: true, selfId: 'A_GK',
+    selfNorm: { u: -0.96, v: 0.0 },
+    teammates: [
+      { id: 'A_GK', posNorm: { u: -0.96, v: 0.0 }, isGk: true },
+      { id: 'A_CB', posNorm: { u: -0.55, v: 0.1 }, isGk: false }
+    ],
+    opponents: []
+  }, fieldOpts);
+  assert.equal(gkPlanner.stateCode, 'GKW', 'Slow uncontested ball in own box with GK closest must trigger GKW sweep');
+  assert.equal(sweepPlan.urgent, true);
+
+  // (c) Exact dive timing in OffballAgent: slow high lob does NOT dive early, fast close shot DOES dive!
+  const gkAgent = new OffballAgent();
+  gkAgent.reset({ x: -51.6, z: 0 }, { teamSide: 1, intelligence: 5, fieldLength: 105, fieldWidth: 68 });
+  const slowLobInput = gkAgent.stepWorld(0.10, {
+    worldPos: { x: -51.6, y: 0, z: 0 },
+    worldHeading: Math.PI * 0.5,
+    worldFacing: Math.PI * 0.5,
+    selfSpeed: 0,
+    ballWorldPos: { x: -34.0, y: 0.2, z: 0 },
+    ballVelWorld: { x: -19.0, y: 6.5, z: 1.5 }, // ~1.1s high lob -> way too early to jump!
+    ballCarrierWorldPos: null,
+    teamSide: 1, hasTeamPossession: false,
+    formationId: '4-4-2', roleCode: 'GK', isGk: true, selfId: 'A_GK',
+    intelligence: 5, strength: 4, agility: 4, bodyDimensions: dM, preferredFoot: 'right',
+    fieldLength: 105, fieldWidth: 68
+  });
+  assert.equal(slowLobInput.diveCode, null, 'GK must NOT jump prematurely on a slow distant lob');
+  assert.equal(slowLobInput.gkReady, true, 'GK stays poised in ready stance tracking slow lob');
+
+  const fastCloseInput = gkAgent.stepWorld(0.10, {
+    worldPos: { x: -51.6, y: 0, z: 0 },
+    worldHeading: Math.PI * 0.5,
+    worldFacing: Math.PI * 0.5,
+    selfSpeed: 0,
+    ballWorldPos: { x: -41.0, y: 0.5, z: 0 },
+    ballVelWorld: { x: -30.0, y: 3.5, z: 5.0 }, // ~0.35s to goal -> right inside dive timing window!
+    ballCarrierWorldPos: null,
+    teamSide: 1, hasTeamPossession: false,
+    formationId: '4-4-2', roleCode: 'GK', isGk: true, selfId: 'A_GK',
+    intelligence: 5, strength: 4, agility: 4, bodyDimensions: dM, preferredFoot: 'right',
+    fieldLength: 105, fieldWidth: 68
+  });
+  assert.ok(typeof fastCloseInput.diveCode === 'string' && fastCloseInput.diveCode.length === 3,
+    `GK must trigger timed dive on fast close shot, got ${fastCloseInput.diveCode}`);
+  assert.equal(gkAgent.stateCode, 'GKD');
+
+  // (d) PlayerController GK handling: GCLb waits 2.0s before auto-rising to GSb, GSb kicks cleanly via GSb->S, gkReady -> GKS
+  const gkCtrlMock = new DynamicPoseController('gkCurledLeftBall');
+  gkCtrlMock.setBodyDimensions(dM);
+  const gkActorMock = {
+    poseController: gkCtrlMock,
+    facing: Math.PI * 0.5,
+    heading: Math.PI * 0.5,
+    agility: 4, stamina: 3, strength: 4, technique: 4,
+    spawnConfig: { id: 'GK_PC' },
+    rootPosition: { x: -50, y: 0, z: 0 }
+  };
+  const gkPc = new PlayerController(gkActorMock);
+  gkPc.update(1.50, { moveX: 0, moveZ: 0, hasMove: false, pass: false, shoot: false, sprint: false }, true, null);
+  assert.equal(gkCtrlMock.isTransitioning(), false, 'GCLb must stay protecting ball on turf before 2.0s');
+  gkPc.update(0.60, { moveX: 0, moveZ: 0, hasMove: false, pass: false, shoot: false, sprint: false }, true, null);
+  assert.equal(gkCtrlMock.transition?.customCurve, 'gkRiseFromCurled', 'GCLb must auto-rise into GSb at 2.0s');
+
+  // Finish rise to GSb, then press & release Pass (A) -> GSb -> S releaseBall!
+  for (let i = 0; i < 120 && gkCtrlMock.isTransitioning(); i++) gkCtrlMock.update(0.02);
+  assert.equal(gkCtrlMock.currentPose, 'gkStandBall');
+  gkPc.update(0.15, { moveX: 1, moveZ: 0, hasMove: true, pass: true, shoot: false, sprint: false }, true, null);
+  gkPc.update(0.02, { moveX: 1, moveZ: 0, hasMove: true, pass: false, shoot: false, sprint: false }, true, null);
+  assert.equal(gkCtrlMock.transition?.customCurve, 'releaseBall', 'GSb must release ball cleanly via GSb->S');
+  assert.equal(gkCtrlMock.transition?.toPose, 'standing');
+
+  // Out-of-possession gkReady input transitions S -> GKS -> GKL
+  const readyCtrl = new DynamicPoseController('standing');
+  readyCtrl.setBodyDimensions(dM);
+  const readyActor = {
+    poseController: readyCtrl,
+    facing: Math.PI * 0.5, heading: Math.PI * 0.5,
+    agility: 4, stamina: 3, strength: 4, technique: 4,
+    spawnConfig: { id: 'GK_RDY' },
+    rootPosition: { x: -51, y: 0, z: 0 }
+  };
+  const readyPc = new PlayerController(readyActor);
+  readyPc.update(0.05, { moveX: 0, moveZ: 0, hasMove: false, hasFacing: true, facingX: 1, facingZ: 0, gkReady: true, pass: false, shoot: false, sprint: false }, false, null);
+  assert.equal(readyCtrl.transition?.toPose, 'gkStanding', 'Idle gkReady input must transition into GKS');
+
+  // (e) GK 6-Yard Claim (GKC): activates on ANY ball inside own 6-yard box, triggers frontal low rush dive (CLM/CLL),
+  //     and resolveGkSmotherContact supports steal / dislodge / miss + foul ONLY on opponent (never on teammate!)
+  const claimPlanner = new OffballAgentPlanner();
+  const claimPlan = claimPlanner.observeAndPlan({
+    ballNorm: { u: -0.92, v: 0.08 }, // ~4.2m from own goal line, inside 6-yard box!
+    ballVelNorm: { u: 0, v: 0 },
+    hasTeamPossession: false,
+    ballCarrierNorm: { u: -0.92, v: 0.08 },
+    formationId: '4-4-2', roleCode: 'GK', isGk: true, selfId: 'A_GK',
+    selfNorm: { u: -0.97, v: 0.0 },
+    teammates: [{ id: 'A_GK', posNorm: { u: -0.97, v: 0.0 }, isGk: true }],
+    opponents: [{ id: 'B_FW', posNorm: { u: -0.92, v: 0.08 }, isGk: false }]
+  }, fieldOpts);
+  assert.equal(claimPlanner.stateCode, 'GKC', 'Ball inside 6-yard box must trigger GKC');
+  assert.equal(claimPlan.urgent, true, 'GKC must rush urgently onto the ball');
+
+  const claimAgent = new OffballAgent();
+  claimAgent.reset({ x: -51.2, z: 0 }, { teamSide: 1, intelligence: 4, fieldLength: 105, fieldWidth: 68 });
+  const rushInput = claimAgent.stepWorld(0.05, {
+    worldPos: { x: -51.2, y: 0, z: 0 },
+    worldHeading: Math.PI * 0.5,
+    worldFacing: Math.PI * 0.5,
+    selfSpeed: 4.0,
+    ballWorldPos: { x: -49.5, y: 0.11, z: 0.3 }, // 1.73m ahead inside 6-yard box
+    ballVelWorld: { x: 0, y: 0, z: 0 },
+    ballCarrierWorldPos: { x: -49.5, z: 0.3 },
+    teamSide: 1, hasTeamPossession: false,
+    formationId: '4-4-2', roleCode: 'GK', isGk: true, selfId: 'A_GK',
+    intelligence: 4, strength: 4, agility: 4, bodyDimensions: dM, preferredFoot: 'right',
+    fieldLength: 105, fieldWidth: 68
+  });
+  assert.equal(rushInput.diveCode, 'CLM', `1.73m ahead in 6-yard box must trigger CLM rush dive, got ${rushInput.diveCode}`);
+  assert.equal(rushInput.diveIsRushClaim, true);
+
+  // resolveGkSmotherContact: clean frontal steal
+  const smSteal = resolveGkSmotherContact({
+    gk: { x: -50.2, z: 0, facing: Math.PI * 0.5, speed: 4.5, agility: 5, technique: 5, strength: 4 },
+    target: { x: -49.1, z: 0, facing: -Math.PI * 0.5, speed: 1.5, technique: 2, strength: 3 },
+    targetHasBall: true, isOpponent: true, ballWorldPos: { x: -49.35, z: 0 }
+  });
+  assert.equal(smSteal.outcome, 'steal', `Clean frontal 5★ GK smother must steal, got ${smSteal.outcome}`);
+  assert.equal(smSteal.isFoul, false, 'Clean frontal steal must not be a foul');
+
+  // resolveGkSmotherContact: late miss crashing into opponent body -> FOUL, same crash into teammate -> NEVER foul!
+  const smOppFoul = resolveGkSmotherContact({
+    gk: { x: -50.0, z: 0, facing: Math.PI * 0.5, speed: 5.5, agility: 1, technique: 1, strength: 5 },
+    target: { x: -49.2, z: 0, facing: Math.PI * 0.5, speed: 0.5, technique: 5, strength: 1 },
+    targetHasBall: true, isOpponent: true, ballWorldPos: { x: -47.7, z: 0.6 } // ball out of reach, body hit!
+  });
+  assert.equal(smOppFoul.outcome, 'miss');
+  assert.equal(smOppFoul.isFoul, true, 'Missing ball and crashing into opponent in 6-yard box must be a foul (penalty)');
+
+  const smTmNoFoul = resolveGkSmotherContact({
+    gk: { x: -50.0, z: 0, facing: Math.PI * 0.5, speed: 5.5, agility: 1, technique: 1, strength: 5 },
+    target: { x: -49.2, z: 0, facing: Math.PI * 0.5, speed: 0.5, technique: 5, strength: 1 },
+    targetHasBall: true, isOpponent: false, ballWorldPos: { x: -47.7, z: 0.6 }
+  });
+  assert.equal(smTmNoFoul.isFoul, false, 'Colliding with a teammate during GKC must NEVER be a foul');
+
+  // (f) Regressions:
+  //   1. Teammate holding ball in 6-yard box must NOT trigger GKC
+  const tmHoldPlan = claimPlanner.observeAndPlan({
+    ballNorm: { u: -0.92, v: 0.05 },
+    ballVelNorm: { u: 0, v: 0 },
+    hasTeamPossession: true,
+    ballCarrierNorm: { u: -0.92, v: 0.05 },
+    formationId: '4-4-2', roleCode: 'GK', isGk: true, selfId: 'A_GK',
+    selfNorm: { u: -0.97, v: 0.0 },
+    teammates: [
+      { id: 'A_GK', posNorm: { u: -0.97, v: 0.0 }, isGk: true },
+      { id: 'A_CB', posNorm: { u: -0.92, v: 0.05 }, isGk: false }
+    ],
+    opponents: []
+  }, fieldOpts);
+  assert.equal(claimPlanner.stateCode, 'T', 'GK must NOT enter GKC when own teammate holds the ball');
+  assert.equal(tmHoldPlan.gkReady, false);
+
+  //   2. Free ball from a teammate back-pass enters clean Receive (R), NOT GKC rush dive
+  const backPassPlan = claimPlanner.observeAndPlan({
+    ballNorm: { u: -0.88, v: 0.04 },
+    ballVelNorm: { u: -8.0, v: 0 },
+    hasTeamPossession: true,
+    ballCarrierNorm: null,
+    formationId: '4-4-2', roleCode: 'GK', isGk: true, selfId: 'A_GK',
+    selfNorm: { u: -0.97, v: 0.0 },
+    teammates: [
+      { id: 'A_GK', posNorm: { u: -0.97, v: 0.0 }, isGk: true },
+      { id: 'A_CB', posNorm: { u: -0.65, v: 0.1 }, isGk: false }
+    ],
+    opponents: []
+  }, fieldOpts);
+  assert.equal(claimPlanner.stateCode, 'R', 'Free teammate back-pass must put GK into Receive (R), not GKC');
+  assert.equal(backPassPlan.gkReady, false);
+
+  //   3. Goal-kick fixedTargetWorld after GKG clears gkReady=false and transitions cleanly out of GKS -> R (no stall!)
+  const gkKickAgent = new OffballAgent();
+  gkKickAgent.reset({ x: -51.6, z: 0 }, { teamSide: 1, intelligence: 5, fieldLength: 105, fieldWidth: 68 });
+  gkKickAgent.targetGkReady = true;
+  const gkKickInput = gkKickAgent.stepWorld(0.05, {
+    worldPos: { x: -51.6, y: 0, z: 0 },
+    worldHeading: Math.PI * 0.5,
+    worldFacing: Math.PI * 0.5,
+    selfSpeed: 0,
+    ballWorldPos: { x: -47.0, y: 0.11, z: 4.0 },
+    ballVelWorld: { x: 0, y: 0, z: 0 },
+    ballCarrierWorldPos: { x: -47.0, z: 4.0 },
+    fixedTargetWorld: { x: -47.0, z: 4.0 },
+    fixedTargetUrgent: true,
+    teamSide: 1, hasTeamPossession: true,
+    formationId: '4-4-2', roleCode: 'GK', isGk: true, selfId: 'A_GK',
+    fieldLength: 105, fieldWidth: 68
+  });
+  assert.equal(gkKickInput.gkReady, false, 'fixedTargetWorld (goal kick) must clear gkReady=false');
+  const gkStallCtrl = new DynamicPoseController('gkStanding');
+  gkStallCtrl.setBodyDimensions(dM);
+  const gkStallActor = {
+    poseController: gkStallCtrl,
+    facing: Math.PI * 0.5, heading: Math.PI * 0.5,
+    agility: 4, stamina: 3, strength: 4, technique: 4,
+    spawnConfig: { id: 'GK_KICK' },
+    rootPosition: { x: -51.6, y: 0, z: 0 }
+  };
+  const gkStallPc = new PlayerController(gkStallActor);
+  gkStallPc.update(0.05, { moveX: 0.8, moveZ: 0.6, moveMag: 1.0, hasMove: true, sprint: true, gkReady: false, pass: false, shoot: false }, false, null);
+  assert.equal(gkStallCtrl.isTransitioning(), true, 'GK in GKS must immediately transition out toward goal-kick spot (never stall!)');
+  assert.equal(gkStallCtrl.transition?.toPose, 'running', 'GKS must launch directly into running when sprinting to goal kick');
+}
+
+// 39. GK-in-hands protection: OffballAgentPlanner & CpuGamer must NEVER press/tackle GK holding ball in hands
+{
+  const fieldOpts = { fieldLength: 105, fieldWidth: 68 };
+  const halfL = 52.5;
+  const halfW = 34.0;
+
+  // (a) OffballAgentPlanner skips B & C when opposing GK holds ball in hands, keeping >= 6m clearance
+  const strikerPlanner = new OffballAgentPlanner();
+  const oppGkNorm = { u: 0.86, v: 0.0 };
+  const obsHands = {
+    ballNorm: oppGkNorm,
+    ballVelNorm: { u: 0, v: 0 },
+    hasTeamPossession: false,
+    ballCarrierNorm: oppGkNorm,
+    carrierGkInHands: true,
+    formationId: '4-4-2',
+    roleCode: 'ST_L',
+    isGk: false,
+    selfId: 'A_ST',
+    selfNorm: { u: 0.80, v: 0.02 },
+    teammates: [
+      { id: 'A_ST', posNorm: { u: 0.80, v: 0.02 }, isGk: false },
+      { id: 'A_CM', posNorm: { u: 0.20, v: 0.0 }, isGk: false }
+    ],
+    opponents: [
+      { id: 'B_GK', posNorm: oppGkNorm, velNorm: { u: -2.0, v: 0 }, speed: 2.0, isGk: true }
+    ]
+  };
+  const planHands = strikerPlanner.observeAndPlan(obsHands, fieldOpts);
+  assert.notEqual(strikerPlanner.stateCode, 'B', 'OffballAgentPlanner must NEVER enter B against GK holding ball in hands');
+  assert.notEqual(strikerPlanner.stateCode, 'C', 'OffballAgentPlanner must NEVER enter C against GK holding ball in hands');
+  assert.equal(strikerPlanner.stateCode, 'T', 'Outfield attacker must fall back to T when opposing GK holds ball in hands');
+  assert.equal(planHands.urgent, false);
+  const tgtDistToGk = Math.hypot(
+    (planHands.targetNorm.u - oppGkNorm.u) * halfL,
+    (planHands.targetNorm.v - oppGkNorm.v) * halfW
+  );
+  assert.ok(tgtDistToGk >= 6.0, `Fallback T target must stay >= 6m from GK holding ball in hands, got ${tgtDistToGk.toFixed(2)}m`);
+
+  // (b) Same GK with ball at FEET (carrierGkInHands: false) -> normal B press is allowed!
+  const planFeet = strikerPlanner.observeAndPlan({ ...obsHands, carrierGkInHands: false }, fieldOpts);
+  assert.equal(strikerPlanner.stateCode, 'B', 'OffballAgentPlanner must still allow B when GK has ball at feet');
+  assert.equal(planFeet.urgent, true);
+
+  // (c) CpuGamer in PRESS never enters Ch/Tk/Sl against GK holding ball in hands: backs off if close, holds still once clear
+  const cpuGkGuard = new CpuGamer(5);
+  cpuGkGuard.reset(false);
+  const baseCpuObs = {
+    teamSide: 1,
+    hasTeamPossession: false,
+    teamHasBallControl: false,
+    activeHasBall: false,
+    restartLocked: false,
+    ballPos: { x: 47.0, y: 0.9, z: 0.0 },
+    ballVel: { x: 0, y: 0, z: 0 },
+    ballCarrierId: 'B_GK',
+    ballCarrierPos: { x: 47.0, z: 0.0 },
+    carrierGkInHands: true,
+    activePlayer: {
+      id: 'A_ST', x: 45.8, z: 0.2, heading: Math.PI * 0.5, facing: Math.PI * 0.5,
+      speed: 2.0, height: 1.80, preferredFoot: 'right', technique: 4, agility: 4, isGk: false, sprintSpeed: 6.0
+    },
+    teammates: [
+      { id: 'A_ST', x: 45.8, z: 0.2, vx: 0, vz: 0, isGk: false },
+      { id: 'A_ST2', x: 46.2, z: -0.4, vx: 0, vz: 0, isGk: false }
+    ],
+    opponents: [
+      { id: 'B_GK', x: 47.0, z: 0.0, vx: 0, vz: 0, heading: -Math.PI * 0.5, isGk: true }
+    ],
+    fieldLength: 105,
+    fieldWidth: 68
+  };
+
+  // Close to GK (1.2 m): enters Wt (NEVER Tk/Sl/Ch/Sw), zero pass/shoot/sprint, retreats toward own half (moveX < 0)
+  const outClose = cpuGkGuard.step(0.016, baseCpuObs);
+  assert.equal(cpuGkGuard.actuatorCode, 'Wt', 'CpuGamer must enter Wt when opposing GK holds ball in hands');
+  assert.equal(outClose.pass, false, 'CpuGamer must NEVER press pass/tackle against GK in hands');
+  assert.equal(outClose.shoot, false, 'CpuGamer must NEVER press shoot/slide against GK in hands');
+  assert.equal(outClose.sprint, false);
+  assert.equal(outClose.switchPlayer, false);
+  assert.equal(outClose.hasMove, true, 'Attacker right next to GK must back off cleanly');
+  assert.ok(outClose.moveX < -0.2, `Retreat vector must pull away from GK toward midfield, got moveX=${outClose.moveX}`);
+
+  // Already >= 9 m clear from GK: stays in Wt and holds completely still
+  const outFar = cpuGkGuard.step(0.5, {
+    ...baseCpuObs,
+    activePlayer: { ...baseCpuObs.activePlayer, x: 37.5, z: 0.0, speed: 0 }
+  });
+  assert.equal(cpuGkGuard.actuatorCode, 'Wt');
+  assert.equal(outFar.hasMove, false, 'Once >= 8.5 m clear of GK holding ball in hands, CpuGamer must stand still');
+  assert.equal(outFar.pass, false);
+  assert.equal(outFar.shoot, false);
+
+  // Edge transition: chasing Ch while GK has ball at feet -> immediate abort to Wt on the exact frame GK catches ball in hands!
+  const cpuEdge = new CpuGamer(2); // low-frequency 2★ CPU to prove immediate edge override
+  cpuEdge.reset(false);
+  const edgeObsBase = {
+    ...baseCpuObs,
+    activePlayer: { ...baseCpuObs.activePlayer, x: 40.0, z: 1.0 },
+    teammates: [
+      { id: 'A_ST', x: 40.0, z: 1.0, vx: 0, vz: 0, isGk: false },
+      { id: 'A_ST2', x: 32.0, z: -2.0, vx: 0, vz: 0, isGk: false }
+    ]
+  };
+  cpuEdge.step(0.016, { ...edgeObsBase, carrierGkInHands: false });
+  assert.equal(cpuEdge.actuatorCode, 'Ch', 'CpuGamer must still chase GK when ball is at GK feet');
+  const outAbort = cpuEdge.step(0.016, { ...edgeObsBase, carrierGkInHands: true });
+  assert.equal(cpuEdge.actuatorCode, 'Wt', 'CpuGamer must immediately abort Ch -> Wt on the exact frame GK secures ball in hands');
+  assert.equal(outAbort.sprint, false);
 }
 
 console.log('[PASS] Gameplay, ParamRegistry, goal physics & OffballAgent/CpuGamer/MatchRules/Tackle/Formations unit tests OK');

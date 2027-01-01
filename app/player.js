@@ -30,13 +30,15 @@ export function computePlayerTurnRate(modeIndex, hasBall, agilityRating = Config
     pCfg.turnRateStandMax ?? 18.0,
     pCfg.turnRateWalkMax ?? 8.5,
     pCfg.turnRateJogMax ?? 5.0,
-    pCfg.turnRateRunMax ?? 2.1
+    pCfg.turnRateRunMax ?? 2.1,
+    pCfg.turnRateGkMax ?? 13.25
   ];
   const ballFactors = [
     pCfg.ballPossessionTurnFactorStand ?? 0.78,
     pCfg.ballPossessionTurnFactorWalk ?? 0.78,
     pCfg.ballPossessionTurnFactorJog ?? 0.56,
-    pCfg.ballPossessionTurnFactorRun ?? 0.78
+    pCfg.ballPossessionTurnFactorRun ?? 0.78,
+    1.0
   ];
   const idx = Math.max(0, Math.min(modeRates.length - 1, Math.round(Number(modeIndex) || 0)));
   const baseModeRate = modeRates[idx];
@@ -1221,6 +1223,16 @@ export class PlayerController {
       ctrl.transition.customCurve === 'firstTouchRunKick'
     );
     const isTackling = ctrl.transition?.customCurve === 'standingTackle';
+    const isGkDiving = ctrl.transition?.customCurve === 'gkDive';
+    const isGkRising = ctrl.transition?.customCurve === 'gkRiseFromCurled';
+    const isGkCurled =
+      currentPose === 'gkCurledLeftBall' ||
+      currentPose === 'gkCurledRightBall';
+    const isGkHandBall =
+      currentPose === 'gkStandBall' ||
+      currentPose === 'gkWalkBall' ||
+      activePoseName === 'gkStandBall' ||
+      activePoseName === 'gkWalkBall';
     if (this._wasTackling && !isTackling) {
       this.tackleCooldown = Math.max(this.tackleCooldown, Config.tackle?.cooldownSec ?? 0.30);
     }
@@ -1463,7 +1475,7 @@ export class PlayerController {
     }
 
     // 2. Kick / Pass charge & aim state machine (both in-possession and first-touch near a free ball)
-    if (isGrounded || isReleasing) {
+    if (isGrounded || isReleasing || isGkDiving || isGkCurled || isGkRising) {
       this.chargeAction = null;
       this.chargeMode = null;
       this.chargeLevel = 0;
@@ -1772,6 +1784,24 @@ export class PlayerController {
       return;
     }
 
+    // Active GK diving save runs uninterrupted until completion or in-place catch promotion
+    if (isGkDiving) {
+      return;
+    }
+
+    // Goalkeeper lying curled on turf with ball (GCLb/GCRb): pause 2.0s protecting ball then auto-rise in 3 phases into GSb
+    if (isGkCurled) {
+      if (!ctrl.isTransitioning()) {
+        this._gkCurledRiseTimer = (this._gkCurledRiseTimer || 0) + dt;
+        if (this._gkCurledRiseTimer >= 2.0 && ctrl.canTransitionTo('gkStandBall')) {
+          this._gkCurledRiseTimer = 0;
+          ctrl.requestPose('gkStandBall');
+        }
+      }
+      return;
+    }
+    this._gkCurledRiseTimer = 0;
+
     // Lock body steering during in-possession charge OR during the final first-touch aim window (dist <= aimLockRange);
     // during early first-touch pre-charge (dist > aimLockRange), keep full movement & steering so the player reaches the ball!
     const steeringLockedForKick =
@@ -1851,9 +1881,11 @@ export class PlayerController {
         currentPose === 'walkingBall' ||
         currentPose === 'walkingLeft' ||
         currentPose === 'walkingRight' ||
-        currentPose === 'walkingBack';
+        currentPose === 'walkingBack' ||
+        currentPose === 'gkWalkBall';
 
-      const canSprint = input.sprint && !this.isExhausted;
+      const canSprint = input.sprint && !this.isExhausted && !isGkHandBall;
+      const wantsGkReady = Boolean(input.gkReady && !hasBall && !canSprint);
       const wantsOmniFacing = Boolean(
         input.hasFacing &&
         !hasBall &&
@@ -1873,7 +1905,10 @@ export class PlayerController {
       const diff = wrapPlayerAngle(targetFacing - curFacing);
 
       if (maxTurnRate > 0) {
-        const modeIndex = originRunning ? 3 : originJogging ? 2 : originWalking ? 1 : 0;
+        const originGkReady =
+          currentPose === 'gkStanding' || currentPose === 'gkLeft' ||
+          currentPose === 'gkRight' || currentPose === 'gkForward' || currentPose === 'gkBack';
+        const modeIndex = originGkReady ? 4 : (originRunning ? 3 : originJogging ? 2 : originWalking ? 1 : 0);
         const turnRate = Math.min(computePlayerTurnRate(modeIndex, hasBall, m.agility), maxTurnRate);
         const turnStep = Math.sign(diff) * Math.min(Math.abs(diff), turnRate * dt);
         setMannequinFacing(m, curFacing + turnStep);
@@ -1887,15 +1922,31 @@ export class PlayerController {
 
       const poseHint = input.poseHint || options?.poseHint || null;
       const wantsJog = moveMag > jogThreshold;
-      const baseDesiredPose = shouldBrakeToPivot
-        ? (hasBall ? 'standingBall' : 'standing')
-        : (canSprint
-          ? (hasBall ? 'runningBall' : 'running')
-          : (omniQuad
-            ? (wantsJog ? omniQuad.jog : omniQuad.walk)
-            : (wantsJog
-              ? (hasBall ? 'joggingBall' : 'jogging')
-              : (hasBall ? 'walkingBall' : 'walking'))));
+      const mapOmniToGkReady = (q) => {
+        if (!q) return 'gkForward';
+        if (q.walk === 'walkingLeft') return 'gkLeft';
+        if (q.walk === 'walkingRight') return 'gkRight';
+        if (q.walk === 'walkingBack') return 'gkBack';
+        return 'gkForward';
+      };
+
+      let baseDesiredPose;
+      if (hasBall && isGkHandBall) {
+        // Goalkeeper holding ball in hands walks cleanly in GWb (never sprints in Rb with ball in hands)
+        baseDesiredPose = 'gkWalkBall';
+      } else if (wantsGkReady) {
+        baseDesiredPose = mapOmniToGkReady(omniQuad);
+      } else {
+        baseDesiredPose = shouldBrakeToPivot
+          ? (hasBall ? 'standingBall' : 'standing')
+          : (canSprint
+            ? (hasBall ? 'runningBall' : 'running')
+            : (omniQuad
+              ? (wantsJog ? omniQuad.jog : omniQuad.walk)
+              : (wantsJog
+                ? (hasBall ? 'joggingBall' : 'jogging')
+                : (hasBall ? 'walkingBall' : 'walking'))));
+      }
       const variantPose = (poseHint && POSE_HINT_OVERRIDES[baseDesiredPose]?.[poseHint]) || null;
       let desiredPose = (variantPose && (currentPose === variantPose || ctrl.canTransitionTo(variantPose)))
         ? variantPose
@@ -1904,20 +1955,38 @@ export class PlayerController {
       if (!ctrl.isTransitioning() && currentPose !== desiredPose) {
         if (ctrl.canTransitionTo(desiredPose)) {
           ctrl.requestPose(desiredPose);
+        } else if (wantsGkReady) {
+          // Step cleanly into GK ready family via walking or gkStanding
+          const gkStep = ctrl.canTransitionTo('gkStanding')
+            ? 'gkStanding'
+            : (ctrl.canTransitionTo('walking') ? 'walking' : (ctrl.canTransitionTo('standing') ? 'standing' : null));
+          if (gkStep) ctrl.requestPose(gkStep);
         } else if (omniQuad) {
           // Graceful step-down if exiting running/runningCall into a lateral/backward walk pose
           const stepFallback = ctrl.canTransitionTo(omniQuad.jog)
             ? omniQuad.jog
             : (ctrl.canTransitionTo('jogging') ? 'jogging' : (ctrl.canTransitionTo('walking') ? 'walking' : null));
           if (stepFallback) ctrl.requestPose(stepFallback);
+        } else {
+          // Universal fallback so specialized poses (e.g. GKS/GKL on goal-kick approach) never stall
+          const anyStep = hasBall
+            ? (ctrl.canTransitionTo('walkingBall') ? 'walkingBall' : (ctrl.canTransitionTo('standingBall') ? 'standingBall' : null))
+            : (ctrl.canTransitionTo('jogging') ? 'jogging' : (ctrl.canTransitionTo('walking') ? 'walking' : (ctrl.canTransitionTo('standing') ? 'standing' : null)));
+          if (anyStep) ctrl.requestPose(anyStep);
         }
       }
     } else {
-      const desiredPose = hasBall ? 'standingBall' : 'standing';
-      if (!ctrl.isTransitioning() && currentPose !== desiredPose && ctrl.canTransitionTo(desiredPose)) {
-        ctrl.requestPose(desiredPose);
+      const desiredPose = hasBall
+        ? (isGkHandBall ? 'gkStandBall' : 'standingBall')
+        : (input.gkReady ? 'gkStanding' : 'standing');
+      if (!ctrl.isTransitioning() && currentPose !== desiredPose) {
+        if (ctrl.canTransitionTo(desiredPose)) {
+          ctrl.requestPose(desiredPose);
+        } else if (desiredPose === 'gkStanding' && ctrl.canTransitionTo('standing')) {
+          ctrl.requestPose('standing');
+        }
       }
-      // Stationary facing alignment (in-place rotation in S with zero drift when mover supplies facingDir)
+      // Stationary facing alignment (in-place rotation in S / GKS with zero drift when mover supplies facingDir)
       if (
         !hasBall &&
         input.hasFacing &&
@@ -1928,7 +1997,8 @@ export class PlayerController {
         const targetFacing = Math.atan2(input.facingX, input.facingZ);
         const curFacing = getMannequinFacing(m);
         const diff = wrapPlayerAngle(targetFacing - curFacing);
-        const turnRate = Math.min(computePlayerTurnRate(0, false, m.agility), maxTurnRate);
+        const modeIdx = (currentPose === 'gkStanding' || input.gkReady) ? 4 : 0;
+        const turnRate = Math.min(computePlayerTurnRate(modeIdx, false, m.agility), maxTurnRate);
         const turnStep = Math.sign(diff) * Math.min(Math.abs(diff), turnRate * dt);
         setMannequinFacing(m, curFacing + turnStep);
       }
@@ -2064,7 +2134,9 @@ export class PlayerController {
       standingBall: 'standing',
       walkingBall: 'walking',
       joggingBall: 'jogging',
-      runningBall: 'running'
+      runningBall: 'running',
+      gkStandBall: 'standing',
+      gkWalkBall: 'walking'
     };
     const targetPose = targetPoseMap[currentPose];
     if (!targetPose || !ctrl.canTransitionTo(targetPose)) return false;

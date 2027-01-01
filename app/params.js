@@ -12,6 +12,7 @@ export const PARAM_CATEGORIES = [
   { id: 'cpuGamer',     label: 'CPU Gamer',               description: 'CPU gamer intent/actuator frequencies, HOLD passing/evasion, and PRESS switching.' },
   { id: 'formations',   label: 'Formations',              description: 'Elastic tactical shape rules shared across all team formations.' },
   { id: 'matchRules',   label: 'Match Rules',             description: 'Stoppage drift delays and restart rules for goals, out-of-bounds, and fouls.' },
+  { id: 'goalkeeper',   label: 'Goalkeeper',              description: 'Goalkeeper diving reach, reaction timing, and global quality scaling.' },
   { id: 'audio',               label: 'Audio',                   description: '3D camera-distance attenuation curve and spatial loudness bounds.' },
   { id: 'hud',                 label: 'HUD',                     description: 'On-screen and player-anchored placement for gameplay meters.' },
   { id: 'mannequinGeometrics', label: 'Mannequin Geometrics',    description: 'Parametric mannequin proportion rules shared across all actors.' },
@@ -211,6 +212,20 @@ export const CONFIGURABLE_PARAMS = [
     step: 0.5,
     unit: 'rad/s',
     apply(v) { Config.player.turnRateStandMax = v; }
+  },
+  // Maximum angular turn rate at 5★ Agility in GK ready stances (GKS/GKL/GKR/GKF/GKB) — midway between W and S.
+  {
+    id: 'player.turnRateGkMax',
+    category: 'locomotion',
+    label: 'GK Ready Turn Rate (5★)',
+    description: 'Reference 5★ Agility angular turn rate in goalkeeper ready stances (GKS/GKL/GKR/GKF/GKB) — midway between W and S.',
+    type: 'number',
+    default: 13.25,
+    min: 6.0,
+    max: 24.0,
+    step: 0.25,
+    unit: 'rad/s',
+    apply(v) { Config.player.turnRateGkMax = v; }
   },
   // Maximum angular turn rate at 5★ Agility while walking without the ball (W).
   {
@@ -1705,6 +1720,123 @@ export const CONFIGURABLE_PARAMS = [
     step: 0.5,
     unit: 's',
     apply(v) { Config.matchRules.outStoppageSec = v; }
+  },
+
+  // ===========================================================================
+  // 6c. GOALKEEPER
+  // ===========================================================================
+
+  // Master goalkeeper quality multiplier scaling both dive reach and dive execution speed globally.
+  {
+    id: 'goalkeeper.quality',
+    category: 'goalkeeper',
+    label: 'GK Overall Quality',
+    description: 'Global goalkeeper quality multiplier scaling both diving reach and dive reaction/extension speed.',
+    type: 'number',
+    default: 1.00,
+    min: 0.50,
+    max: 1.50,
+    step: 0.05,
+    unit: 'x',
+    apply(v) { Config.goalkeeper.quality = v; }
+  },
+  // Quantized dive reach multiplier at 1★ Strength.
+  {
+    id: 'goalkeeper.strengthReachMinFactor',
+    category: 'goalkeeper',
+    label: 'Dive Reach (1★ Strength)',
+    description: 'Dive travel and jump reach multiplier at 1★ Strength (linearly quantized up to 5★).',
+    type: 'number',
+    default: 0.84,
+    min: 0.60,
+    max: 1.00,
+    step: 0.02,
+    unit: 'x',
+    apply(v) { Config.goalkeeper.strengthReachMinFactor = v; }
+  },
+  // Quantized dive reach multiplier at 5★ Strength.
+  {
+    id: 'goalkeeper.strengthReachMaxFactor',
+    category: 'goalkeeper',
+    label: 'Dive Reach (5★ Strength)',
+    description: 'Dive travel and jump reach multiplier at 5★ Strength (linearly quantized from 1★).',
+    type: 'number',
+    default: 1.16,
+    min: 1.00,
+    max: 1.45,
+    step: 0.02,
+    unit: 'x',
+    apply(v) { Config.goalkeeper.strengthReachMaxFactor = v; }
+  },
+  // Quantized dive execution speed multiplier at 1★ Agility.
+  {
+    id: 'goalkeeper.agilitySpeedMinFactor',
+    category: 'goalkeeper',
+    label: 'Dive Speed (1★ Agility)',
+    description: 'Dive takeoff and extension speed multiplier at 1★ Agility (linearly quantized up to 5★).',
+    type: 'number',
+    default: 0.84,
+    min: 0.60,
+    max: 1.00,
+    step: 0.02,
+    unit: 'x',
+    apply(v) { Config.goalkeeper.agilitySpeedMinFactor = v; }
+  },
+  // Quantized dive execution speed multiplier at 5★ Agility.
+  {
+    id: 'goalkeeper.agilitySpeedMaxFactor',
+    category: 'goalkeeper',
+    label: 'Dive Speed (5★ Agility)',
+    description: 'Dive takeoff and extension speed multiplier at 5★ Agility (linearly quantized from 1★).',
+    type: 'number',
+    default: 1.18,
+    min: 1.00,
+    max: 1.45,
+    step: 0.02,
+    unit: 'x',
+    apply(v) { Config.goalkeeper.agilitySpeedMaxFactor = v; }
+  },
+  // Extra glove catch reach margin (m) around goalkeeper hands/forearms.
+  {
+    id: 'goalkeeper.handCatchRadius',
+    category: 'goalkeeper',
+    label: 'GK Hand Catch Margin',
+    description: 'Extra glove capture envelope (m) around the goalkeeper hands/forearms for catching saves.',
+    type: 'number',
+    default: 0.16,
+    min: 0.04,
+    max: 0.35,
+    step: 0.02,
+    unit: 'm',
+    apply(v) { Config.goalkeeper.handCatchRadius = v; }
+  },
+  // Maximum relative shot speed (m/s) that a goalkeeper can cleanly catch instead of parrying.
+  {
+    id: 'goalkeeper.catchMaxSpeed',
+    category: 'goalkeeper',
+    label: 'GK Max Catch Speed',
+    description: 'Maximum relative ball speed (m/s) that can be caught cleanly; faster shots always parry off the 5-cylinder proxy.',
+    type: 'number',
+    default: 32.0,
+    min: 18.0,
+    max: 45.0,
+    step: 1.0,
+    unit: 'm/s',
+    apply(v) { Config.goalkeeper.catchMaxSpeed = v; }
+  },
+  // Elastic restitution for arm/hand parry deflections.
+  {
+    id: 'goalkeeper.parryRestitution',
+    category: 'goalkeeper',
+    label: 'GK Parry Restitution',
+    description: 'Elasticity of ball deflections off goalkeeper arms and gloves.',
+    type: 'number',
+    default: 0.54,
+    min: 0.20,
+    max: 0.90,
+    step: 0.02,
+    unit: null,
+    apply(v) { Config.goalkeeper.parryRestitution = v; }
   },
 
   // ===========================================================================

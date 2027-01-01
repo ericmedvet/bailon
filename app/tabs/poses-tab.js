@@ -1,4 +1,4 @@
-import { Config } from '../config.js';
+import { Config, GK_DIVE_SOURCES } from '../config.js';
 import {
   createControlSection,
   styleToggleButton,
@@ -54,6 +54,7 @@ export class PosesTab {
     if (!this.mannequin) return;
     this.dimensionsControl?.sync();
     this.sportControl?.sync();
+    this.poseGraph?.syncDivePanel?.();
     this.#updateTrajectoryStyles();
     this.onPoseStateChange(this.mannequin.poseController.getStateSummary());
   }
@@ -61,6 +62,7 @@ export class PosesTab {
   onPoseStateChange(stateSummary) {
     if (!this.poseGraph || !this.mannequin) return;
     this.poseGraph.update(stateSummary);
+    this.poseGraph.syncDivePanel?.();
   }
 
   #buildButtonGroup(options, onSelect, gapClass = 'gap-0.5') {
@@ -91,12 +93,22 @@ export class PosesTab {
     container.appendChild(physicalSection);
 
     // 2. Sport characteristics
-    this.sportControl = buildSportCharacteristicsSection(this.mannequin);
+    this.sportControl = buildSportCharacteristicsSection(this.mannequin, {
+      onChange: () => this.poseGraph?.syncDivePanel?.()
+    });
     container.appendChild(this.sportControl.section);
 
     // 3. Pose selection via interactive pose-transition graph
     const poseSection = createControlSection('Pose');
     this.poseGraph = new PoseGraphView(this.mannequin, {
+      onTriggerGkDive: (diveCode, outcome) => {
+        const pc = this.mannequin.poseController;
+        if (pc.isTransitioning()) return;
+        if (!GK_DIVE_SOURCES.includes(pc.currentPose)) {
+          pc.reset('gkStanding');
+        }
+        pc.requestGkDive(diveCode, outcome);
+      },
       onSelectPose: (poseKey, overrideOptions) => {
         const currentPose = this.mannequin.poseController.currentPose;
         const transitionCfg = Config.transitions[`${currentPose}->${poseKey}`];
