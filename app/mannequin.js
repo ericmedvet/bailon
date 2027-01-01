@@ -1182,7 +1182,7 @@ export class Mannequin {
       }
     }
 
-    // Hair (none, short athletic cap, quiff, Mr. T mohawk, low ponytail, long Valderrama mane)
+    // Hair (none, short athletic cap, quiff, Mr. T mohawk, low ponytail, sleek long, Valderrama mane, low-poly afro)
     if (hair === 'short') {
       this.#addHeadSubPrism(headMesh, {
         y: 0.85 * r,
@@ -1304,6 +1304,42 @@ export class Mannequin {
         topZOffset: -1.14 * r
       }, m.hair);
     } else if (hair === 'long') {
+      // Sleek, non-voluminous long hair framing cheeks and nape
+      this.#addHeadSubPrism(headMesh, {
+        y: 0.90 * r,
+        bottomW: 1.82 * r,
+        topW: 1.54 * r,
+        height: 0.72 * r,
+        bottomD: 1.92 * r,
+        topD: 1.58 * r,
+        bottomZOffset: 0.06 * r,
+        topZOffset: 0.02 * r
+      }, m.hair);
+      for (const sign of [1, -1]) {
+        this.#addHeadSubPrism(headMesh, {
+          x: sign * 0.82 * r,
+          y: -0.04 * r,
+          bottomW: 0.36 * r,
+          topW: 0.32 * r,
+          height: 1.46 * r,
+          bottomD: 1.06 * r,
+          topD: 1.16 * r,
+          bottomZOffset: -0.30 * r,
+          topZOffset: -0.22 * r
+        }, m.hair);
+      }
+      this.#addHeadSubPrism(headMesh, {
+        y: -0.08 * r,
+        bottomW: 1.92 * r,
+        topW: 1.80 * r,
+        height: 1.66 * r,
+        bottomD: 0.50 * r,
+        topD: 0.56 * r,
+        bottomZOffset: -0.74 * r,
+        topZOffset: -0.64 * r
+      }, m.hair);
+    } else if (hair === 'mane') {
+      // Voluminous Valderrama-style mane
       this.#addHeadSubPrism(headMesh, {
         y: 1.21 * r,
         bottomW: 2.62 * r,
@@ -1337,6 +1373,31 @@ export class Mannequin {
         bottomZOffset: -0.88 * r,
         topZOffset: -0.78 * r
       }, m.hair);
+    } else if (hair === 'afro') {
+      // Low-poly vertically flattened spheroid with an exact 8-sided (octagonal) frontal cross-section
+      const c8 = Math.cos(Math.PI / 8);
+      const s8 = Math.sin(Math.PI / 8);
+      const rx = 1.56 * r;
+      const ry = 1.32 * r;
+      const rz = 1.44 * r;
+      const profile = [
+        new THREE.Vector2(0, -ry * c8),
+        new THREE.Vector2(rx * s8, -ry * c8),
+        new THREE.Vector2(rx * c8, -ry * s8),
+        new THREE.Vector2(rx * c8,  ry * s8),
+        new THREE.Vector2(rx * s8,  ry * c8),
+        new THREE.Vector2(0,  ry * c8)
+      ];
+      const rawGeo = new THREE.LatheGeometry(profile, 8, Math.PI / 8);
+      rawGeo.scale(1, 1, rz / rx);
+      const flatGeo = rawGeo.toNonIndexed();
+      rawGeo.dispose();
+      flatGeo.computeVertexNormals();
+      const afroMesh = new THREE.Mesh(flatGeo, m.hair);
+      afroMesh.position.set(0, 1.04 * r, -0.42 * r);
+      afroMesh.castShadow = true;
+      afroMesh.receiveShadow = true;
+      headMesh.add(afroMesh);
     }
   }
 

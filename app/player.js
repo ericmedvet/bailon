@@ -20,8 +20,8 @@ function wrapPlayerAngle(angle) {
 
 /**
  * Computes player angular turn rate (rad/s) from locomotion mode
- * (0: S/Sb/SJb, 1: W/Wb, 2: J/Jb, 3: R/Rb), ball possession (false -> 1.0, true -> ballPossessionTurnFactor),
- * and Agility star rating (1★ -> agilityTurnMinFactor, 5★ -> 1.0).
+ * (0: S/Sb/SJb, 1: W/Wb, 2: J/Jb, 3: R/Rb), ball possession (false -> 1.0, true -> per-mode ballPossessionTurnFactor*),
+ * and Agility star rating (1★ -> agilityTurnMinFactorNoBall / agilityTurnMinFactorBall, 5★ -> 1.0).
  */
 export function computePlayerTurnRate(modeIndex, hasBall, agilityRating = Config.sport?.defaultAgility ?? 3) {
   const pCfg = Config.player || {};
@@ -29,8 +29,14 @@ export function computePlayerTurnRate(modeIndex, hasBall, agilityRating = Config
   const modeRates = [
     pCfg.turnRateStandMax ?? 18.0,
     pCfg.turnRateWalkMax ?? 8.5,
-    pCfg.turnRateJogMax ?? 3.6,
+    pCfg.turnRateJogMax ?? 5.0,
     pCfg.turnRateRunMax ?? 2.1
+  ];
+  const ballFactors = [
+    pCfg.ballPossessionTurnFactorStand ?? 0.78,
+    pCfg.ballPossessionTurnFactorWalk ?? 0.78,
+    pCfg.ballPossessionTurnFactorJog ?? 0.56,
+    pCfg.ballPossessionTurnFactorRun ?? 0.78
   ];
   const idx = Math.max(0, Math.min(modeRates.length - 1, Math.round(Number(modeIndex) || 0)));
   const baseModeRate = modeRates[idx];
@@ -39,10 +45,12 @@ export function computePlayerTurnRate(modeIndex, hasBall, agilityRating = Config
   const maxAg = sCfg.maxAgility ?? 5;
   const clampedAg = Math.max(minAg, Math.min(maxAg, Number(agilityRating) || 3));
   const agU = (clampedAg - minAg) / Math.max(1, maxAg - minAg);
-  const agMinFactor = pCfg.agilityTurnMinFactor ?? 0.40;
+  const agMinFactor = hasBall
+    ? (pCfg.agilityTurnMinFactorBall ?? 0.40)
+    : (pCfg.agilityTurnMinFactorNoBall ?? 0.60);
   const agFactor = agMinFactor + agU * (1.0 - agMinFactor);
 
-  const ballFactor = hasBall ? (pCfg.ballPossessionTurnFactor ?? 0.78) : 1.0;
+  const ballFactor = hasBall ? ballFactors[idx] : 1.0;
   return Math.max(0.5, baseModeRate * agFactor * ballFactor);
 }
 
@@ -183,42 +191,54 @@ export function computePassPowerAssistFixFactor(techniqueRating = Config.sport?.
 }
 
 /**
+ * Computes pass launch elevation (rad) from normalized charge in [0, 1] and loftFactor in [0, 1]:
+ *   - Low passes (loftFactor = 0): 0° up to 50% power, then linearly rising from 0° to 10° from 50% to 100%.
+ *   - Blended smoothly up to 34° as loftFactor -> 1 (high lofted pass).
+ */
+export function computePassElevationRad(charge = 0, loftFactor = 0) {
+  const c = Math.max(0, Math.min(1, Number(charge) || 0));
+  const loft = Math.max(0, Math.min(1, Number(loftFactor) || 0));
+  const lowElevDeg = c <= 0.5 ? 0 : ((c - 0.5) / 0.5) * 10;
+  const maxElevDeg = 34;
+  const elevDeg = lowElevDeg + (maxElevDeg - lowElevDeg) * (loft * (0.35 + 0.65 * c));
+  return (elevDeg * Math.PI) / 180;
+}
+
+/**
  * Solves by monotone bisection for the ideal pass launch speed (m/s) within [minSpeed, maxSpeed]
- * to deliver the ball cleanly to a teammate at `targetDist` (m) with elevation `elevRad`, `loftFactor`,
- * and receiver height `targetHeight` (m):
- *   - Low ground passes (loftFactor ~ 0): targets stopping distance ~1.12 * targetDist (arrives briskly).
- *   - High lofted passes (loftFactor -> 1): targets the descending first-arc intercept at mid-body height
- *     (~48% of `targetHeight`, before bounce) so short (XS/S) receivers catch cleanly without the ball
- *     sailing or bouncing over their head.
+ * to deliver the ball cleanly to a teammate at `targetDist` (m) with elevation `elevRad` and `loftFactor`:
+ *   - Low ground passes (loftFactor ~ 0): targets stopping distance ~1.12 * targetDist (or 1.03 on lead).
+ *   - High lofted passes (loftFactor -> 1): targets ground-level first bounce (`firstBounceDist` at feet,
+ *     with a gentle 0.96 safety factor) so the ball drops cleanly to the receiver's feet instead of sailing
+ *     over shorter players' heads or bouncing out over the touchline.
  */
 export function solveIdealPassSpeed(
   targetDist,
   elevRad = 0,
   loftFactor = 0,
   minSpeed = 8.0,
-  maxSpeed = 30.0,
+  maxSpeed = 25.0,
   targetHeight = 1.80,
   groundDistMult = 1.12
 ) {
   const d = Math.max(0.5, Number(targetDist) || 0.5);
   const loBound = Math.max(1.0, Number(minSpeed) || 8.0);
-  const hiBound = Math.max(loBound, Number(maxSpeed) || 30.0);
+  const hiBound = Math.max(loBound, Number(maxSpeed) || 25.0);
   const loft = Math.max(0, Math.min(1, Number(loftFactor) || 0));
   const isAerial = elevRad > 0.06 && loft > 0.12;
-  const catchY = Math.max(0.45, Math.min(1.15, (Number(targetHeight) || 1.80) * 0.48));
   const aerialWeight = isAerial ? Math.min(1, Math.max(0, (loft - 0.12) / 0.65)) : 0;
 
   const evalEffectiveDist = (spd) => {
-    const est = estimatePassDistance(spd, elevRad, Config.ball?.freePhysics || {}, isAerial ? catchY : null);
-    if (!isAerial || est.descendCatchDist <= 0.1) {
+    const est = estimatePassDistance(spd, elevRad, Config.ball?.freePhysics || {});
+    if (!isAerial || est.firstBounceDist <= 0.1) {
       return est.totalDist;
     }
-    return lerp(est.totalDist, est.descendCatchDist, aerialWeight);
+    return lerp(est.totalDist, est.firstBounceDist, aerialWeight);
   };
 
   const gMult = Math.max(0.95, Math.min(1.25, Number(groundDistMult) || 1.12));
   const desiredDist = isAerial
-    ? lerp(d * gMult, d * 1.00, aerialWeight)
+    ? lerp(d * gMult, d * 0.96, aerialWeight)
     : d * gMult;
 
   if (evalEffectiveDist(loBound) >= desiredDist) return loBound;
@@ -331,7 +351,7 @@ export function computeAssistedKickHeading({
   elevRad = 0,
   loftFactor = 0,
   minSpeed = Config.player?.passMinSpeed ?? 8.0,
-  maxSpeed = Config.player?.passMaxSpeed ?? 30.0,
+  maxSpeed = Config.player?.passMaxSpeed ?? 25.0,
   technique = Config.sport?.defaultTechnique ?? 3,
   teammates = [],
   targetGoal = null,
@@ -351,8 +371,8 @@ export function computeAssistedKickHeading({
     const coneDeg = Math.max(0, pCfg.passAssistConeDeg ?? 40);
     const coneRad = (coneDeg * Math.PI) / 180;
     const isAerial = elevRad > 0.06 && loftFactor > 0.12;
-    const est = estimatePassDistance(totalSpeed, elevRad, Config.ball?.freePhysics || {}, isAerial ? 0.86 : null);
-    const estDist = (isAerial && est.descendCatchDist > 0.5) ? est.descendCatchDist : est.totalDist;
+    const est = estimatePassDistance(totalSpeed, elevRad, Config.ball?.freePhysics || {});
+    const estDist = (isAerial && est.firstBounceDist > 0.5) ? est.firstBounceDist : est.totalDist;
 
     if (coneRad <= 1e-4 || (fix <= 1e-4 && powerFix <= 1e-4) || !teammates || teammates.length === 0) {
       return {
@@ -409,29 +429,32 @@ export function computeAssistedKickHeading({
       const tvz = tm.vz ?? 0;
       const tSpeed = Math.hypot(tvx, tvz);
 
-      // Candidate 1 ("feet"): conservative braking-safe stride lead around current position
-      let tx = baseX;
-      let tz = baseZ;
-      if (!tm.isBraking && tSpeed > 0.25) {
-        const estTravelT = rawDist / Math.max(7.5, totalSpeed * 0.80);
-        const leadT = Math.min(0.24, 0.08 + estTravelT * 0.28);
+      // Unified running-line pass targeting (v = 0 naturally reduces to exact current feet position):
+      //   - Stationary / braking / GK: evaluate exact current feet (baseX, baseZ).
+      //   - Moving teammate: evaluate kinematic arrival intercept along (tvx, tvz) so the ball meets
+      //     where their feet will actually be, plus forward through-ball horizons for active runners.
+      const isStaticTarget = tm.isBraking || tm.isGk || tSpeed < 0.35;
+      if (isStaticTarget) {
+        evalCandidate(tm, baseX, baseZ, false);
+      } else {
+        const edgeMargin = isAerial ? 2.8 : 1.5;
+        const estBallSpeed = isAerial
+          ? Math.max(10.0, totalSpeed * Math.cos(elevRad) * 0.72)
+          : Math.max(7.0, totalSpeed * 0.78);
+        const estTravelT = Math.max(0.15, Math.min(2.2, rawDist / estBallSpeed));
         const awayDot = ((tvx * (baseX - kickerPos.x)) + (tvz * (baseZ - kickerPos.z))) / (tSpeed * rawDist);
-        const leadScale = awayDot > 0.65 ? 0.20 : (awayDot > 0.35 ? 0.55 : 1.0);
-        const leadDist = Math.min(1.10, tSpeed * leadT * leadScale);
-        tx = baseX + (tvx / tSpeed) * leadDist;
-        tz = baseZ + (tvz / tSpeed) * leadDist;
-      }
-      evalCandidate(tm, tx, tz, false);
+        const leadScale = (tSpeed < 2.2 && awayDot > 0.65) ? 0.35 : 1.0;
+        const ix = Math.max(-halfL + edgeMargin, Math.min(halfL - edgeMargin, baseX + tvx * estTravelT * leadScale));
+        const iz = Math.max(-halfW + edgeMargin, Math.min(halfW - edgeMargin, baseZ + tvz * estTravelT * leadScale));
+        evalCandidate(tm, ix, iz, tSpeed >= 2.2);
 
-      // Candidate 2 ("lead" / running-line through-ball): active for non-GK runners (J/R/RC) across
-      // forward running horizons [0.85..2.65 s] so aiming ahead into their corridor locks cleanly onto
-      // the through-ball intercept point instead of pulling angle & power back onto their heels!
-      if (!tm.isGk && !tm.isBraking && tSpeed >= 2.8) {
-        for (const tCand of [0.85, 1.30, 1.75, 2.20, 2.65]) {
-          const qx = Math.max(-halfL + 1.5, Math.min(halfL - 1.5, baseX + tvx * tCand));
-          const qz = Math.max(-halfW + 1.5, Math.min(halfW - 1.5, baseZ + tvz * tCand));
-          if (Math.hypot(qx - baseX, qz - baseZ) < 2.5) continue;
-          evalCandidate(tm, qx, qz, true);
+        if (tSpeed >= 2.5) {
+          for (const tCand of [0.65, 1.10, 1.60, 2.15, 2.65]) {
+            const qx = Math.max(-halfL + edgeMargin, Math.min(halfL - edgeMargin, baseX + tvx * tCand));
+            const qz = Math.max(-halfW + edgeMargin, Math.min(halfW - edgeMargin, baseZ + tvz * tCand));
+            if (Math.hypot(qx - baseX, qz - baseZ) < 1.8) continue;
+            evalCandidate(tm, qx, qz, true);
+          }
         }
       }
     }
@@ -1951,24 +1974,27 @@ export class PlayerController {
     let kickSpeedKey;
     let totalSpeed;
     const minPassSpeed = pCfg.passMinSpeed ?? 8.0;
-    let maxPassSpeed = pCfg.passMaxSpeed ?? 30.0;
+    let maxPassSpeed = pCfg.passMaxSpeed ?? 25.0;
     if (isShoot) {
       kickSpeedKey = charge >= 0.45 ? 'H' : 'M';
-      const maxTable = pCfg.shootMaxSpeedByStrength || [25.0, 27.5, 30.0, 32.5, 35.0];
-      const maxShoot = maxTable[Math.max(0, Math.min(maxTable.length - 1, m.strength - 1))] ?? 30.0;
+      const maxTable = pCfg.shootMaxSpeedByStrength || [35.0, 37.5, 40.0, 42.5, 45.0];
+      const maxShoot = maxTable[Math.max(0, Math.min(maxTable.length - 1, m.strength - 1))] ?? 40.0;
       totalSpeed = lerp(pCfg.shootMinSpeed ?? 10.0, maxShoot, charge);
     } else {
       kickSpeedKey = charge >= 0.60 ? 'M' : 'L';
-      const maxPassLow = pCfg.passMaxSpeed ?? 30.0;
+      const maxPassLow = pCfg.passMaxSpeed ?? 25.0;
       const maxPassHigh = pCfg.passMaxSpeedHigh ?? 44.0;
       maxPassSpeed = lerp(maxPassLow, maxPassHigh, Math.max(0, Math.min(1, loftFactor || 0)));
       totalSpeed = lerp(minPassSpeed, maxPassSpeed, charge);
     }
 
-    const minElevDeg = isShoot ? 6 : 0;
-    const maxElevDeg = isShoot ? 30 : 34;
-    const elevDeg = lerp(minElevDeg, maxElevDeg, loftFactor * (0.35 + 0.65 * charge));
-    const elevRad = (elevDeg * Math.PI) / 180;
+    let elevRad;
+    if (isShoot) {
+      const elevDeg = lerp(6, 30, loftFactor * (0.35 + 0.65 * charge));
+      elevRad = (elevDeg * Math.PI) / 180;
+    } else {
+      elevRad = computePassElevationRad(charge, loftFactor);
+    }
 
     const rawHeading = lockedHeading + aimAngleRad;
     let launchHeading = rawHeading;

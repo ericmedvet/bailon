@@ -85,7 +85,9 @@ export class AestheticsTab {
           { value: 'quiff',    label: 'Quiff' },
           { value: 'mohawk',   label: 'Mohawk' },
           { value: 'ponytail', label: 'Ponytail' },
-          { value: 'long',     label: 'Long' }
+          { value: 'long',     label: 'Long' },
+          { value: 'mane',     label: 'Mane' },
+          { value: 'afro',     label: 'Afro' }
         ]
       },
       {

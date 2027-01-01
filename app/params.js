@@ -233,7 +233,7 @@ export const CONFIGURABLE_PARAMS = [
     label: 'Jog Turn Rate (5★, No Ball)',
     description: 'Reference 5★ Agility angular turn rate while jogging without the ball (J).',
     type: 'number',
-    default: 3.6,
+    default: 5.0,
     min: 1.5,
     max: 10.0,
     step: 0.1,
@@ -268,33 +268,86 @@ export const CONFIGURABLE_PARAMS = [
     unit: '%',
     apply(v) { Config.player.stickJogThreshold = v / 100; }
   },
-  // Turn-rate multiplier for a 1★ Agility player relative to 5★ (linear scaling from 1★ to 5★ = 1.0×).
+  // Turn-rate multiplier for a 1★ Agility player without the ball (linear scaling from 1★ to 5★ = 1.0×).
   {
-    id: 'player.agilityTurnMinFactor',
+    id: 'player.agilityTurnMinFactorNoBall',
     category: 'locomotion',
-    label: 'Agility Min Turn Factor (1★)',
-    description: 'Turn-rate multiplier for 1★ Agility relative to 5★ (scales linearly up to 1.0× at 5★).',
+    label: 'Agility Min Turn Factor (1★, No Ball)',
+    description: 'Turn-rate multiplier for 1★ Agility without the ball relative to 5★ (scales linearly up to 1.0× at 5★).',
+    type: 'number',
+    default: 0.60,
+    min: 0.20,
+    max: 0.95,
+    step: 0.05,
+    unit: '×',
+    apply(v) { Config.player.agilityTurnMinFactorNoBall = v; }
+  },
+  // Turn-rate multiplier for a 1★ Agility player in ball possession (linear scaling from 1★ to 5★ = 1.0×).
+  {
+    id: 'player.agilityTurnMinFactorBall',
+    category: 'locomotion',
+    label: 'Agility Min Turn Factor (1★, Ball)',
+    description: 'Turn-rate multiplier for 1★ Agility in ball possession relative to 5★ (scales linearly up to 1.0× at 5★).',
     type: 'number',
     default: 0.40,
     min: 0.20,
     max: 0.95,
     step: 0.05,
     unit: '×',
-    apply(v) { Config.player.agilityTurnMinFactor = v; }
+    apply(v) { Config.player.agilityTurnMinFactorBall = v; }
   },
-  // Turn-rate multiplier applied when the player has ball possession (Sb, SJb, Wb, Rb).
+  // Per-gait turn-rate multipliers applied in ball possession (Sb/SJb, Wb, Jb, Rb).
   {
-    id: 'player.ballPossessionTurnFactor',
+    id: 'player.ballPossessionTurnFactorStand',
     category: 'locomotion',
-    label: 'Ball Possession Turn Factor',
-    description: 'Turn-rate multiplier applied whenever turning in ball possession (Sb, SJb, Wb, Rb).',
+    label: 'Stand Ball Turn Factor',
+    description: 'Turn-rate multiplier applied whenever standing in ball possession (Sb, SJb).',
     type: 'number',
     default: 0.78,
-    min: 0.40,
+    min: 0.30,
     max: 1.00,
     step: 0.02,
     unit: '×',
-    apply(v) { Config.player.ballPossessionTurnFactor = v; }
+    apply(v) { Config.player.ballPossessionTurnFactorStand = v; }
+  },
+  {
+    id: 'player.ballPossessionTurnFactorWalk',
+    category: 'locomotion',
+    label: 'Walk Ball Turn Factor',
+    description: 'Turn-rate multiplier applied whenever walking in ball possession (Wb).',
+    type: 'number',
+    default: 0.78,
+    min: 0.30,
+    max: 1.00,
+    step: 0.02,
+    unit: '×',
+    apply(v) { Config.player.ballPossessionTurnFactorWalk = v; }
+  },
+  {
+    id: 'player.ballPossessionTurnFactorJog',
+    category: 'locomotion',
+    label: 'Jog Ball Turn Factor',
+    description: 'Turn-rate multiplier applied whenever jogging in ball possession (Jb).',
+    type: 'number',
+    default: 0.56,
+    min: 0.30,
+    max: 1.00,
+    step: 0.02,
+    unit: '×',
+    apply(v) { Config.player.ballPossessionTurnFactorJog = v; }
+  },
+  {
+    id: 'player.ballPossessionTurnFactorRun',
+    category: 'locomotion',
+    label: 'Sprint Ball Turn Factor',
+    description: 'Turn-rate multiplier applied whenever sprinting in ball possession (Rb).',
+    type: 'number',
+    default: 0.78,
+    min: 0.30,
+    max: 1.00,
+    step: 0.02,
+    unit: '×',
+    apply(v) { Config.player.ballPossessionTurnFactorRun = v; }
   },
   // Continuous sprint duration (100% -> 0% stamina) for a 5★ Stamina player (interpolates linearly from 1★).
   {
@@ -458,7 +511,7 @@ export const CONFIGURABLE_PARAMS = [
     label: 'Pass Max Speed (Low)',
     description: 'Initial ball speed for a fully charged low ground pass (A).',
     type: 'number',
-    default: 30.0,
+    default: 25.0,
     min: 14.0,
     max: 38.0,
     step: 0.5,
@@ -500,9 +553,9 @@ export const CONFIGURABLE_PARAMS = [
     label: 'Shot Max Speed (3★ Strength)',
     description: 'Full-charge shot speed for 3★ Strength (shifts the 1★–5★ Strength curve uniformly).',
     type: 'number',
-    default: 30.0,
+    default: 40.0,
     min: 18.0,
-    max: 44.0,
+    max: 50.0,
     step: 0.5,
     unit: 'm/s',
     apply(v) {
@@ -804,12 +857,12 @@ export const CONFIGURABLE_PARAMS = [
     unit: 'm',
     apply(v) { Config.collisions.ballControlReachExtra = v; }
   },
-  // Half-angle of the frontal cone where an upright player always traps an incoming ball.
+  // Half-angle of the frontal cone where an upright player traps incoming balls below max control speed.
   {
     id: 'collisions.ballFrontalConeDeg',
     category: 'collisions',
-    label: 'Frontal Auto-Control Cone',
-    description: 'Frontal arrival half-angle within which an upright player always controls the ball.',
+    label: 'Frontal Control Cone',
+    description: 'Frontal arrival half-angle within which an upright player controls balls below the max control speed.',
     type: 'number',
     default: 65,
     min: 15,
@@ -817,6 +870,34 @@ export const CONFIGURABLE_PARAMS = [
     step: 5,
     unit: '°',
     apply(v) { Config.collisions.ballFrontalConeDeg = v; }
+  },
+  // Hard relative-speed ceiling (m/s) above which balls at/above hip height always rebound instead of being trapped.
+  {
+    id: 'collisions.ballMaxControlSpeedHigh',
+    category: 'collisions',
+    label: 'Max Control Speed (High)',
+    description: 'Relative ball speed above which balls at or above hip height cannot be controlled (cause rebound instead).',
+    type: 'number',
+    default: 30.0,
+    min: 15.0,
+    max: 45.0,
+    step: 1.0,
+    unit: 'm/s',
+    apply(v) { Config.collisions.ballMaxControlSpeedHigh = v; }
+  },
+  // Hard relative-speed ceiling (m/s) above which balls below hip height always rebound instead of being trapped.
+  {
+    id: 'collisions.ballMaxControlSpeedLow',
+    category: 'collisions',
+    label: 'Max Control Speed (Low)',
+    description: 'Relative ball speed above which balls below hip height cannot be controlled (cause rebound instead).',
+    type: 'number',
+    default: 25.0,
+    min: 12.0,
+    max: 40.0,
+    step: 1.0,
+    unit: 'm/s',
+    apply(v) { Config.collisions.ballMaxControlSpeedLow = v; }
   },
   // Contact radius around the extended tackling foot during a standing tackle (A out of possession).
   {

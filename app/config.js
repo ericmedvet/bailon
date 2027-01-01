@@ -470,22 +470,26 @@ export const Config = {
     staminaRecoverWalkRate: 0.14,    // +14%/s while walking (~7.1s full recharge)
     staminaRecoverJogRate: 0.0,      // 0%/s while jogging (neither drains nor recovers at default)
     staminaExhaustedThreshold: 0.18, // Must recover to 18% after emptying before sprinting again
-    turnRateStandMax: 18.0,          // rad/s at 5★ Agility, standing without ball (S)
-    turnRateWalkMax: 8.5,            // rad/s at 5★ Agility, walking without ball (W)
-    turnRateJogMax: 3.6,             // rad/s at 5★ Agility, jogging without ball (J)
-    turnRateRunMax: 2.1,             // rad/s at 5★ Agility, sprinting without ball (R)
-    stickJogThreshold: 0.80,         // Stick tilt magnitude above which movement selects J/Jb instead of W/Wb
-    reverseStopAngleDeg: 120,        // Heading error (deg) above which J/Jb/R/Rb automatically brakes to S/Sb before pivoting rapidly
-    agilityTurnMinFactor: 0.40,      // 1★ Agility turn-rate multiplier (linear 1★..5★ -> min..1.0)
-    ballPossessionTurnFactor: 0.78,  // Turn-rate multiplier when in ball possession (Sb/SJb/Wb/Rb)
+    turnRateStandMax: 18.0,               // rad/s at 5★ Agility, standing without ball (S)
+    turnRateWalkMax: 8.5,                 // rad/s at 5★ Agility, walking without ball (W)
+    turnRateJogMax: 5.0,                  // rad/s at 5★ Agility, jogging without ball (J)
+    turnRateRunMax: 2.1,                  // rad/s at 5★ Agility, sprinting without ball (R)
+    ballPossessionTurnFactorStand: 0.78,  // Turn-rate multiplier in ball possession while standing (Sb/SJb)
+    ballPossessionTurnFactorWalk: 0.78,   // Turn-rate multiplier in ball possession while walking (Wb)
+    ballPossessionTurnFactorJog: 0.56,    // Turn-rate multiplier in ball possession while jogging (Jb -> 2.80 rad/s at 5★)
+    ballPossessionTurnFactorRun: 0.78,    // Turn-rate multiplier in ball possession while sprinting (Rb)
+    agilityTurnMinFactorNoBall: 0.60,     // 1★ Agility turn-rate multiplier without ball (linear 1★..5★ -> min..1.0)
+    agilityTurnMinFactorBall: 0.40,       // 1★ Agility turn-rate multiplier with ball (linear 1★..5★ -> min..1.0)
+    stickJogThreshold: 0.80,              // Stick tilt magnitude above which movement selects J/Jb instead of W/Wb
+    reverseStopAngleDeg: 120,             // Heading error (deg) above which J/Jb/R/Rb automatically brakes to S/Sb before pivoting rapidly
     juggleDoubleTapWindow: 0.38,     // Max seconds between two C taps in Sb to enter SJb
     kickChargeDuration: 0.25,        // Seconds to reach 100% kick/pass charge
     maxKickAimAngleDeg: 45,          // Max left/right deflection from locked heading while charging
     passMinSpeed: 8.0,               // m/s at tap
-    passMaxSpeed: 30.0,              // m/s at full charge (low driven ground pass)
+    passMaxSpeed: 25.0,              // m/s at full charge (low driven ground pass)
     passMaxSpeedHigh: 44.0,          // m/s at full charge (high lofted aerial pass, blended by loftFactor)
     shootMinSpeed: 10.0,             // m/s at tap
-    shootMaxSpeedByStrength: [25.0, 27.5, 30.0, 32.5, 35.0], // Max shot speed for Strength 1..5 stars
+    shootMaxSpeedByStrength: [35.0, 37.5, 40.0, 42.5, 45.0], // Max shot speed for Strength 1..5 stars
     passAssistConeDeg: 40,           // Max angular cone (deg) around stick aim to snap a Pass (A) to a teammate
     shotAssistConeDeg: 40,           // Max angular cone (deg) outside goal mouth to snap a Shot (B) on target
     aimAssistMaxFix5s: 0.95,         // Deterministic aim-fix interpolation weight at 5★ Technique (0..1)
@@ -524,8 +528,10 @@ export const Config = {
     clearanceMaxSpeed: 2.6,        // Max smooth separation speed (m/s)
     clearanceMargin: 0.04,         // Extra steady-state air gap (m) beyond live limb extents
     ballPairCooldown: 0.25,        // Cooldown (s) after a ball-mannequin rebound before re-triggering
-    ballControlReachExtra: 0.80,   // Extra foot-reach radius (m) when taking control of a free ball
-    ballFrontalConeDeg: 65,        // Arrival angle <= 65 deg: always controlled by upright mannequin
+    ballControlReachExtra: 0.80,   // Extra horizontal foot-reach radius (m) when taking control of a free ball (vertical capped at mannequin height)
+    ballFrontalConeDeg: 65,        // Arrival angle <= 65 deg: controlled by upright mannequin below max control speed
+    ballMaxControlSpeedHigh: 30.0, // Max relative ball speed (m/s) controllable at/above hip height (faster shots rebound)
+    ballMaxControlSpeedLow: 25.0,  // Max relative ball speed (m/s) controllable below hip height (faster shots rebound)
     ballRearBlockDeg: 150,         // Arrival angle > 150 deg + high ball: never controlled
     ballReboundRestitution: 0.30,  // Damped restitution for ball rebound off mannequin capsule
     ballReboundTangentDamp: 0.72,  // Tangential speed retention on damped body rebound
@@ -755,7 +761,7 @@ export const Config = {
     pelvisWidth: 'M'
   },
   headFeaturePresets: {
-    hair:  ['none', 'short', 'quiff', 'mohawk', 'ponytail', 'long'],
+    hair:  ['none', 'short', 'quiff', 'mohawk', 'ponytail', 'long', 'mane', 'afro'],
     beard: ['none', 'mustache', 'short', 'long'],
     nose:  ['small', 'medium', 'large']
   },

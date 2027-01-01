@@ -627,10 +627,15 @@ export class CollisionEngine {
     const dy = cy - closestY;
     const dz = cz - proxy.z;
     const dist = Math.hypot(dx, dy, dz);
+    const horizDist = Math.hypot(dx, dz);
     const cfg = Config.collisions;
     const reboundDist = proxy.radius + ball.radius;
     const controlDist = reboundDist + (cfg.ballControlReachExtra ?? 0.28);
-    if (dist >= controlDist) return null;
+    // Extra control reach (ballControlReachExtra) applies HORIZONTALLY only; vertically,
+    // ball center must stay at or below the mannequin's exact live head height (proxy.yMax).
+    const withinControlEnvelope = cy <= proxy.yMax && horizDist < controlDist;
+    const withinReboundCapsule = dist < reboundDist;
+    if (!withinControlEnvelope && !withinReboundCapsule) return null;
 
     const vM = m.getHorizontalVelocity(this._velA);
     const relVx = bv.x - vM.x;
@@ -719,6 +724,9 @@ export class CollisionEngine {
 
     const frontalConeDeg = cfg.ballFrontalConeDeg ?? 65;
     const rearBlockDeg = cfg.ballRearBlockDeg ?? 150;
+    const maxControlSpeed = isHigh
+      ? (cfg.ballMaxControlSpeedHigh ?? 30.0)
+      : (cfg.ballMaxControlSpeedLow ?? 25.0);
     const technique = Math.max(1, Math.min(5, Number(m.technique) || 3));
     const capacity = 0.24 + (technique - 1) * 0.17; // 1★: 0.24, 2★: 0.41, 3★: 0.58, 4★: 0.75, 5★: 0.92
 
@@ -730,9 +738,15 @@ export class CollisionEngine {
     let controlled = false;
     let reason = '';
 
-    if (!canControlPose) {
+    if (!withinControlEnvelope) {
+      controlled = false;
+      reason = 'Above head height';
+    } else if (!canControlPose) {
       controlled = false;
       reason = 'Pose cannot control';
+    } else if (relSpeed > maxControlSpeed) {
+      controlled = false;
+      reason = `Too fast (${relSpeed.toFixed(1)} > ${maxControlSpeed} m/s)`;
     } else if (arrivalDeg <= frontalConeDeg) {
       controlled = true;
       reason = `Frontal cone (<=${frontalConeDeg}°)`;
@@ -783,15 +797,13 @@ export class CollisionEngine {
       };
     }
 
-    // Physical damped rebound only occurs on actual instantaneous capsule contact while closing
-    const instY = Math.max(yBot, Math.min(yTop, bp.y));
-    const instDist = Math.hypot(bp.x - proxy.x, bp.y - instY, bp.z - proxy.z);
-    if (instDist >= reboundDist || vRelDotN > 0.15) return null;
+    // Physical damped rebound occurs on capsule contact (using swept segment so 35-45 m/s shots cannot tunnel)
+    if (!withinReboundCapsule || vRelDotN > 0.15) return null;
 
     const pushOut = reboundDist - dist + 0.012;
-    bp.x += nx * pushOut;
-    bp.y = Math.max(ball.radius, bp.y + ny * pushOut);
-    bp.z += nz * pushOut;
+    bp.x = cx + nx * pushOut;
+    bp.y = Math.max(ball.radius, cy + ny * pushOut);
+    bp.z = cz + nz * pushOut;
 
     const e = cfg.ballReboundRestitution ?? 0.30;
     const tangDamp = cfg.ballReboundTangentDamp ?? 0.72;

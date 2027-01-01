@@ -61,9 +61,11 @@
       "none": 0.10,
       "short": 0.35,
       "quiff": 0.30,
-      "mohawk": 0.05,
-      "ponytail": 0.19,
-      "long": 0.01
+      "mohawk": 0.04,
+      "ponytail": 0.10,
+      "long": 0.8,
+      "mane": 0.01,
+      "afro": 0.02
     },
     "beardProbs": {
       "none": 0.50,
